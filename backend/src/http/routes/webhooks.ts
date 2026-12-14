@@ -1,7 +1,10 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Container } from '../../container.js';
+import { AppError } from '../../lib/errors.js';
 
-export function registerWebhookRoutes(app: FastifyInstance, { services }: Container) {
+export function registerWebhookRoutes(app: FastifyInstance, { services, deps }: Container) {
+  const { logger } = deps;
   /**
    * Webhooks de Mono (Bre-B Participant · Target Resolutions & Outgoing Transfers).
    * Autenticado mediante firma HMAC-SHA256 en el header `Mono-Signature` sobre el cuerpo crudo.
@@ -18,4 +21,43 @@ export function registerWebhookRoutes(app: FastifyInstance, { services }: Contai
   app.post('/webhooks/mono', handleMono);
   app.post('/Webhook', handleMono);
   app.post('/webhook', handleMono);
+
+  /**
+   * Webhooks de Ia2Pay (PIX ↔ USDT).
+   * Responde 200 a verificaciones de disponibilidad (GET) y registra notificaciones entrantes (POST).
+   */
+  app.get('/webhooks/ia2pay', async () => ({ ok: true, service: 'neo-ia2pay-webhook' }));
+  app.post('/webhooks/ia2pay', async (req) => {
+    const secret = process.env.IA2PAY_WEBHOOK_SECRET?.trim();
+    const header = (name: string) => {
+      const v = req.headers[name];
+      return typeof v === 'string' ? v : Array.isArray(v) ? v[0] : undefined;
+    };
+    const sig = header('x-signature') ?? header('x-ia2pay-signature') ?? header('x-webhook-signature');
+    const raw = (req as { rawBody?: Buffer }).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
+
+    if (secret && sig) {
+      const expected = createHmac('sha256', secret).update(raw).digest('hex');
+      const provided = sig.replace(/^sha256=/i, '').trim().toLowerCase();
+      const ok =
+        provided.length === expected.length &&
+        timingSafeEqual(Buffer.from(provided, 'utf8'), Buffer.from(expected, 'utf8'));
+      if (!ok) {
+        logger.warn({ hasSig: true }, 'ia2pay webhook signature mismatch');
+        throw new AppError('UNAUTHORIZED', 'Firma de webhook Ia2Pay inválida');
+      }
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    logger.info(
+      {
+        event: body.event ?? body.type ?? null,
+        orderId: body.order_id ?? (body.data as Record<string, unknown> | undefined)?.order_id ?? null,
+        status: body.status ?? (body.data as Record<string, unknown> | undefined)?.status ?? null,
+        hasSignatureHeader: Boolean(sig),
+      },
+      'ia2pay webhook received',
+    );
+    return { ok: true, received: true };
+  });
 }
