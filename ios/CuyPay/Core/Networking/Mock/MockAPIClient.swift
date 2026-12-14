@@ -450,7 +450,7 @@ actor MockAPIClient: CuyPayAPI {
     func pixOrder(id: String) async throws -> PixOrderItem {
         await simulateLatency(0.25)
         guard let order = pixOrdersState.first(where: { $0.id == id }) else {
-            throw APIError.server(status: 404, code: "NOT_FOUND", message: "Orden PIX no encontrada", field: nil)
+            throw APIError.server(status: 404, code: .notFound, message: "Orden PIX no encontrada", limit: nil)
         }
         return order
     }
@@ -458,7 +458,7 @@ actor MockAPIClient: CuyPayAPI {
     func cancelPixOrder(id: String) async throws -> PixOrderItem {
         await simulateLatency(0.4)
         guard let idx = pixOrdersState.firstIndex(where: { $0.id == id }) else {
-            throw APIError.server(status: 404, code: "NOT_FOUND", message: "Orden PIX no encontrada", field: nil)
+            throw APIError.server(status: 404, code: .notFound, message: "Orden PIX no encontrada", limit: nil)
         }
         pixOrdersState[idx].status = .canceled
         pixOrdersState[idx].updatedAt = Date()
