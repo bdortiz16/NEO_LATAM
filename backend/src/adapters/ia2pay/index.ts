@@ -74,11 +74,15 @@ export interface LiveIa2PayOptions {
 
 export class LiveIa2PayGateway implements Ia2PayGateway {
   private readonly baseUrl: string;
+  private readonly apiKey: string;
+  private readonly apiSecret: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
 
   constructor(private readonly opts: LiveIa2PayOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
+    this.apiKey = opts.apiKey.trim();
+    this.apiSecret = opts.apiSecret.trim();
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? 12_000;
   }
@@ -96,14 +100,14 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
 
     if (opts.auth !== false) {
       const timestampMs = String(Date.now());
-      headers.Authorization = `Bearer ${this.opts.apiKey}`;
+      headers.Authorization = `Bearer ${this.apiKey}`;
       headers['X-Timestamp'] = timestampMs;
       headers['X-Signature'] = signIa2PayRequest({
         method,
         path: signPath,
         timestampMs,
         rawBody,
-        apiSecret: this.opts.apiSecret,
+        apiSecret: this.apiSecret,
       });
     }
 

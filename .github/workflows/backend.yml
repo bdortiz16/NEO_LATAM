@@ -66,6 +66,10 @@ jobs:
           MONO_TENANT_ACCOUNT_ID: ${{ secrets.MONO_TENANT_ACCOUNT_ID }}
           MONO_WEBHOOK_SECRET: ${{ secrets.MONO_WEBHOOK_SECRET }}
           MONO_SANDBOX_WEBHOOK_SECRET: ${{ secrets.MONO_SANDBOX_WEBHOOK_SECRET }}
+          IA2PAY_BASE_URL: ${{ vars.IA2PAY_BASE_URL }}
+          IA2PAY_API_KEY: ${{ secrets.IA2PAY_API_KEY }}
+          IA2PAY_API_SECRET: ${{ secrets.IA2PAY_API_SECRET }}
+          IA2PAY_WEBHOOK_SECRET: ${{ secrets.IA2PAY_WEBHOOK_SECRET }}
         run: |
           npm ci
           npm run build
@@ -115,6 +119,18 @@ jobs:
           fi
           if [ -n "$MONO_SANDBOX_WEBHOOK_SECRET" ]; then
             echo "MONO_SANDBOX_WEBHOOK_SECRET=$MONO_SANDBOX_WEBHOOK_SECRET" >> .env.runtime
+          fi
+          if [ -n "$IA2PAY_BASE_URL" ]; then
+            echo "IA2PAY_BASE_URL=$IA2PAY_BASE_URL" >> .env.runtime
+          fi
+          if [ -n "$IA2PAY_API_KEY" ]; then
+            echo "IA2PAY_API_KEY=$IA2PAY_API_KEY" >> .env.runtime
+          fi
+          if [ -n "$IA2PAY_API_SECRET" ]; then
+            echo "IA2PAY_API_SECRET=$IA2PAY_API_SECRET" >> .env.runtime
+          fi
+          if [ -n "$IA2PAY_WEBHOOK_SECRET" ]; then
+            echo "IA2PAY_WEBHOOK_SECRET=$IA2PAY_WEBHOOK_SECRET" >> .env.runtime
           fi
           tar -czf /tmp/backend-dist.tar.gz dist .env.runtime
           rm -f .env.runtime
