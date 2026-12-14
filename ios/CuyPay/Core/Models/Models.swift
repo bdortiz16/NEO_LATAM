@@ -378,6 +378,74 @@ enum PixKeyStatus: String, Codable, Hashable, Sendable {
     }
 }
 
+/// Cotización para recibir BRL por PIX dinámico (Ia2Pay) con acreditación automática en COP.
+struct PixReceiveQuote: Codable, Hashable, Sendable {
+    var amountBrlMinor: Int64
+    var amountCopMinor: Int64
+    var rate: Double
+    var midRate: Double
+    var spreadBps: Int
+    var rateUpdatedAt: Date
+    var ia2payBrlPerUsdt: Double?
+    var providerReady: Bool
+
+    var amountBrl: Money { Money(minorUnits: amountBrlMinor, currency: .brl) }
+    var amountCop: Money { Money(minorUnits: amountCopMinor, currency: .cop) }
+}
+
+enum PixOrderStatus: String, Codable, Hashable, Sendable {
+    case open
+    case processing
+    case completed
+    case canceled
+    case expired
+    case failed
+    case unknown
+
+    init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = PixOrderStatus(rawValue: raw) ?? .unknown
+    }
+
+    var isPending: Bool { self == .open || self == .processing }
+
+    var label: String {
+        switch self {
+        case .open: String(localized: "Esperando pago")
+        case .processing: String(localized: "Procesando")
+        case .completed: String(localized: "Pagada")
+        case .canceled: String(localized: "Cancelada")
+        case .expired: String(localized: "Expirada")
+        case .failed: String(localized: "Fallida")
+        case .unknown: String(localized: "En curso")
+        }
+    }
+}
+
+/// Orden ReceivePix (QR dinámico BRL → conversión automática a COP).
+struct PixOrderItem: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var providerOrderId: String
+    var provider: String
+    var amountBrlMinor: Int64
+    var quotedCopMinor: Int64
+    var cryptoAmountUsdt: Double?
+    var pixCode: String
+    var status: PixOrderStatus
+    var transactionId: String?
+    var createdAt: Date
+    var updatedAt: Date
+    var paidAt: Date?
+
+    var amountBrl: Money { Money(minorUnits: amountBrlMinor, currency: .brl) }
+    var quotedCop: Money { Money(minorUnits: quotedCopMinor, currency: .cop) }
+}
+
+struct CreatePixOrderRequest: Codable, Hashable, Sendable {
+    var amountBrlMinor: Int64
+    var idempotencyKey: String? = nil
+}
+
 // MARK: - Tarjetas (Cards & Apple Pay)
 
 struct CardItem: Codable, Hashable, Sendable, Identifiable {

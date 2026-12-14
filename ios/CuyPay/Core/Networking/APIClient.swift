@@ -366,6 +366,28 @@ actor APIClient: CuyPayAPI {
         try await send(.post("/pix/key/request", body: EmptyPixRequest()))
     }
 
+    func pixQuote(amountBrlMinor: Int64) async throws -> PixReceiveQuote {
+        try await send(.get("/pix/quote", query: [.init(name: "amountBrlMinor", value: String(amountBrlMinor))]))
+    }
+
+    func createPixOrder(amountBrlMinor: Int64, idempotencyKey: String?) async throws -> PixOrderItem {
+        let body = CreatePixOrderRequest(amountBrlMinor: amountBrlMinor, idempotencyKey: idempotencyKey)
+        return try await send(.post("/pix/orders", body: body))
+    }
+
+    func pixOrders() async throws -> [PixOrderItem] {
+        let response: ItemsResponse<PixOrderItem> = try await send(.get("/pix/orders"))
+        return response.items
+    }
+
+    func pixOrder(id: String) async throws -> PixOrderItem {
+        try await send(.get("/pix/orders/\(id)"))
+    }
+
+    func cancelPixOrder(id: String) async throws -> PixOrderItem {
+        try await send(.delete("/pix/orders/\(id)"))
+    }
+
     // MARK: - Tarjetas (Cards & Apple Pay)
 
     func cards() async throws -> [CardItem] {

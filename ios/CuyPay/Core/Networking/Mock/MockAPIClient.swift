@@ -384,6 +384,8 @@ actor MockAPIClient: CuyPayAPI {
 
     // MARK: - Pix
 
+    private var pixOrdersState: [PixOrderItem] = []
+
     func pixKey() async throws -> PixKeyInfo {
         await simulateLatency(0.4)
         return pixKeyState
@@ -395,6 +397,72 @@ actor MockAPIClient: CuyPayAPI {
         if pixKeyState.status == .requested || pixKeyState.status == .active { return pixKeyState }
         pixKeyState = PixKeyInfo(status: .requested, id: Self.newId("pix"), requestedAt: Date())
         return pixKeyState
+    }
+
+    func pixQuote(amountBrlMinor: Int64) async throws -> PixReceiveQuote {
+        await simulateLatency(0.25)
+        let rate: Double = 720.0
+        let copMinor = Int64((Double(amountBrlMinor) * rate).rounded())
+        return PixReceiveQuote(
+            amountBrlMinor: amountBrlMinor,
+            amountCopMinor: copMinor,
+            rate: rate,
+            midRate: 730.0,
+            spreadBps: 137,
+            rateUpdatedAt: Date(),
+            ia2payBrlPerUsdt: 5.85,
+            providerReady: true
+        )
+    }
+
+    func createPixOrder(amountBrlMinor: Int64, idempotencyKey: String?) async throws -> PixOrderItem {
+        try requireKYC()
+        await simulateLatency(0.6)
+        let quote = try await pixQuote(amountBrlMinor: amountBrlMinor)
+        let id = Self.newId("pxo")
+        let providerId = Self.newId("ia2")
+        let brlText = String(format: "%.2f", Double(amountBrlMinor) / 100.0)
+        let emv = "00020126580014br.gov.bcb.pix0136\(UUID().uuidString.lowercased())52040000530398654\(String(format: "%02d", brlText.count))\(brlText)5802BR5909NEO LATAM6009SAO PAULO62070503***6304ABCD"
+        let now = Date()
+        let order = PixOrderItem(
+            id: id,
+            providerOrderId: providerId,
+            provider: "ia2pay",
+            amountBrlMinor: amountBrlMinor,
+            quotedCopMinor: quote.amountCopMinor,
+            cryptoAmountUsdt: (Double(amountBrlMinor) / 100.0) / 5.85,
+            pixCode: emv,
+            status: .open,
+            transactionId: nil,
+            createdAt: now,
+            updatedAt: now,
+            paidAt: nil
+        )
+        pixOrdersState.insert(order, at: 0)
+        return order
+    }
+
+    func pixOrders() async throws -> [PixOrderItem] {
+        await simulateLatency(0.3)
+        return pixOrdersState
+    }
+
+    func pixOrder(id: String) async throws -> PixOrderItem {
+        await simulateLatency(0.25)
+        guard let order = pixOrdersState.first(where: { $0.id == id }) else {
+            throw APIError.server(status: 404, code: "NOT_FOUND", message: "Orden PIX no encontrada", field: nil)
+        }
+        return order
+    }
+
+    func cancelPixOrder(id: String) async throws -> PixOrderItem {
+        await simulateLatency(0.4)
+        guard let idx = pixOrdersState.firstIndex(where: { $0.id == id }) else {
+            throw APIError.server(status: 404, code: "NOT_FOUND", message: "Orden PIX no encontrada", field: nil)
+        }
+        pixOrdersState[idx].status = .canceled
+        pixOrdersState[idx].updatedAt = Date()
+        return pixOrdersState[idx]
     }
 
     // MARK: - Tarjetas (Cards & Apple Pay)

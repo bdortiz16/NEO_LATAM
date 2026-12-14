@@ -3,7 +3,7 @@ import UIKit
 
 /// Recibir: selector COP / BRL.
 /// - COP: llave Bre-B propia (grande, copiar/compartir, QR) o generarla automáticamente por el sistema (🔐).
-/// - BRL: llave Pix asignada por el equipo Neo a solicitud del cliente; lo que entra en reales se convierte a COP.
+/// - BRL: recibir por PIX con QR dinámico (Ia2Pay) y acreditación automática en COP, más llave fija si fue asignada.
 struct ReceiveView: View {
     @Environment(AppModel.self) private var app
     @Environment(WalletStore.self) private var store
@@ -22,8 +22,21 @@ struct ReceiveView: View {
     @State private var deletedCount = 0
     @State private var currency: Currency = .cop
     @State private var pix: PixKeyInfo?
-    @State private var isRequestingPix = false
     @State private var pixCopied = false
+
+    // ReceivePix (Ia2Pay — QR dinámico BRL → COP)
+    @State private var pixAmountText: String = "100"
+    @State private var pixQuote: PixReceiveQuote?
+    @State private var isLoadingPixQuote = false
+    @State private var isCreatingPixOrder = false
+    @State private var isCancelingPixOrder = false
+    @State private var isRefreshingPixOrder = false
+    @State private var pixOrders: [PixOrderItem] = []
+    @State private var pixOrdersLoaded = false
+    @State private var activePixOrder: PixOrderItem?
+    @State private var pixOrderCopied = false
+    @State private var pixPaidJustNow: PixOrderItem?
+    @FocusState private var isPixAmountFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -37,7 +50,10 @@ struct ReceiveView: View {
                         }
                         .pickerStyle(.segmented)
                         .padding(.top, 8)
-                        .onChange(of: currency) { _, _ in errorMessage = nil }
+                        .onChange(of: currency) { _, _ in
+                            errorMessage = nil
+                            isPixAmountFocused = false
+                        }
 
                         if currency == .brl {
                             pixContent
@@ -66,6 +82,7 @@ struct ReceiveView: View {
                     .animation(.snappy, value: store.brebKey?.id)
                 }
                 .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
             }
             .navigationTitle("Recibir")
             .navigationBarTitleDisplayMode(.inline)
@@ -79,16 +96,24 @@ struct ReceiveView: View {
             }
             .sensoryFeedback(.success, trigger: copied) { _, newValue in newValue }
             .sensoryFeedback(.success, trigger: pixCopied) { _, newValue in newValue }
+            .sensoryFeedback(.success, trigger: pixOrderCopied) { _, newValue in newValue }
             .sensoryFeedback(.selection, trigger: currency)
             .task(id: currency) {
-                // La llave Pix se carga por separado para no depender de Bre-B.
                 guard currency == .brl else { return }
-                await loadPix()
-                // Mientras la solicitud está en revisión, se consulta cada 10 s para mostrar la llave apenas el admin la asigne.
-                while !Task.isCancelled, pix?.status == .requested {
-                    try? await Task.sleep(for: .seconds(10))
+                await loadPixTab()
+            }
+            .task(id: pixAmountText) {
+                guard currency == .brl, activePixOrder == nil, pixPaidJustNow == nil else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                await refreshPixQuote()
+            }
+            .task(id: activePixOrder?.id) {
+                guard currency == .brl, let orderId = activePixOrder?.id else { return }
+                while !Task.isCancelled, currency == .brl, activePixOrder?.id == orderId, activePixOrder?.status.isPending == true {
+                    try? await Task.sleep(for: .seconds(6))
                     guard !Task.isCancelled else { break }
-                    await loadPix()
+                    await pollActivePixOrder(id: orderId, silent: true)
                 }
             }
             .sensoryFeedback(.success, trigger: createdCount)
@@ -324,55 +349,384 @@ struct ReceiveView: View {
         .padding(.top, 40)
     }
 
-    // MARK: Pix (BRL)
+    // MARK: Pix (BRL → COP automático vía Ia2Pay)
+
+    private var parsedPixBrlMinor: Int64? {
+        Self.parseBrlMinor(pixAmountText)
+    }
+
+    private var isValidPixAmount: Bool {
+        (parsedPixBrlMinor ?? 0) >= 500
+    }
 
     @ViewBuilder
     private var pixContent: some View {
-        if pix == nil {
-            ProgressView("Cargando tu llave Pix…")
-                .padding(.top, 80)
-        } else if let pix, pix.status == .active, let key = pix.key {
-            pixActive(pix, key: key)
-        } else if !app.isKYCApproved {
+        if !app.isKYCApproved {
             kycRequired
-        } else if let pix, pix.status == .requested {
-            pixRequested(pix)
+        } else if !pixOrdersLoaded {
+            ProgressView("Cargando Pix…")
+                .padding(.top, 80)
         } else {
-            pixRequest(rejected: pix?.status == .rejected ? pix : nil)
+            VStack(spacing: 20) {
+                if let paid = pixPaidJustNow {
+                    pixPaidSuccessCard(paid)
+                } else if let order = activePixOrder, order.status.isPending {
+                    pixActiveOrderCard(order)
+                } else {
+                    pixCreateOrderView
+                }
+
+                if !pixOrders.isEmpty {
+                    pixOrdersHistorySection
+                }
+
+                if let pix, pix.status == .active, let key = pix.key {
+                    pixStaticKeyCard(pix, key: key)
+                }
+            }
         }
     }
 
-    private func pixActive(_ pix: PixKeyInfo, key: String) -> some View {
-        VStack(spacing: 20) {
-            VStack(spacing: 8) {
-                Text("Tu llave Pix")
+    private var pixCreateOrderView: some View {
+        VStack(spacing: 18) {
+            VStack(spacing: 6) {
+                Image(systemName: "brazilianrealsign.circle.fill")
+                    .font(.system(size: 54, weight: .light))
+                    .foregroundStyle(Theme.spruce)
+                    .padding(.top, 8)
+
+                Text("Recibe reales con PIX")
+                    .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
+
+                Text("Genera un código QR PIX al instante. Cuando te paguen desde Brasil, el dinero se acredita automáticamente en pesos (COP).")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Text(verbatim: key)
-                    .font(Theme.font(30, weight: .extrabold, relativeTo: .largeTitle))
-                    .minimumScaleFactor(0.4)
-                    .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .textSelection(.enabled)
-                    .accessibilityLabel(Text("Llave Pix \(key)"))
-                if let label = pix.keyTypeLabel {
-                    StatusBadge(text: LocalizedStringKey(label), color: Theme.blueSolid, systemImage: "key.fill")
-                }
-                if let holder = pix.holderName, !holder.isEmpty {
-                    Text(verbatim: holder)
-                        .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Monto a recibir (BRL)")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                }
-                if let bank = pix.bankName, !bank.isEmpty {
-                    Text(verbatim: bank)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: "R$")
+                            .font(Theme.font(28, weight: .bold, relativeTo: .title))
+                            .foregroundStyle(.secondary)
+
+                        TextField("100,00", text: $pixAmountText)
+                            .font(Theme.font(34, weight: .extrabold, relativeTo: .largeTitle))
+                            .keyboardType(.decimalPad)
+                            .focused($isPixAmountFocused)
+                            .accessibilityLabel(Text("Monto en reales brasileños"))
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach([50, 100, 250, 500], id: \.self) { preset in
+                            Button {
+                                isPixAmountFocused = false
+                                pixAmountText = "\(preset)"
+                            } label: {
+                                Text(verbatim: "R$ \(preset)")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                            }
+                            .buttonStyle(.glass)
+                        }
+                    }
+
+                    Divider()
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Recibirás aprox.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if isLoadingPixQuote {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text("Calculando conversión…")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else if let quote = pixQuote, isValidPixAmount {
+                                Text(verbatim: quote.amountCop.formatted())
+                                    .font(Theme.font(20, weight: .bold, relativeTo: .title3))
+                                    .foregroundStyle(Theme.spruce)
+                            } else if !pixAmountText.isEmpty && !isValidPixAmount {
+                                Text("Monto mínimo: R$ 5,00")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.negative)
+                            } else {
+                                Text("Ingresa un monto")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Spacer()
+
+                        if let quote = pixQuote, isValidPixAmount, !isLoadingPixQuote {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("Tasa estimada")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text(verbatim: "1 BRL ≈ $ \(Money.groupThousands(UInt64(max(0, Int64(quote.rate.rounded()))), separator: "."))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
             }
-            .padding(.top, 12)
+
+            PrimaryButton(
+                title: "Generar QR PIX",
+                systemImage: "qrcode",
+                isLoading: isCreatingPixOrder
+            ) {
+                isPixAmountFocused = false
+                Task { await createPixOrder() }
+            }
+            .disabled(!isValidPixAmount || isCreatingPixOrder)
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("QR dinámico válido para el monto exacto en reales.", systemImage: "qrcode")
+                    Label("Pueden pagarte desde cualquier banco de Brasil 24/7.", systemImage: "building.columns")
+                    Label("Conversión automática BRL → COP directo a tu cuenta.", systemImage: "arrow.left.arrow.right")
+                }
+                .font(.subheadline)
+                .symbolRenderingMode(.hierarchical)
+            }
+        }
+    }
+
+    private func pixActiveOrderCard(_ order: PixOrderItem) -> some View {
+        VStack(spacing: 18) {
+            VStack(spacing: 8) {
+                StatusBadge(
+                    text: LocalizedStringKey(order.status.label),
+                    color: pixStatusColor(order.status),
+                    systemImage: pixStatusIcon(order.status)
+                )
+
+                Text(verbatim: order.amountBrl.formatted())
+                    .font(Theme.font(34, weight: .extrabold, relativeTo: .largeTitle))
+
+                Text("Recibirás aprox. \(order.quotedCop.formatted()) COP")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.spruce)
+            }
+            .padding(.top, 8)
+
+            if !order.pixCode.isEmpty, let image = QRCodeGenerator.image(for: order.pixCode) {
+                Image(uiImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 220, height: 220)
+                    .padding(18)
+                    .background(.white, in: .rect(cornerRadius: 24))
+                    .padding(10)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 32))
+                    .accessibilityLabel(Text("Código QR PIX para recibir \(order.amountBrl.formatted())"))
+            }
 
             GlassEffectContainer(spacing: 12) {
                 HStack(spacing: 12) {
+                    Button {
+                        UIPasteboard.general.string = order.pixCode
+                        pixOrderCopied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            pixOrderCopied = false
+                        }
+                    } label: {
+                        Label(
+                            pixOrderCopied ? LocalizedStringKey("¡Copiado!") : LocalizedStringKey("Copiar PIX"),
+                            systemImage: pixOrderCopied ? "checkmark" : "doc.on.doc"
+                        )
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                    .disabled(order.pixCode.isEmpty)
+
+                    ShareLink(
+                        item: order.pixCode,
+                        subject: Text("Código PIX · \(order.amountBrl.formatted())"),
+                        message: Text("Paga \(order.amountBrl.formatted()) por PIX (Copia e Cola):\n\(order.pixCode)")
+                    ) {
+                        Label("Compartir", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                    .disabled(order.pixCode.isEmpty)
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    Task { await pollActivePixOrder(id: order.id, silent: false) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isRefreshingPixOrder {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        Text(isRefreshingPixOrder ? "Verificando…" : "Verificar pago")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.glass)
+                .disabled(isRefreshingPixOrder || isCancelingPixOrder)
+
+                if order.status == .open {
+                    Button(role: .destructive) {
+                        Task { await cancelPixOrder(order) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isCancelingPixOrder {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "xmark.circle")
+                            }
+                            Text(isCancelingPixOrder ? "Cancelando…" : "Cancelar")
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.negative)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(isCancelingPixOrder || isRefreshingPixOrder)
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Escanea el QR o usa PIX Copia e Cola desde tu banco en Brasil.", systemImage: "qrcode.viewfinder")
+                    Label("Verificamos el pago automáticamente y acreditamos en COP al instante.", systemImage: "bolt.fill")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .symbolRenderingMode(.hierarchical)
+            }
+        }
+    }
+
+    private func pixPaidSuccessCard(_ order: PixOrderItem) -> some View {
+        GlassCard {
+            VStack(spacing: 16) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 56))
+                    .foregroundStyle(Theme.spruce)
+                    .padding(.top, 8)
+
+                Text("¡Pago PIX recibido!")
+                    .font(Theme.font(24, weight: .extrabold, relativeTo: .title2))
+
+                Text("Recibiste \(order.amountBrl.formatted()) y acreditamos \(order.quotedCop.formatted()) COP en tu cuenta.")
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+
+                PrimaryButton(title: "Generar nuevo QR PIX", systemImage: "qrcode") {
+                    withAnimation(.snappy) {
+                        pixPaidJustNow = nil
+                        activePixOrder = nil
+                    }
+                    Task { await refreshPixQuote() }
+                }
+            }
+            .padding(.vertical, 6)
+        }
+    }
+
+    private var pixOrdersHistorySection: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Órdenes PIX recientes")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button {
+                        Task { await loadPixOrders() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+
+                ForEach(pixOrders.prefix(5)) { item in
+                    Button {
+                        if item.status.isPending {
+                            withAnimation(.snappy) {
+                                pixPaidJustNow = nil
+                                activePixOrder = item
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: item.amountBrl.formatted())
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(verbatim: "≈ \(item.quotedCop.formatted()) · \(item.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            StatusBadge(
+                                text: LocalizedStringKey(item.status.label),
+                                color: pixStatusColor(item.status),
+                                systemImage: pixStatusIcon(item.status)
+                            )
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!item.status.isPending)
+
+                    if item.id != pixOrders.prefix(5).last?.id {
+                        Divider()
+                    }
+                }
+            }
+        }
+    }
+
+    private func pixStaticKeyCard(_ pix: PixKeyInfo, key: String) -> some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Tu llave Pix fija", systemImage: "key.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    if let label = pix.keyTypeLabel {
+                        StatusBadge(text: LocalizedStringKey(label), color: Theme.blueSolid, systemImage: "checkmark.seal.fill")
+                    }
+                }
+                Text(verbatim: key)
+                    .font(.subheadline.monospaced())
+                    .textSelection(.enabled)
+                HStack(spacing: 10) {
                     Button {
                         UIPasteboard.general.string = key
                         pixCopied = true
@@ -381,143 +735,204 @@ struct ReceiveView: View {
                             pixCopied = false
                         }
                     } label: {
-                        Label(pixCopied ? LocalizedStringKey("¡Copiada!") : LocalizedStringKey("Copiar"), systemImage: pixCopied ? "checkmark" : "doc.on.doc")
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                        Label(pixCopied ? LocalizedStringKey("¡Copiada!") : LocalizedStringKey("Copiar llave"), systemImage: pixCopied ? "checkmark" : "doc.on.doc")
+                            .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.glass)
-                    .controlSize(.large)
 
-                    ShareLink(
-                        item: key,
-                        subject: Text("Mi llave Pix"),
-                        message: Text("Envíame reales por Pix a la llave \(key) (Neo).")
-                    ) {
+                    ShareLink(item: key) {
                         Label("Compartir", systemImage: "square.and.arrow.up")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.glass)
-                    .controlSize(.large)
                 }
-            }
-
-            GlassCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Recibe reales (BRL) desde cualquier banco de Brasil por Pix.", systemImage: "building.columns")
-                    Label("Todo lo que llegue se convierte automáticamente a pesos (COP) y entra a tu cuenta.", systemImage: "arrow.left.arrow.right")
-                    Label("Comparte solo tu llave: nunca pidas claves ni códigos.", systemImage: "hand.raised.fill")
-                }
-                .font(.subheadline)
-                .symbolRenderingMode(.hierarchical)
             }
         }
     }
 
-    private func pixRequested(_ pix: PixKeyInfo) -> some View {
-        VStack(spacing: 20) {
-            Image(systemName: "clock.badge.checkmark")
-                .font(.system(size: 64, weight: .light))
-                .foregroundStyle(Theme.blueSolid)
-                .padding(.top, 24)
-            Text("Solicitud enviada")
-                .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
-            Text("Nuestro equipo está asignando tu llave Pix. Aparecerá aquí en cuanto esté lista.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let requestedAt = pix.requestedAt {
-                Text("Solicitada el \(requestedAt.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Button {
-                Task { await loadPix() }
-            } label: {
-                Label("Actualizar", systemImage: "arrow.clockwise")
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-            }
-            .buttonStyle(.glass)
+    private func pixStatusColor(_ status: PixOrderStatus) -> Color {
+        switch status {
+        case .completed: Theme.spruce
+        case .open, .processing: Theme.warning
+        case .canceled, .expired, .failed: Theme.negative
+        case .unknown: Theme.blueSolid
         }
     }
 
-    private func pixRequest(rejected: PixKeyInfo?) -> some View {
-        VStack(spacing: 20) {
-            if let rejected {
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label("Tu solicitud anterior no fue aprobada", systemImage: "exclamationmark.circle.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.negative)
-                        if let reason = rejected.rejectionReason, !reason.isEmpty {
-                            Text(verbatim: reason)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.top, 8)
-            }
-
-            Image(systemName: "brazilianrealsign.circle")
-                .font(.system(size: 68, weight: .light))
-                .foregroundStyle(Theme.blueSolid)
-                .padding(.top, rejected == nil ? 24 : 4)
-
-            Text("Recibe reales con Pix")
-                .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
-
-            Text("Solicita tu llave Pix y te la asignamos. Todo lo que recibas en reales se convierte automáticamente a pesos (COP).")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            GlassCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("Nuestro equipo revisa y asigna tu llave.", systemImage: "checkmark.seal.fill")
-                    Label("Recibe desde cualquier banco de Brasil.", systemImage: "bolt.fill")
-                    Label("Conversión automática BRL → COP con la tasa del día.", systemImage: "arrow.left.arrow.right")
-                }
-                .font(.subheadline)
-                .symbolRenderingMode(.hierarchical)
-            }
-
-            PrimaryButton(title: "Solicitar llave Pix", systemImage: "paperplane.fill", isLoading: isRequestingPix) {
-                Task { await requestPix() }
-            }
-            .disabled(isRequestingPix)
+    private func pixStatusIcon(_ status: PixOrderStatus) -> String {
+        switch status {
+        case .completed: "checkmark.circle.fill"
+        case .open: "clock.fill"
+        case .processing: "arrow.triangle.2.circlepath"
+        case .canceled, .expired, .failed: "xmark.circle.fill"
+        case .unknown: "questionmark.circle"
         }
     }
 
-    private func loadPix() async {
+    private static func parseBrlMinor(_ raw: String) -> Int64? {
+        let cleaned = raw
+            .replacingOccurrences(of: "R$", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        // Acepta formato BR/CO ("1.250,50" o "100,50") y teclado US ("100.50").
+        let normalized: String
+        if cleaned.contains(",") && cleaned.contains(".") {
+            normalized = cleaned.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+        } else if cleaned.contains(",") {
+            normalized = cleaned.replacingOccurrences(of: ",", with: ".")
+        } else {
+            normalized = cleaned
+        }
+
+        let parts = normalized.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2 else { return nil }
+        let wholeStr = parts[0].isEmpty ? "0" : String(parts[0])
+        guard let whole = Int64(wholeStr), whole >= 0 else { return nil }
+
+        var cents: Int64 = 0
+        if parts.count == 2 {
+            let fracStr = String(parts[1].prefix(2))
+            if !fracStr.isEmpty {
+                guard let parsedFrac = Int64(fracStr), parsedFrac >= 0 else { return nil }
+                cents = fracStr.count == 1 ? parsedFrac * 10 : parsedFrac
+            }
+        }
+
+        let (majorMinor, overflow1) = whole.multipliedReportingOverflow(by: 100)
+        guard !overflow1 else { return nil }
+        let (total, overflow2) = majorMinor.addingReportingOverflow(cents)
+        guard !overflow2 else { return nil }
+        return total
+    }
+
+    private func loadPixTab() async {
+        async let orders: Void = loadPixOrders()
+        async let key: Void = loadPixKeyQuietly()
+        async let quote: Void = refreshPixQuote()
+        _ = await (orders, key, quote)
+    }
+
+    private func loadPixKeyQuietly() async {
+        if let latest = try? await app.api.pixKey() {
+            pix = latest
+        }
+    }
+
+    private func loadPixOrders() async {
         do {
-            let latest = try await app.api.pixKey()
-            withAnimation(.snappy) { pix = latest }
+            let items = try await app.api.pixOrders()
+            var completedNow = false
+            withAnimation(.snappy) {
+                pixOrders = items
+                pixOrdersLoaded = true
+                if activePixOrder == nil, let pending = items.first(where: { $0.status.isPending }) {
+                    activePixOrder = pending
+                } else if let current = activePixOrder,
+                          let refreshed = items.first(where: { $0.id == current.id }) {
+                    if refreshed.status == .completed {
+                        pixPaidJustNow = refreshed
+                        activePixOrder = nil
+                        completedNow = true
+                    } else if refreshed.status.isPending {
+                        activePixOrder = refreshed
+                    } else {
+                        activePixOrder = nil
+                    }
+                }
+            }
+            if completedNow {
+                await store.refreshAfterMovement()
+            }
         } catch {
-            if pix == nil { pix = .none }
+            pixOrdersLoaded = true
             if currency == .brl { errorMessage = error.userMessage }
         }
     }
 
-    private func requestPix() async {
-        isRequestingPix = true
+    private func refreshPixQuote() async {
+        guard let minor = parsedPixBrlMinor, minor >= 500 else {
+            pixQuote = nil
+            return
+        }
+        isLoadingPixQuote = true
+        defer { isLoadingPixQuote = false }
+        if let quote = try? await app.api.pixQuote(amountBrlMinor: minor) {
+            pixQuote = quote
+        }
+    }
+
+    private func createPixOrder() async {
+        guard let minor = parsedPixBrlMinor, minor >= 500 else {
+            errorMessage = "El monto mínimo para recibir por PIX es R$ 5,00."
+            return
+        }
+        isCreatingPixOrder = true
         errorMessage = nil
-        defer { isRequestingPix = false }
+        defer { isCreatingPixOrder = false }
         do {
-            let result = try await app.api.requestPixKey()
-            withAnimation(.snappy) { pix = result }
+            let order = try await app.api.createPixOrder(amountBrlMinor: minor, idempotencyKey: nil)
+            withAnimation(.snappy) {
+                pixPaidJustNow = nil
+                activePixOrder = order
+                pixOrders.removeAll { $0.id == order.id }
+                pixOrders.insert(order, at: 0)
+            }
             createdCount += 1
-            // Reinicia la consulta periódica mientras espera la asignación.
-            Task {
-                while pix?.status == .requested, currency == .brl {
-                    try? await Task.sleep(for: .seconds(10))
-                    await loadPix()
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func pollActivePixOrder(id: String, silent: Bool) async {
+        if !silent {
+            isRefreshingPixOrder = true
+            errorMessage = nil
+        }
+        defer {
+            if !silent { isRefreshingPixOrder = false }
+        }
+        do {
+            let updated = try await app.api.pixOrder(id: id)
+            withAnimation(.snappy) {
+                if let idx = pixOrders.firstIndex(where: { $0.id == updated.id }) {
+                    pixOrders[idx] = updated
+                } else {
+                    pixOrders.insert(updated, at: 0)
+                }
+
+                if updated.status == .completed {
+                    pixPaidJustNow = updated
+                    activePixOrder = nil
+                    createdCount += 1
+                } else if updated.status.isPending {
+                    activePixOrder = updated
+                } else {
+                    activePixOrder = nil
                 }
             }
+            if updated.status == .completed {
+                await store.refreshAfterMovement()
+            }
+        } catch {
+            if !silent { errorMessage = error.userMessage }
+        }
+    }
+
+    private func cancelPixOrder(_ order: PixOrderItem) async {
+        isCancelingPixOrder = true
+        errorMessage = nil
+        defer { isCancelingPixOrder = false }
+        do {
+            let canceled = try await app.api.cancelPixOrder(id: order.id)
+            withAnimation(.snappy) {
+                if let idx = pixOrders.firstIndex(where: { $0.id == canceled.id }) {
+                    pixOrders[idx] = canceled
+                }
+                activePixOrder = nil
+            }
+            deletedCount += 1
         } catch {
             errorMessage = error.userMessage
         }
