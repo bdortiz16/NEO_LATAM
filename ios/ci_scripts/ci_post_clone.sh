@@ -12,4 +12,10 @@ fi
 cd "$CI_PRIMARY_REPOSITORY_PATH/ios"
 echo "→ Generando CuyPay.xcodeproj..."
 xcodegen generate
-echo "✓ Proyecto generado correctamente."
+
+echo "→ Resolviendo dependencias SwiftPM (Package.resolved)..."
+xcodebuild -resolvePackageDependencies \
+  -project CuyPay.xcodeproj \
+  -scheme CuyPay-Prod
+
+echo "✓ Proyecto y dependencias listos para Xcode Cloud."
