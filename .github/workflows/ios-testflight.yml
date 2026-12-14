@@ -7,19 +7,20 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Runner de macOS (macos-15 tiene Xcode 26 y menos cola que macos-26)"
+        description: "Runner de macOS (WarpBuild Apple Silicon sin colas por defecto)"
         required: false
-        default: "macos-15"
+        default: "warp-macos-26-arm64-6x"
         type: choice
         options:
-          - macos-15
+          - warp-macos-26-arm64-6x
           - macos-26
+          - macos-15
   push:
     branches: [testflight]
 
 jobs:
   testflight:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'warp-macos-26-arm64-6x' }}
     outputs:
       started: ${{ steps.mark.outputs.started }}
     defaults:
