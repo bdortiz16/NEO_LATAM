@@ -55,17 +55,36 @@ export class DepositService {
   async poll(): Promise<{ credited: number; skipped: number }> {
     if (this.inflightPoll) return this.inflightPoll;
     const run = (async () => {
-      await this.renewActiveBrebWatches();
-      const deposits = await this.d.coinsenda.listDeposits();
-      this.lastPollAtMs = Date.now();
       let credited = 0;
       let skipped = 0;
-      // Del más viejo al más nuevo para que el feed quede en orden.
-      for (const dep of [...deposits].reverse()) {
-        const r = await this.ingest(dep);
-        if (r) credited++;
-        else skipped++;
+
+      const activeKeys = await this.d.repos.brebKeys.listActive();
+      const monoKeys = activeKeys.filter((k) => k.provider === 'mono' && Boolean(k.providerKeyId));
+      const legacyCoinsendaKeys = activeKeys.filter((k) => k.provider !== 'mono' && Boolean(k.providerKeyId));
+
+      if (this.d.mono?.listCollectionAttempts && monoKeys.length > 0) {
+        for (const k of monoKeys) {
+          try {
+            const res = await this.syncMonoCollection(k.providerKeyId);
+            credited += res.credited;
+          } catch (err) {
+            this.d.logger.warn({ err: (err as Error).message, collectionId: k.providerKeyId }, 'mono collection poll failed');
+          }
+        }
       }
+
+      if (!this.d.mono || legacyCoinsendaKeys.length > 0) {
+        await this.renewActiveBrebWatches();
+        const deposits = await this.d.coinsenda.listDeposits();
+        // Del más viejo al más nuevo para que el feed quede en orden.
+        for (const dep of [...deposits].reverse()) {
+          const r = await this.ingest(dep);
+          if (r) credited++;
+          else skipped++;
+        }
+      }
+
+      this.lastPollAtMs = Date.now();
       return { credited, skipped };
     })();
     this.inflightPoll = run;

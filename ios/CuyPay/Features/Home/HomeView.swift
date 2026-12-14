@@ -76,15 +76,6 @@ struct HomeView: View {
                             ErrorBanner(message: error)
                         }
 
-                        NeoCardHomeCard(
-                            card: store.activeCard,
-                            hideAmounts: hideAmounts,
-                            isLoading: !store.cardsLoaded,
-                            onOpenCard: { openGated(.card) },
-                            onFund: { openGated(.cardPocket(.fund)) },
-                            onWithdraw: { openGated(.cardPocket(.withdraw)) }
-                        )
-
                         TransactionsSection(
                             transactions: store.transactions(for: pocket),
                             pocket: pocket,
@@ -438,7 +429,6 @@ struct MainMenuSheet: View {
                     .foregroundStyle(Theme.ink)
                     .padding(.top, 24)
                 LazyVGrid(columns: columns, spacing: 12) {
-                    tile("Mi Tarjeta", "creditcard.fill", .card)
                     tile("Bolsillo de Ahorro", "lock.rotation", .savingsVault)
                     tile("Créditos", "banknote.fill", .loans)
                     if canConvert {

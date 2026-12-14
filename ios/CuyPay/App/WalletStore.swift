@@ -108,7 +108,6 @@ final class WalletStore {
         async let rateTask = api.fxRate(from: .cop, to: .brl)
         async let limitsTask = api.limits()
         async let keyTask = api.brebKey()
-        async let cardsTask = api.cards()
         async let savingsCfgTask = api.savingsConfig()
         async let userSavingsTask = api.userSavings()
         async let loansCfgTask = api.loansConfig()
@@ -141,12 +140,8 @@ final class WalletStore {
         } catch {
             // Se reintenta al abrir "Recibir".
         }
-        if let cardList = try? await cardsTask {
-            cards = cardList
-            cardsLoaded = true
-        } else {
-            cardsLoaded = true
-        }
+        cards = []
+        cardsLoaded = true
         if let savCfg = try? await savingsCfgTask { savingsConfig = savCfg }
         if let sav = try? await userSavingsTask { userSavings = sav }
         savingsLoaded = true
@@ -156,7 +151,7 @@ final class WalletStore {
     }
 
     /// Sincronización silenciosa en vivo (sin parpadeo ni esqueletos de carga):
-    /// actualiza saldo disponible, movimientos entrantes, tarjeta, ahorros y créditos automáticamente.
+    /// actualiza saldo disponible, movimientos entrantes, ahorros y créditos automáticamente.
     func refreshLiveState(allowHaptic: Bool = true) async {
         guard !isLoading, !isLiveRefreshing else { return }
         isLiveRefreshing = true
@@ -165,7 +160,6 @@ final class WalletStore {
         let api = self.api
         async let walletsTask = api.wallets(syncDeposits: true)
         async let transactionsTask = api.transactions(currency: nil, limit: 30, cursor: nil)
-        async let cardsTask = api.cards()
         async let savingsTask = api.userSavings()
         async let loansTask = api.userLoans()
 
@@ -194,15 +188,6 @@ final class WalletStore {
                 withAnimation(.snappy) {
                     transactions = page.items
                     transactionsCursor = page.nextCursor
-                }
-            }
-        }
-
-        if let freshCards = try? await cardsTask {
-            if freshCards != cards || !cardsLoaded {
-                withAnimation(.snappy) {
-                    cards = freshCards
-                    cardsLoaded = true
                 }
             }
         }

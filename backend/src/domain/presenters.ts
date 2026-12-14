@@ -57,6 +57,8 @@ export const presentBrebKey = (k: BrebKey) => ({
   alias: k.alias,
   status: k.status,
   holderName: k.holderName,
+  provider: k.provider ?? 'coinsenda',
+  qrPayload: k.qrPayload ?? null,
   createdAt: iso(k.createdAt),
 });
 

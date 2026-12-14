@@ -347,30 +347,39 @@ actor MockAPIClient: CuyPayAPI {
         return brebKeyState
     }
 
+    private static func normalizeMockMonoAlias(_ preferred: String?) -> String {
+        let raw = (preferred ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: "@", with: "")
+        let stripped = raw.hasPrefix("XT") && raw.count > 2 ? String(raw.dropFirst(2)) : raw
+        let clean = String(stripped.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(12))
+        if !clean.isEmpty { return "@XT\(clean)" }
+        return "@XT\(Int.random(in: 100000...999999))"
+    }
+
     func createBrebKey(preferredAlias: String?) async throws -> BrebKey {
-        _ = preferredAlias
         try requireKYC()
         if brebKeyState != nil {
             throw APIError.server(status: 409, code: .brebKeyExists, message: nil, limit: nil)
         }
         try await requireSignature(SignReason.createBrebKey)
-        await simulateLatency(1.5)
-        let alias = "@xatechservic\(Int.random(in: 100000...999999))"
-        let key = BrebKey(id: Self.newId("brk"), alias: alias, status: .active, holderName: user.fullName, createdAt: Date())
+        await simulateLatency(0.9)
+        let alias = Self.normalizeMockMonoAlias(preferredAlias)
+        let key = BrebKey(id: Self.newId("brk"), alias: alias, status: .active, holderName: user.fullName, provider: "mono", createdAt: Date())
         brebKeyState = key
         return key
     }
 
     func changeBrebKey(preferredAlias: String?) async throws -> BrebKey {
-        _ = preferredAlias
         try requireKYC()
         try await requireSignature(SignReason.changeBrebKey)
-        await simulateLatency(1.5)
-        var alias = "@xatechservic\(Int.random(in: 100000...999999))"
-        while alias == brebKeyState?.alias {
-            alias = "@xatechservic\(Int.random(in: 100000...999999))"
+        await simulateLatency(0.9)
+        var alias = Self.normalizeMockMonoAlias(preferredAlias)
+        if alias == brebKeyState?.alias {
+            alias = "@XT\(Int.random(in: 100000...999999))"
         }
-        let key = BrebKey(id: Self.newId("brk"), alias: alias, status: .active, holderName: user.fullName, createdAt: Date())
+        let key = BrebKey(id: Self.newId("brk"), alias: alias, status: .active, holderName: user.fullName, provider: "mono", createdAt: Date())
         brebKeyState = key
         return key
     }

@@ -726,19 +726,6 @@ private struct AccountConfigurationView: View {
                         .foregroundStyle(.primary)
 
                         Button {
-                            if app.isKYCApproved { showCard = true } else { showKYC = true }
-                        } label: {
-                            HStack {
-                                Label("Mi Tarjeta Virtual y Apple Pay", systemImage: "creditcard.fill")
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .foregroundStyle(.primary)
-
-                        Button {
                             if app.isKYCApproved { showSavings = true } else { showKYC = true }
                         } label: {
                             HStack {

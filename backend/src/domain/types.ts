@@ -262,6 +262,8 @@ export interface BrebKey {
   paidAt?: Date | null;
   /** Total recaudado históricamente en esta llave/cuenta Bre-B (centavos COP). */
   collectedMinor?: bigint;
+  /** Código EMV QR oficial de Bre-B generado por Mono para la collection. */
+  qrPayload?: string | null;
   /** Total enviado/dispuesto directamente desde esta cuenta Bre-B (centavos COP). */
   spentMinor?: bigint;
   createdAt: Date;

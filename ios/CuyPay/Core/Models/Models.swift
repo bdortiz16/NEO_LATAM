@@ -319,6 +319,8 @@ struct BrebKey: Codable, Hashable, Sendable, Identifiable {
     var alias: String
     var status: BrebKeyStatus
     var holderName: String
+    var provider: String? = nil
+    var qrPayload: String? = nil
     var createdAt: Date
 }
 

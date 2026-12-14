@@ -73,17 +73,17 @@ export function registerMoneyRoutes(app: FastifyInstance, { deps, services }: Co
   const auth = { preHandler: [h.authenticate] };
   const signed = { preHandler: [h.authenticate, h.requireSignature] };
 
-  // ── Llave Bre-B propia (siempre genérica generada por el sistema) ──
+  // ── Llave Bre-B propia (Mono con alias personalizado XT + 1..12 caracteres) ──
   app.get('/breb/key', auth, async (req) => presentBrebKey(await services.breb.get(req.auth!.userId)));
 
   app.post('/breb/key', signed, async (req) => {
-    parse(CreateKey, req.body);
-    return presentBrebKey(await services.breb.create(await h.currentUser(req)));
+    const body = parse(CreateKey, req.body ?? {});
+    return presentBrebKey(await services.breb.create(await h.currentUser(req), body.preferredAlias));
   });
 
   app.put('/breb/key', signed, async (req) => {
-    parse(ChangeKey, req.body);
-    return presentBrebKey(await services.breb.change(await h.currentUser(req)));
+    const body = parse(ChangeKey, req.body ?? {});
+    return presentBrebKey(await services.breb.change(await h.currentUser(req), body.preferredAlias));
   });
 
   app.delete('/breb/key', signed, async (req, reply) => {

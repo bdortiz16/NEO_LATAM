@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import type { BrebKey, User } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
 import { AppError, isAppError } from '../lib/errors.js';
@@ -25,8 +25,36 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
+ * Normaliza el alias elegido por el cliente para Mono (prefijo XT + 1..12 alfanuméricos en mayúsculas).
+ * Si viene vacío, genera un sufijo numérico aleatorio de 6 dígitos.
+ */
+export function normalizeMonoPersonalSuffix(raw?: string | null): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) {
+    return String(randomInt(100000, 1000000));
+  }
+  let clean = trimmed
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/^@+/, '');
+  if (clean.startsWith('XT') && clean.length > 2) {
+    clean = clean.slice(2);
+  }
+  clean = clean.replace(/[^A-Z0-9]/g, '');
+  if (clean.length < 1 || clean.length > 12) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'Tu llave Bre-B debe tener entre 1 y 12 letras o números (sin espacios ni símbolos).',
+      { field: 'preferredAlias' },
+    );
+  }
+  return clean;
+}
+
+/**
  * Llave Bre-B propia (recibir COP).
- * Siempre generada automáticamente de forma genérica por el sistema / red Bre-B.
+ * Opera directamente sobre Mono Collections (`multiple_use`, prefijo `XT` + alias personalizado de 1..12 caracteres).
  */
 export class BrebService {
   constructor(private readonly d: ServiceDeps) {}
@@ -35,9 +63,66 @@ export class BrebService {
     return this.d.config.PROVIDERS_MODE === 'live';
   }
 
+  private async ensureMonoQr(collectionId: string): Promise<string | null> {
+    if (!this.d.mono) return null;
+    try {
+      if (this.d.mono.listCollectionQrs) {
+        const existing = await withTimeout(this.d.mono.listCollectionQrs(collectionId), 3_000);
+        const first = existing.find((q) => Boolean(q.imageDataUrl));
+        if (first?.imageDataUrl) return first.imageDataUrl;
+      }
+      if (this.d.mono.createCollectionQr) {
+        const created = await withTimeout(
+          this.d.mono.createCollectionQr(collectionId, { usageMode: 'multiple_use' }),
+          3_000,
+        );
+        if (created.imageDataUrl) return created.imageDataUrl;
+      }
+    } catch {
+      // Mejor esfuerzo: si el QR tarda, se reintenta en la siguiente lectura.
+    }
+    return null;
+  }
+
   async get(userId: string): Promise<BrebKey> {
     const key = await this.d.repos.brebKeys.byUser(userId);
     if (!key) throw new AppError('NOT_FOUND', 'Aún no tienes llave Bre-B');
+
+    if (key.provider === 'mono' && key.providerKeyId && this.d.mono?.getCollection) {
+      if (key.status === 'pending' || !key.alias || !key.qrPayload) {
+        try {
+          const col = await withTimeout(this.d.mono.getCollection(key.providerKeyId), 3_000);
+          if (!col || col.state === 'canceled') {
+            key.status = 'replaced';
+            await this.d.repos.brebKeys.update(key);
+            throw new AppError('NOT_FOUND', 'Aún no tienes llave Bre-B');
+          }
+          let changed = false;
+          if (col.keyValue && col.keyValue !== key.alias) {
+            key.alias = col.keyValue;
+            changed = true;
+          }
+          if (col.state === 'ready' && col.enabled && col.keyValue && key.status !== 'active') {
+            key.status = 'active';
+            changed = true;
+          }
+          if (key.status === 'active' && !key.qrPayload) {
+            const qr = await this.ensureMonoQr(key.providerKeyId);
+            if (qr) {
+              key.qrPayload = qr;
+              changed = true;
+            }
+          }
+          if (changed) {
+            await this.d.repos.brebKeys.update(key);
+          }
+        } catch (err) {
+          if (isAppError(err) && err.code === 'NOT_FOUND') throw err;
+          // Mejor esfuerzo: si Mono tarda, devolvemos el estado almacenado.
+        }
+      }
+      return key;
+    }
 
     if (key.provider !== 'mono' && key.status === 'pending' && key.providerKeyId && this.d.coinsenda.syncBrebKey) {
       try {
@@ -63,7 +148,6 @@ export class BrebService {
         }
       } catch (err) {
         if (isAppError(err) && err.code === 'NOT_FOUND') throw err;
-        // Mejor esfuerzo: si el proveedor tarda, devolvemos el estado almacenado.
       }
     }
 
@@ -100,25 +184,96 @@ export class BrebService {
       key.status = 'replaced';
       await this.d.repos.brebKeys.update(key);
     }
-    if (this.d.coinsenda.cancelBrebKey && activeOrStale.length > 0) {
+
+    const monoToDisable = activeOrStale.filter(
+      (k) => k.provider === 'mono' && Boolean(k.providerKeyId) && k.providerKeyId !== keep?.providerKeyId,
+    );
+    if (this.d.mono?.disableCollection && monoToDisable.length > 0) {
       await Promise.allSettled(
-        activeOrStale
-          .filter((k) => Boolean(k.providerKeyId) && k.providerKeyId !== keep?.providerKeyId)
-          .map((k) => withTimeout(this.d.coinsenda.cancelBrebKey!(k.providerKeyId), 5_000)),
+        monoToDisable.map((k) => withTimeout(this.d.mono!.disableCollection!(k.providerKeyId), 5_000)),
+      );
+    }
+
+    const coinsendaToCancel = activeOrStale.filter(
+      (k) => k.provider !== 'mono' && Boolean(k.providerKeyId) && k.providerKeyId !== keep?.providerKeyId,
+    );
+    if (this.d.coinsenda.cancelBrebKey && coinsendaToCancel.length > 0) {
+      await Promise.allSettled(
+        coinsendaToCancel.map((k) => withTimeout(this.d.coinsenda.cancelBrebKey!(k.providerKeyId), 5_000)),
       );
     }
     return activeOrStale;
   }
 
-  async create(user: User, _ignoredPreferredAlias?: string): Promise<BrebKey> {
+  async create(user: User, preferredAlias?: string): Promise<BrebKey> {
     requireKycApproved(user);
     if (await this.d.repos.brebKeys.byUser(user.id)) {
       throw new AppError('BREB_KEY_EXISTS', 'Ya tienes una llave Bre-B activa.');
     }
-    return this.issueNewKey(user);
+    return this.issueNewKey(user, preferredAlias);
   }
 
-  private async issueNewKey(user: User): Promise<BrebKey> {
+  private async issueNewKey(user: User, preferredAlias?: string): Promise<BrebKey> {
+    const holderName = `${user.firstName} ${user.lastName}`.trim() || 'Cliente Neo';
+
+    if (this.d.mono?.createCollection) {
+      const suffix = normalizeMonoPersonalSuffix(preferredAlias);
+      const expectedKey = `@XT${suffix}`;
+      const existingByAlias =
+        (await this.d.repos.brebKeys.byAlias(expectedKey)) ??
+        (await this.d.repos.brebKeys.byAlias(`XT${suffix}`));
+      if (existingByAlias && existingByAlias.userId !== user.id) {
+        throw new AppError('BREB_ALIAS_TAKEN', `La llave ${expectedKey} ya está en uso. Prueba con otro alias.`, {
+          field: 'preferredAlias',
+        });
+      }
+
+      const now = this.d.clock.now();
+      const keyId = newId('brk', now);
+      let col;
+      try {
+        col = await this.d.mono.createCollection({
+          externalId: `neo_per_${keyId}`,
+          customKeyValue: suffix,
+          merchantName: holderName,
+          nickname: `Neo Personas · ${user.id}`,
+          idempotencyKey: randomUUID(),
+        });
+      } catch (err) {
+        if (isAppError(err)) throw err;
+        this.d.logger.error({ err, userId: user.id, suffix }, 'mono createCollection (personal) failed');
+        throw new AppError(
+          'PROVIDER_ERROR',
+          'La red Bre-B está tardando en responder. Inténtalo de nuevo en unos segundos.',
+          { provider: 'mono' },
+        );
+      }
+
+      const isReady = Boolean(col.keyValue && col.enabled && col.state === 'ready');
+      const qrPayload = isReady ? await this.ensureMonoQr(col.collectionId) : null;
+      const key: BrebKey = {
+        id: keyId,
+        userId: user.id,
+        type: 'alias',
+        alias: col.keyValue || `@XT${suffix}`,
+        status: isReady ? 'active' : 'pending',
+        holderName,
+        providerKeyId: col.collectionId,
+        provider: 'mono',
+        purpose: 'primary',
+        usageMode: 'multiple_use',
+        qrPayload,
+        createdAt: now,
+      };
+      await this.d.repos.brebKeys.create(key);
+      this.d.logger.info(
+        { userId: user.id, keyId, collectionId: col.collectionId, alias: key.alias, status: key.status },
+        'personal mono breb key created',
+      );
+      return key;
+    }
+
+    // Fallback legado solo cuando Mono está explícitamente desactivado (tests antiguos).
     let alias: string;
     if (this.isLiveMode) {
       alias = this.generateSystemAlias();
@@ -142,7 +297,6 @@ export class BrebService {
       .filter((k) => k.status === 'replaced' && Boolean(k.providerKeyId))
       .map((k) => k.providerKeyId);
 
-    const holderName = `${user.firstName} ${user.lastName}`.trim();
     let created;
     try {
       created = await this.d.coinsenda.createBrebKey({
@@ -170,6 +324,7 @@ export class BrebService {
       status: created.status,
       holderName,
       providerKeyId: created.providerKeyId,
+      provider: 'coinsenda',
       createdAt: now,
     };
     await this.d.repos.brebKeys.create(key);
@@ -180,20 +335,15 @@ export class BrebService {
     return this.d.repos.brebKeys.listByUser(userId);
   }
 
-  async change(user: User, _ignoredPreferredAlias?: string): Promise<BrebKey> {
+  async change(user: User, preferredAlias?: string): Promise<BrebKey> {
     requireKycApproved(user);
     // Primero se crea la llave nueva; las anteriores solo se retiran si el proveedor la aceptó.
-    // Así un fallo de Coinsenda nunca deja al usuario sin llave.
-    // (No se pasan las llaves vigentes como "retiradas": el adaptador las cancelaría en Coinsenda
-    // ante un fallo y el usuario volvería a quedar sin llave.)
-    const fresh = await this.issueNewKey(user);
+    const fresh = await this.issueNewKey(user, preferredAlias);
     await this.retireAllUserAliasKeys(user.id, fresh);
     return fresh;
   }
 
   async delete(user: User): Promise<void> {
-    // Idempotente y exhaustivo: retira cualquier llave activa, pendiente o bloqueada previa del usuario
-    // para que GET /v1/breb/key devuelva 404 de inmediato y nunca quede una llave fantasma en pantalla.
     await this.retireAllUserAliasKeys(user.id);
   }
 }

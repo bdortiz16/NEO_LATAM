@@ -15,6 +15,9 @@ struct ReceiveView: View {
     @State private var showRegenerateConfirm = false
     @State private var showDeleteConfirm = false
     @State private var showKYCSheet = false
+    @State private var customBrebAlias: String = ""
+    @State private var newBrebAlias: String = ""
+    @FocusState private var isBrebAliasFocused: Bool
     @State private var errorMessage: String?
     @State private var copied = false
     @State private var didDeleteKey = false
@@ -53,6 +56,7 @@ struct ReceiveView: View {
                         .onChange(of: currency) { _, _ in
                             errorMessage = nil
                             isPixAmountFocused = false
+                            isBrebAliasFocused = false
                         }
 
                         if currency == .brl {
@@ -94,6 +98,14 @@ struct ReceiveView: View {
             .task {
                 await store.refreshBrebKey()
             }
+            .task(id: store.brebKey?.status) {
+                guard store.brebKey?.status == .pending else { return }
+                while !Task.isCancelled, store.brebKey?.status == .pending {
+                    try? await Task.sleep(for: .seconds(3))
+                    guard !Task.isCancelled else { break }
+                    await store.refreshBrebKey()
+                }
+            }
             .sensoryFeedback(.success, trigger: copied) { _, newValue in newValue }
             .sensoryFeedback(.success, trigger: pixCopied) { _, newValue in newValue }
             .sensoryFeedback(.success, trigger: pixOrderCopied) { _, newValue in newValue }
@@ -121,16 +133,20 @@ struct ReceiveView: View {
             .sheet(isPresented: $showKYCSheet) {
                 KYCFlowSheet()
             }
-            .confirmationDialog(
-                "¿Generar una nueva llave Bre-B?",
-                isPresented: $showRegenerateConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("Generar nueva llave") {
-                    Task { await regenerateKey() }
+            .alert("Cambiar llave Bre-B", isPresented: $showRegenerateConfirm) {
+                TextField("Ej. BRYAN o tu celular", text: $newBrebAlias)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                Button("Cambiar llave") {
+                    let chosen = Self.normalizeBrebSuffix(newBrebAlias)
+                    newBrebAlias = ""
+                    Task { await regenerateKey(preferredAlias: chosen.isEmpty ? nil : chosen) }
+                }
+                Button("Cancelar", role: .cancel) {
+                    newBrebAlias = ""
                 }
             } message: {
-                Text("El sistema te asignará automáticamente una nueva llave genérica Bre-B y tu llave actual quedará desactivada. Se confirmará con Face ID.")
+                Text("Escribe tu nuevo alias (1 a 12 letras o números). Se creará con prefijo @XT y tu llave anterior quedará desactivada. Se confirmará con Face ID.")
             }
             .confirmationDialog(
                 "¿Eliminar tu llave Bre-B?",
@@ -141,7 +157,7 @@ struct ReceiveView: View {
                     Task { await deleteKey() }
                 }
             } message: {
-                Text("Ya no podrás recibir dinero por Bre-B hasta que generes una nueva llave automática. Se confirmará con Face ID.")
+                Text("Ya no podrás recibir dinero por Bre-B hasta que crees una nueva llave. Se confirmará con Face ID.")
             }
         }
     }
@@ -173,7 +189,7 @@ struct ReceiveView: View {
             }
             .padding(.top, 12)
 
-            if let image = QRCodeGenerator.image(for: key.alias) {
+            if let image = Self.brebQRImage(for: key) {
                 Image(uiImage: image)
                     .interpolation(.none)
                     .resizable()
@@ -184,6 +200,19 @@ struct ReceiveView: View {
                     .padding(10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 32))
                     .accessibilityLabel(Text("Código QR de tu llave Bre-B"))
+            }
+
+            if key.status == .pending {
+                GlassCard {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Activando tu llave en Bre-B… se actualizará automáticamente en unos segundos.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
 
             GlassEffectContainer(spacing: 12) {
@@ -221,6 +250,7 @@ struct ReceiveView: View {
             HStack(spacing: 12) {
                 Button {
                     errorMessage = nil
+                    newBrebAlias = ""
                     showRegenerateConfirm = true
                 } label: {
                     HStack(spacing: 6) {
@@ -230,7 +260,7 @@ struct ReceiveView: View {
                         } else {
                             Image(systemName: "arrow.triangle.2.circlepath")
                         }
-                        Text(isChanging ? "Generando…" : "Nueva llave")
+                        Text(isChanging ? "Cambiando…" : "Cambiar llave")
                     }
                     .font(.subheadline.weight(.medium))
                     .frame(maxWidth: .infinity)
@@ -272,7 +302,15 @@ struct ReceiveView: View {
         }
     }
 
-    // MARK: Generar llave automática por el sistema
+    // MARK: Crear llave personalizada Bre-B (Mono · prefijo @XT)
+
+    private var normalizedBrebSuffix: String {
+        Self.normalizeBrebSuffix(customBrebAlias)
+    }
+
+    private var isValidCustomBrebAlias: Bool {
+        !normalizedBrebSuffix.isEmpty && normalizedBrebSuffix.count <= 12
+    }
 
     private var createContent: some View {
         VStack(spacing: 20) {
@@ -285,7 +323,7 @@ struct ReceiveView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Llave Bre-B eliminada")
                                 .font(.subheadline.weight(.semibold))
-                            Text("Genera una nueva llave automática abajo o cierra esta ventana.")
+                            Text("Crea una nueva llave abajo o cierra esta ventana.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -302,32 +340,82 @@ struct ReceiveView: View {
             }
 
             Image(systemName: "key.viewfinder")
-                .font(.system(size: 68, weight: .light))
+                .font(.system(size: 60, weight: .light))
                 .foregroundStyle(Theme.spruce)
-                .padding(.top, didDeleteKey ? 4 : 24)
+                .padding(.top, didDeleteKey ? 4 : 16)
 
-            Text("Genera tu llave Bre-B")
+            Text("Crea tu llave Bre-B")
                 .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
 
-            Text("El sistema te asignará automáticamente una llave única Bre-B para que recibas pesos desde cualquier banco o billetera al instante, 24/7.")
+            Text("Elige tu alias (1 a 12 letras o números). Se registrará con el prefijo @XT para que recibas pesos al instante desde cualquier banco, 24/7.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             GlassCard {
                 VStack(alignment: .leading, spacing: 12) {
-                    Label("Asignación automática e inmediata por el sistema.", systemImage: "checkmark.seal.fill")
-                    Label("Recibe dinero 24/7 desde cualquier banco sin costo.", systemImage: "bolt.fill")
-                    Label("Incluye código QR listo para copiar o compartir.", systemImage: "qrcode")
+                    HStack {
+                        Text("Tu alias personalizado")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(verbatim: "\(normalizedBrebSuffix.count)/12")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(verbatim: "@XT")
+                            .font(Theme.font(22, weight: .extrabold, relativeTo: .title3))
+                            .foregroundStyle(Theme.spruce)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Theme.spruce.opacity(0.12), in: .rect(cornerRadius: 10))
+
+                        TextField("BRYAN", text: $customBrebAlias)
+                            .font(Theme.font(22, weight: .bold, relativeTo: .title3))
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .focused($isBrebAliasFocused)
+                            .onChange(of: customBrebAlias) { _, newValue in
+                                let clean = Self.normalizeBrebSuffix(newValue)
+                                if clean != newValue {
+                                    customBrebAlias = clean
+                                }
+                            }
+                            .accessibilityLabel(Text("Alias de tu llave Bre-B"))
+                    }
+
+                    Divider()
+
+                    HStack {
+                        Text("Tu llave quedará así:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(verbatim: isValidCustomBrebAlias ? "@XT\(normalizedBrebSuffix)" : "@XTBRYAN")
+                            .font(.subheadline.weight(.bold).monospaced())
+                            .foregroundStyle(isValidCustomBrebAlias ? Theme.spruce : .secondary)
+                    }
                 }
-                .font(.subheadline)
-                .symbolRenderingMode(.hierarchical)
             }
 
-            PrimaryButton(title: "Generar mi llave Bre-B", systemImage: "faceid", isLoading: isCreating) {
+            PrimaryButton(title: "Crear mi llave Bre-B", systemImage: "faceid", isLoading: isCreating) {
+                isBrebAliasFocused = false
                 Task { await createKey() }
             }
-            .disabled(isCreating)
+            .disabled(isCreating || !isValidCustomBrebAlias)
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Solo letras (A-Z) y números (0-9), sin espacios.", systemImage: "textformat.abc")
+                    Label("Recibe dinero 24/7 desde cualquier banco sin costo.", systemImage: "bolt.fill")
+                    Label("Incluye código QR oficial listo para compartir.", systemImage: "qrcode")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .symbolRenderingMode(.hierarchical)
+            }
 
             Label("Te pediremos Face ID para firmar esta operación.", systemImage: "lock.fill")
                 .font(.caption)
@@ -938,14 +1026,45 @@ struct ReceiveView: View {
         }
     }
 
+    private static func normalizeBrebSuffix(_ raw: String) -> String {
+        let folded = raw
+            .folding(options: [.diacriticInsensitive, .widthInsensitive], locale: .current)
+            .uppercased()
+            .replacingOccurrences(of: "@", with: "")
+        let filtered = folded.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        return String(filtered.prefix(12))
+    }
+
+    private static func brebQRImage(for key: BrebKey) -> UIImage? {
+        if let qr = key.qrPayload, !qr.isEmpty {
+            if qr.hasPrefix("data:image/"),
+               let commaIdx = qr.firstIndex(of: ",") {
+                let base64 = String(qr[qr.index(after: commaIdx)...])
+                if let data = Data(base64Encoded: base64), let img = UIImage(data: data) {
+                    return img
+                }
+            }
+            if let img = QRCodeGenerator.image(for: qr) {
+                return img
+            }
+        }
+        return QRCodeGenerator.image(for: key.alias)
+    }
+
     private func createKey() async {
+        let chosen = normalizedBrebSuffix
+        guard !chosen.isEmpty else {
+            errorMessage = "Escribe tu alias (1 a 12 letras o números) para crear tu llave Bre-B."
+            return
+        }
         isCreating = true
         errorMessage = nil
         defer { isCreating = false }
         do {
-            let key = try await app.api.createBrebKey()
+            let key = try await app.api.createBrebKey(preferredAlias: chosen)
             withAnimation(.snappy) {
                 didDeleteKey = false
+                customBrebAlias = ""
                 store.brebKey = key
             }
             createdCount += 1
@@ -956,12 +1075,12 @@ struct ReceiveView: View {
         }
     }
 
-    private func regenerateKey() async {
+    private func regenerateKey(preferredAlias: String?) async {
         isChanging = true
         errorMessage = nil
         defer { isChanging = false }
         do {
-            let key = try await app.api.changeBrebKey()
+            let key = try await app.api.changeBrebKey(preferredAlias: preferredAlias)
             withAnimation(.snappy) {
                 didDeleteKey = false
                 store.brebKey = key

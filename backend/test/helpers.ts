@@ -161,8 +161,22 @@ export async function fundedUser(env: TestEnv, copMinor: bigint, overrides: Para
   if (key.status !== 200) throw new Error(`breb ${key.status} ${JSON.stringify(key.body)}`);
   if (copMinor > 0n) {
     const k = await env.container.deps.repos.brebKeys.byUser(c.session.userId);
-    env.coinsenda.simulateDeposit({ providerKeyId: k!.providerKeyId, amountMinor: copMinor, payerName: 'Pagador' });
-    await env.container.services.deposits.poll();
+    if (k?.provider === 'mono') {
+      await env.container.services.deposits.ingestMonoAttempt({
+        attemptId: `att_test_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        collectionId: k.providerKeyId,
+        state: 'successful',
+        amountMinor: copMinor,
+        payerName: 'Pagador',
+        payerDocument: null,
+        keyValue: k.alias,
+        endToEndId: null,
+        raw: {},
+      });
+    } else {
+      env.coinsenda.simulateDeposit({ providerKeyId: k!.providerKeyId, amountMinor: copMinor, payerName: 'Pagador' });
+      await env.container.services.deposits.poll();
+    }
   }
   return c;
 }
