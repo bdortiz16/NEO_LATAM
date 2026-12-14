@@ -58,6 +58,7 @@ export function registerWebhookRoutes(app: FastifyInstance, { services, deps }: 
       },
       'ia2pay webhook received',
     );
-    return { ok: true, received: true };
+    const result = await services.pix.handleIa2PayWebhook(req.body);
+    return { ok: true, received: true, ...result };
   });
 }

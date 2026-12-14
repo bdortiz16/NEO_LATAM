@@ -96,6 +96,33 @@ export function registerMoneyRoutes(app: FastifyInstance, { deps, services }: Co
 
   app.post('/pix/key/request', auth, async (req) => services.pix.request(await h.currentUser(req)));
 
+  // ── Recibir PIX automático vía Ia2Pay (Neo Personas) ──
+  app.get('/pix/quote', auth, async (req) => {
+    const q = parse(z.object({ amountBrlMinor: z.coerce.number().int().min(500).max(100_000_000) }), req.query);
+    return services.pix.quoteReceivePix(q.amountBrlMinor);
+  });
+  app.post('/pix/orders', auth, async (req) => {
+    const b = parse(
+      z.object({
+        amountBrlMinor: z.coerce.number().int().min(500).max(100_000_000),
+        idempotencyKey: z.string().trim().min(6).max(100).optional(),
+      }),
+      req.body ?? {},
+    );
+    return services.pix.createReceivePixOrder(await h.currentUser(req), b);
+  });
+  app.get('/pix/orders', auth, async (req) => ({
+    items: await services.pix.listOrders(req.auth!.userId),
+  }));
+  app.get('/pix/orders/:id', auth, async (req) => {
+    const { id } = parse(z.object({ id: Id }), req.params);
+    return services.pix.getOrder(req.auth!.userId, id);
+  });
+  app.delete('/pix/orders/:id', auth, async (req) => {
+    const { id } = parse(z.object({ id: Id }), req.params);
+    return services.pix.cancelOrder(req.auth!.userId, id);
+  });
+
   // ── Tarjetas (Coinsenda Farming & Marketplace) ──
   app.get('/cards', auth, async (req) => {
     const [cards, pocketMinor] = await Promise.all([

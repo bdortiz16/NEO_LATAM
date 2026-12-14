@@ -18,6 +18,7 @@ import type {
   LoanConfig,
   Otp,
   PixKey,
+  PixOrder,
   ProcessedDeposit,
   PromissoryNote,
   Quote,
@@ -309,6 +310,16 @@ export interface BusinessDeviceRepo {
   listAll(): Promise<BusinessDevice[]>;
 }
 
+export interface PixOrderRepo {
+  create(o: PixOrder): Promise<void>;
+  update(o: PixOrder): Promise<void>;
+  byId(id: string): Promise<PixOrder | null>;
+  byProviderOrderId(providerOrderId: string): Promise<PixOrder | null>;
+  byIdempotencyKey(idempotencyKey: string): Promise<PixOrder | null>;
+  listByUser(userId: string): Promise<PixOrder[]>;
+  listAll(): Promise<PixOrder[]>;
+}
+
 export interface Repositories {
   users: UserRepo;
   devices: DeviceRepo;
@@ -319,6 +330,7 @@ export interface Repositories {
   kyc: KycRepo;
   brebKeys: BrebKeyRepo;
   pixKeys: PixKeyRepo;
+  pixOrders: PixOrderRepo;
   cards: CardRepo;
   resolutions: ResolutionRepo;
   beneficiaries: BeneficiaryRepo;

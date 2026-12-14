@@ -1,0 +1,293 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import type { Logger } from 'pino';
+import { AppError } from '../../lib/errors.js';
+
+export interface Ia2PayQuote {
+  coin: 'USDT' | 'BRL1';
+  operation: 'buy' | 'sell';
+  priceBrl: number;
+  fiat: 'BRL';
+}
+
+export interface Ia2PayOrder {
+  orderId: string;
+  idempotencyKey: string | null;
+  type: string;
+  coin: string;
+  fiat: string;
+  fiatAmountBrl: number;
+  cryptoAmount: number;
+  status: string;
+  pixCode: string | null;
+  walletAddress: string | null;
+  creationDate: string | null;
+  closeTime: string | null;
+  raw: unknown;
+}
+
+export interface Ia2PayGateway {
+  healthCheck(): Promise<{ status: string; version: string }>;
+  getQuote(coin: 'USDT' | 'BRL1', operation: 'buy' | 'sell'): Promise<Ia2PayQuote>;
+  createReceivePixOrder(input: {
+    idempotencyKey: string;
+    fiatAmountBrl: number;
+    coin?: 'USDT';
+  }): Promise<Ia2PayOrder>;
+  getOrder(orderId: string): Promise<Ia2PayOrder | null>;
+  cancelOrder(orderId: string): Promise<Ia2PayOrder | null>;
+}
+
+/** Normaliza el estado textual de Ia2Pay a estados internos de Neo. */
+export function normalizeIa2PayOrderStatus(
+  raw: string | null | undefined,
+): 'open' | 'processing' | 'completed' | 'canceled' | 'expired' | 'failed' {
+  const s = (raw ?? '').trim().toLowerCase();
+  if (s === 'completed' || s === 'complete' || s === 'paid' || s === 'finished' || s === 'settled' || s === 'closed' || s === 'success') {
+    return 'completed';
+  }
+  if (s === 'processing' || s === 'confirming' || s === 'in_progress' || s === 'sending') return 'processing';
+  if (s === 'canceled' || s === 'cancelled') return 'canceled';
+  if (s === 'expired') return 'expired';
+  if (s === 'failed' || s === 'rejected' || s === 'error') return 'failed';
+  return 'open';
+}
+
+export function signIa2PayRequest(input: {
+  method: string;
+  path: string;
+  timestampMs: string;
+  rawBody: string;
+  apiSecret: string;
+}): string {
+  const payload = `${input.method.toUpperCase()}${input.path}${input.timestampMs}${input.rawBody}`;
+  return createHmac('sha256', input.apiSecret).update(payload, 'utf8').digest('hex');
+}
+
+export interface LiveIa2PayOptions {
+  baseUrl: string;
+  apiKey: string;
+  apiSecret: string;
+  logger: Logger;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+export class LiveIa2PayGateway implements Ia2PayGateway {
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
+
+  constructor(private readonly opts: LiveIa2PayOptions) {
+    this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.timeoutMs = opts.timeoutMs ?? 12_000;
+  }
+
+  private async request(
+    method: 'GET' | 'POST' | 'DELETE' | 'PATCH',
+    subPath: string,
+    opts: { query?: string; body?: unknown; allowNotFound?: boolean; auth?: boolean } = {},
+  ): Promise<{ status: number; data: unknown }> {
+    const signPath = `/v2/crypto_api${subPath}`;
+    const url = `${this.baseUrl}${signPath}${opts.query ? `?${opts.query}` : ''}`;
+    const rawBody = opts.body !== undefined ? JSON.stringify(opts.body) : '';
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+
+    if (opts.auth !== false) {
+      const timestampMs = String(Date.now());
+      headers.Authorization = `Bearer ${this.opts.apiKey}`;
+      headers['X-Timestamp'] = timestampMs;
+      headers['X-Signature'] = signIa2PayRequest({
+        method,
+        path: signPath,
+        timestampMs,
+        rawBody,
+        apiSecret: this.opts.apiSecret,
+      });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    timer.unref?.();
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, {
+        method,
+        headers,
+        body: opts.body !== undefined ? rawBody : undefined,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      throw new AppError('PROVIDER_ERROR', 'Ia2Pay no responde en este momento. Intenta de nuevo en unos segundos.', {
+        provider: 'ia2pay',
+        cause: (err as Error).message,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const text = await res.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { rawText: text };
+      }
+    }
+
+    if (res.ok || (opts.allowNotFound && res.status === 404)) {
+      return { status: res.status, data };
+    }
+
+    const obj = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+    const code = typeof obj.code === 'string' ? obj.code : null;
+    const message =
+      (typeof obj.error === 'string' && obj.error) ||
+      (typeof obj.msg === 'string' && obj.msg) ||
+      `Error del proveedor Ia2Pay (HTTP ${res.status})`;
+
+    this.opts.logger.warn({ method, signPath, status: res.status, code, message }, 'ia2pay api error');
+
+    if (res.status === 400 || res.status === 422) {
+      throw new AppError('VALIDATION_ERROR', message, { provider: 'ia2pay', status: res.status, code });
+    }
+    if (res.status === 403) {
+      throw new AppError('PROVIDER_ERROR', message, { provider: 'ia2pay', status: res.status, code });
+    }
+    throw new AppError('PROVIDER_ERROR', message, { provider: 'ia2pay', status: res.status, code });
+  }
+
+  private static toOrder(raw: Record<string, unknown>): Ia2PayOrder {
+    const d = (raw.data && typeof raw.data === 'object' ? raw.data : raw) as Record<string, unknown>;
+    return {
+      orderId: String(d.order_id ?? d.id ?? ''),
+      idempotencyKey: typeof d.idempotency_key === 'string' ? d.idempotency_key : null,
+      type: typeof d.type === 'string' ? d.type : 'ReceivePix',
+      coin: typeof d.coin === 'string' ? d.coin : 'USDT',
+      fiat: typeof d.fiat === 'string' ? d.fiat : 'BRL',
+      fiatAmountBrl: Number(d.fiat_amount ?? 0),
+      cryptoAmount: Number(d.crypto_amount ?? 0),
+      status: typeof d.status === 'string' ? d.status : 'Open',
+      pixCode: typeof d.pix_code === 'string' ? d.pix_code : null,
+      walletAddress: typeof d.wallet_address === 'string' ? d.wallet_address : null,
+      creationDate: typeof d.creation_date === 'string' ? d.creation_date : null,
+      closeTime: typeof d.close_time === 'string' ? d.close_time : null,
+      raw,
+    };
+  }
+
+  async healthCheck(): Promise<{ status: string; version: string }> {
+    const { data } = await this.request('GET', '/health', { auth: false });
+    const d = (data ?? {}) as Record<string, unknown>;
+    return { status: String(d.status ?? 'unknown'), version: String(d.version ?? '') };
+  }
+
+  async getQuote(coin: 'USDT' | 'BRL1', operation: 'buy' | 'sell'): Promise<Ia2PayQuote> {
+    const query = new URLSearchParams({ coin, operation }).toString();
+    const { data } = await this.request('GET', '/quotes', { query });
+    const d = ((data as Record<string, unknown>)?.data ?? data ?? {}) as Record<string, unknown>;
+    const price = Number(d.price ?? 0);
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new AppError('PROVIDER_ERROR', 'Ia2Pay no devolvió una cotización válida.', { provider: 'ia2pay' });
+    }
+    return { coin, operation, priceBrl: price, fiat: 'BRL' };
+  }
+
+  async createReceivePixOrder(input: {
+    idempotencyKey: string;
+    fiatAmountBrl: number;
+    coin?: 'USDT';
+  }): Promise<Ia2PayOrder> {
+    const { data } = await this.request('POST', '/orders/receivepix', {
+      body: {
+        idempotencyKey: input.idempotencyKey,
+        fiatAmount: Number(input.fiatAmountBrl.toFixed(2)),
+        coin: input.coin ?? 'USDT',
+      },
+    });
+    const order = LiveIa2PayGateway.toOrder((data ?? {}) as Record<string, unknown>);
+    if (!order.orderId || !order.pixCode) {
+      throw new AppError('PROVIDER_ERROR', 'Ia2Pay no devolvió código PIX para la orden.', { provider: 'ia2pay' });
+    }
+    return order;
+  }
+
+  async getOrder(orderId: string): Promise<Ia2PayOrder | null> {
+    const { status, data } = await this.request('GET', `/orders/${encodeURIComponent(orderId)}`, { allowNotFound: true });
+    if (status === 404 || !data || typeof data !== 'object') return null;
+    return LiveIa2PayGateway.toOrder(data as Record<string, unknown>);
+  }
+
+  async cancelOrder(orderId: string): Promise<Ia2PayOrder | null> {
+    const { status, data } = await this.request('DELETE', `/orders/${encodeURIComponent(orderId)}`, { allowNotFound: true });
+    if (status === 404 || !data || typeof data !== 'object') return null;
+    return LiveIa2PayGateway.toOrder(data as Record<string, unknown>);
+  }
+}
+
+/** Implementación simulada para pruebas automatizadas y entorno local sin llaves Ia2Pay. */
+export class MockIa2PayGateway implements Ia2PayGateway {
+  readonly orders = new Map<string, Ia2PayOrder>();
+  priceBrlPerUsdt = 5.5;
+
+  async healthCheck(): Promise<{ status: string; version: string }> {
+    return { status: 'healthy', version: '2.0-mock' };
+  }
+
+  async getQuote(coin: 'USDT' | 'BRL1', operation: 'buy' | 'sell'): Promise<Ia2PayQuote> {
+    return { coin, operation, priceBrl: this.priceBrlPerUsdt, fiat: 'BRL' };
+  }
+
+  async createReceivePixOrder(input: {
+    idempotencyKey: string;
+    fiatAmountBrl: number;
+    coin?: 'USDT';
+  }): Promise<Ia2PayOrder> {
+    const existing = [...this.orders.values()].find((o) => o.idempotencyKey === input.idempotencyKey);
+    if (existing) return { ...existing };
+    const orderId = `ia2_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const amt = Number(input.fiatAmountBrl.toFixed(2));
+    const cryptoAmount = Number((amt / this.priceBrlPerUsdt).toFixed(6));
+    const pixCode = `00020126580014br.gov.bcb.pix0136${orderId}5204000053039865406${amt.toFixed(2)}5802BR5910NEO LATAM6009SAO PAULO6304ABCD`;
+    const order: Ia2PayOrder = {
+      orderId,
+      idempotencyKey: input.idempotencyKey,
+      type: 'ReceivePix',
+      coin: input.coin ?? 'USDT',
+      fiat: 'BRL',
+      fiatAmountBrl: amt,
+      cryptoAmount,
+      status: 'Open',
+      pixCode,
+      walletAddress: null,
+      creationDate: new Date().toISOString(),
+      closeTime: null,
+      raw: { mock: true },
+    };
+    this.orders.set(orderId, order);
+    return { ...order };
+  }
+
+  async getOrder(orderId: string): Promise<Ia2PayOrder | null> {
+    const o = this.orders.get(orderId);
+    return o ? { ...o } : null;
+  }
+
+  async cancelOrder(orderId: string): Promise<Ia2PayOrder | null> {
+    const o = this.orders.get(orderId);
+    if (!o) return null;
+    o.status = 'Canceled';
+    return { ...o };
+  }
+
+  /** Helper para tests: simula que el cliente pagó el PIX en Brasil y Ia2Pay completó la orden. */
+  markOrderPaid(orderId: string): Ia2PayOrder | null {
+    const o = this.orders.get(orderId);
+    if (!o) return null;
+    o.status = 'Completed';
+    o.closeTime = new Date().toISOString();
+    return { ...o };
+  }
+}

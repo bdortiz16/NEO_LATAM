@@ -9,6 +9,7 @@ import { MockCoinsendaGateway } from './adapters/coinsenda/mock.js';
 import { LiveCoinsendaGateway } from './adapters/coinsenda/live.js';
 import { MockMonoGateway } from './adapters/mono/mock.js';
 import { LiveMonoGateway } from './adapters/mono/live.js';
+import { LiveIa2PayGateway, MockIa2PayGateway, type Ia2PayGateway } from './adapters/ia2pay/index.js';
 import { LiveSumsubProvider, MockSumsubProvider } from './adapters/sumsub/provider.js';
 import { LiveSartblockProvider, MockAmlProvider } from './adapters/sartblock/provider.js';
 import { LiveBrlLiquidityProvider, MockBrlLiquidityProvider } from './adapters/brl/provider.js';
@@ -89,6 +90,7 @@ export interface ContainerOverrides {
   logger?: Logger;
   coinsenda?: CoinsendaGateway;
   mono?: MonoGateway | null;
+  ia2pay?: Ia2PayGateway | null;
   kyc?: KycProvider;
   aml?: AmlProvider;
   brl?: BrlLiquidityProvider;
@@ -179,9 +181,24 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
         ? new UnconfiguredEmailOtpSender()
         : new MockEmailOtpSender(logger));
 
+  const hasIa2PayCreds = Boolean(config.IA2PAY_API_KEY && config.IA2PAY_API_SECRET);
+  const ia2pay: Ia2PayGateway | null =
+    o.ia2pay !== undefined
+      ? o.ia2pay
+      : live && hasIa2PayCreds
+        ? new LiveIa2PayGateway({
+            baseUrl: config.IA2PAY_BASE_URL,
+            apiKey: config.IA2PAY_API_KEY!,
+            apiSecret: config.IA2PAY_API_SECRET!,
+            logger,
+          })
+        : live
+          ? null
+          : new MockIa2PayGateway();
+
   const repos = o.repos ?? createMemoryRepositories();
   const events = o.events ?? new EventBus(logger);
-  const deps: ServiceDeps = { config, repos, clock, logger, coinsenda, mono, kyc, aml, brl, otp, emailOtp, events };
+  const deps: ServiceDeps = { config, repos, clock, logger, coinsenda, mono, ia2pay, kyc, aml, brl, otp, emailOtp, events };
   const mutex = new KeyedMutex();
   const ledger = new LedgerService(deps);
   const limits = new LimitsService(deps);

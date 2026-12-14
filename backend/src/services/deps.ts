@@ -10,6 +10,7 @@ import type {
   MonoGateway,
   OtpSender,
 } from '../ports/index.js';
+import type { Ia2PayGateway } from '../adapters/ia2pay/index.js';
 import type { Repositories } from '../repositories/types.js';
 import type { EventBus } from './events.js';
 
@@ -21,6 +22,7 @@ export interface ServiceDeps {
   logger: Logger;
   coinsenda: CoinsendaGateway;
   mono?: MonoGateway | null;
+  ia2pay?: Ia2PayGateway | null;
   kyc: KycProvider;
   aml: AmlProvider;
   brl: BrlLiquidityProvider;

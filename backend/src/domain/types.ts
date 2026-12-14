@@ -290,6 +290,26 @@ export interface PixKey {
   updatedAt: Date;
 }
 
+export type PixOrderStatus = 'open' | 'processing' | 'completed' | 'canceled' | 'expired' | 'failed';
+
+/** Orden de cobro PIX dinámico (Ia2Pay ReceivePix) para recibir BRL y acreditar COP en Neo Personas. */
+export interface PixOrder {
+  id: string;
+  userId: string;
+  provider: 'ia2pay';
+  providerOrderId: string;
+  idempotencyKey: string;
+  amountBrlMinor: bigint;
+  quotedCopMinor: bigint;
+  cryptoAmountUsdt: number | null;
+  pixCode: string;
+  status: PixOrderStatus;
+  transactionId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  paidAt: Date | null;
+}
+
 export type CardType = 'virtual' | 'physical';
 export type CardStatus = 'active' | 'frozen' | 'canceled';
 /** FIJA: permanece hasta que el cliente la elimine. TEMPORAL: vence sola 24 h después de crearse (estilo Nubank). */

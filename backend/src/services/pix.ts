@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
 import { presentTransaction } from '../domain/presenters.js';
-import type { PixKey, PixKeyType, Transaction, User } from '../domain/types.js';
+import type { PixKey, PixKeyType, PixOrder, Transaction, User } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
 import { AppError } from '../lib/errors.js';
 import { applySpread, convertMinor, invertRate, rateToNumber, toSafeNumber } from '../lib/money.js';
@@ -314,5 +316,234 @@ export class PixService {
         quote: this.presentQuote(amountBrl, q),
       };
     });
+  }
+
+  // ───────────── Recibir PIX automático vía Ia2Pay (Neo Personas) ─────────────
+
+  private presentOrder(o: PixOrder) {
+    return {
+      id: o.id,
+      providerOrderId: o.providerOrderId,
+      provider: o.provider,
+      amountBrlMinor: toSafeNumber(o.amountBrlMinor),
+      quotedCopMinor: toSafeNumber(o.quotedCopMinor),
+      cryptoAmountUsdt: o.cryptoAmountUsdt,
+      pixCode: o.pixCode,
+      status: o.status,
+      transactionId: o.transactionId,
+      createdAt: o.createdAt.toISOString(),
+      updatedAt: o.updatedAt.toISOString(),
+      paidAt: o.paidAt ? o.paidAt.toISOString() : null,
+    };
+  }
+
+  async quoteReceivePix(amountBrlMinor: number) {
+    if (!Number.isInteger(amountBrlMinor) || amountBrlMinor < 500) {
+      throw new AppError('VALIDATION_ERROR', 'El monto mínimo para recibir por PIX es R$ 5,00.', { field: 'amountBrlMinor' });
+    }
+    const amountBrl = BigInt(amountBrlMinor);
+    const q = await this.quoteBrlToCop(amountBrl);
+    let ia2payBrlPerUsdt: number | null = null;
+    if (this.d.ia2pay) {
+      const iq = await this.d.ia2pay.getQuote('USDT', 'buy').catch(() => null);
+      ia2payBrlPerUsdt = iq?.priceBrl ?? null;
+    }
+    return {
+      ...this.presentQuote(amountBrl, q),
+      ia2payBrlPerUsdt,
+      providerReady: Boolean(this.d.ia2pay),
+    };
+  }
+
+  async createReceivePixOrder(user: User, input: { amountBrlMinor: number; idempotencyKey?: string }) {
+    requireKycApproved(user);
+    await assertNotFrozen(this.d, user.id);
+    if (!this.d.ia2pay) {
+      throw new AppError('PROVIDER_ERROR', 'El servicio automático de recepción PIX (Ia2Pay) no está configurado.', { provider: 'ia2pay' });
+    }
+    if (!Number.isInteger(input.amountBrlMinor) || input.amountBrlMinor < 500) {
+      throw new AppError('VALIDATION_ERROR', 'El monto mínimo para recibir por PIX es R$ 5,00.', { field: 'amountBrlMinor' });
+    }
+    const idem = input.idempotencyKey?.trim() || `neo_pix_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const existing = await this.d.repos.pixOrders.byIdempotencyKey(idem);
+    if (existing && existing.userId === user.id) {
+      return this.presentOrder(existing);
+    }
+
+    const amountBrl = BigInt(input.amountBrlMinor);
+    const quote = await this.quoteBrlToCop(amountBrl);
+    const created = await this.d.ia2pay.createReceivePixOrder({
+      idempotencyKey: idem,
+      fiatAmountBrl: input.amountBrlMinor / 100,
+      coin: 'USDT',
+    });
+
+    const now = this.d.clock.now();
+    const order: PixOrder = {
+      id: newId('pxo', now),
+      userId: user.id,
+      provider: 'ia2pay',
+      providerOrderId: created.orderId,
+      idempotencyKey: idem,
+      amountBrlMinor: amountBrl,
+      quotedCopMinor: quote.copMinor,
+      cryptoAmountUsdt: Number.isFinite(created.cryptoAmount) ? created.cryptoAmount : null,
+      pixCode: created.pixCode ?? '',
+      status: normalizeIa2PayOrderStatus(created.status),
+      transactionId: null,
+      createdAt: now,
+      updatedAt: now,
+      paidAt: null,
+    };
+    await this.d.repos.pixOrders.create(order);
+    this.d.logger.info({ userId: user.id, pixOrderId: order.id, providerOrderId: order.providerOrderId, amountBrlMinor: input.amountBrlMinor }, 'ia2pay receivepix order created');
+    return this.presentOrder(order);
+  }
+
+  async listOrders(userId: string) {
+    const orders = await this.d.repos.pixOrders.listByUser(userId);
+    const out = [];
+    for (const o of orders.slice(0, 50)) {
+      if ((o.status === 'open' || o.status === 'processing') && this.d.ia2pay) {
+        const synced = await this.syncIa2PayOrder(o).catch(() => o);
+        out.push(this.presentOrder(synced));
+      } else {
+        out.push(this.presentOrder(o));
+      }
+    }
+    return out;
+  }
+
+  async getOrder(userId: string, id: string) {
+    const o = await this.d.repos.pixOrders.byId(id);
+    if (!o || o.userId !== userId) throw new AppError('NOT_FOUND', 'Orden PIX no encontrada.');
+    if ((o.status === 'open' || o.status === 'processing') && this.d.ia2pay) {
+      return this.presentOrder(await this.syncIa2PayOrder(o).catch(() => o));
+    }
+    return this.presentOrder(o);
+  }
+
+  async cancelOrder(userId: string, id: string) {
+    const o = await this.d.repos.pixOrders.byId(id);
+    if (!o || o.userId !== userId) throw new AppError('NOT_FOUND', 'Orden PIX no encontrada.');
+    if (o.status !== 'open') {
+      throw new AppError('CONFLICT', 'Solo se pueden cancelar órdenes PIX abiertas.', { status: o.status });
+    }
+    if (this.d.ia2pay) {
+      await this.d.ia2pay.cancelOrder(o.providerOrderId);
+    }
+    o.status = 'canceled';
+    o.updatedAt = this.d.clock.now();
+    await this.d.repos.pixOrders.update(o);
+    return this.presentOrder(o);
+  }
+
+  /** Consulta Ia2Pay como fuente de verdad y acredita COP al usuario si la orden ya fue pagada. */
+  async syncIa2PayOrder(order: PixOrder): Promise<PixOrder> {
+    if (!this.d.ia2pay) return order;
+    const remote = await this.d.ia2pay.getOrder(order.providerOrderId);
+    if (!remote) return order;
+    const nextStatus = normalizeIa2PayOrderStatus(remote.status);
+    if (nextStatus !== 'completed') {
+      if (nextStatus !== order.status) {
+        order.status = nextStatus;
+        order.updatedAt = this.d.clock.now();
+        await this.d.repos.pixOrders.update(order);
+      }
+      return order;
+    }
+
+    return this.mutex.run(order.userId, async () => {
+      const freshOrder = (await this.d.repos.pixOrders.byId(order.id)) ?? order;
+      if (freshOrder.status === 'completed' && freshOrder.transactionId) return freshOrder;
+
+      const user = await this.d.repos.users.byId(freshOrder.userId);
+      if (!user) return freshOrder;
+
+      const now = this.d.clock.now();
+      const providerRef = `ia2pay:${freshOrder.providerOrderId}`;
+      const txnId = newId('txn', now);
+      const inserted = await this.d.repos.processedDeposits.tryInsert({
+        providerDepositId: providerRef,
+        userId: user.id,
+        transactionId: txnId,
+        processedAt: now,
+        note: 'pix_ia2pay',
+      });
+
+      if (inserted) {
+        const amountBrl =
+          Number.isFinite(remote.fiatAmountBrl) && remote.fiatAmountBrl > 0
+            ? BigInt(Math.round(remote.fiatAmountBrl * 100))
+            : freshOrder.amountBrlMinor;
+        const q = await this.quoteBrlToCop(amountBrl);
+        const copMinor = q.copMinor > 0n ? q.copMinor : freshOrder.quotedCopMinor;
+        const exceeded = await this.limits.firstExceeded(user, 'deposit_in', copMinor);
+
+        const txn: Transaction = {
+          id: txnId,
+          userId: user.id,
+          type: 'deposit',
+          direction: 'in',
+          currency: 'COP',
+          amountMinor: copMinor,
+          feeMinor: 0n,
+          status: 'completed',
+          title: 'Depósito PIX (Brasil)',
+          subtitle: `PIX · R$ ${(Number(amountBrl) / 100).toFixed(2)}`,
+          description: null,
+          conversion: {
+            fromCurrency: 'BRL',
+            fromAmountMinor: amountBrl,
+            toCurrency: 'COP',
+            toAmountMinor: copMinor,
+            rateScaled: q.rateScaled,
+          },
+          beneficiaryId: null,
+          quoteId: null,
+          providerRef,
+          flagged: Boolean(exceeded),
+          failureReason: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        await this.d.repos.transactions.create(txn);
+        await this.ledger.credit(user.id, 'COP', copMinor, txn.id, 'fx_clearing');
+        await this.limits.record(user.id, 'deposit_in', copMinor, txn.id);
+        const control = await getCustomerControl(this.d, user.id);
+        if (control.status === 'frozen') {
+          await this.ledger.hold(user.id, 'COP', copMinor, txn.id);
+          control.heldDepositTxnIds.push(txn.id);
+          control.updatedAt = now;
+          await this.d.repos.customerControls.upsert(control);
+        }
+        await this.d.events.publish({ type: 'transaction.created', txn });
+        freshOrder.transactionId = txn.id;
+        freshOrder.quotedCopMinor = copMinor;
+      }
+
+      freshOrder.status = 'completed';
+      freshOrder.paidAt = freshOrder.paidAt ?? now;
+      freshOrder.updatedAt = now;
+      await this.d.repos.pixOrders.update(freshOrder);
+      this.d.logger.info({ userId: user.id, pixOrderId: freshOrder.id, providerOrderId: freshOrder.providerOrderId, transactionId: freshOrder.transactionId }, 'ia2pay receivepix order credited');
+      return freshOrder;
+    });
+  }
+
+  /** Procesa webhook de Ia2Pay: busca la orden y verifica su estado real en la API antes de acreditar. */
+  async handleIa2PayWebhook(payload: unknown): Promise<{ matched: boolean; orderId: string | null; status?: string }> {
+    const obj = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const nested = (obj.data && typeof obj.data === 'object' ? obj.data : {}) as Record<string, unknown>;
+    const providerOrderId = String(obj.order_id ?? nested.order_id ?? obj.id ?? nested.id ?? '').trim();
+    const idempotencyKey = String(obj.idempotency_key ?? nested.idempotency_key ?? '').trim();
+
+    let order: PixOrder | null = null;
+    if (providerOrderId) order = await this.d.repos.pixOrders.byProviderOrderId(providerOrderId);
+    if (!order && idempotencyKey) order = await this.d.repos.pixOrders.byIdempotencyKey(idempotencyKey);
+    if (!order) return { matched: false, orderId: providerOrderId || null };
+
+    const synced = await this.syncIa2PayOrder(order);
+    return { matched: true, orderId: synced.id, status: synced.status };
   }
 }

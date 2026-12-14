@@ -92,6 +92,12 @@ const EnvSchema = z
     MONO_WEBHOOK_SECRET: z.string().optional(),
     /** Secreto con el que Mono sandbox firma los webhooks (llegan al mismo endpoint que producción). */
     MONO_SANDBOX_WEBHOOK_SECRET: z.string().optional(),
+
+    // Ia2Pay Crypto API v2 (Recepción automática de PIX en BRL → USDT → COP)
+    IA2PAY_BASE_URL: z.string().url().default('https://api.ia2pay.net'),
+    IA2PAY_API_KEY: z.string().optional(),
+    IA2PAY_API_SECRET: z.string().optional(),
+    IA2PAY_WEBHOOK_SECRET: z.string().optional(),
     MONO_SCOPE: z.string().default('collections outgoing_transfers target_resolutions tenant_accounts'),
 
     // Sumsub

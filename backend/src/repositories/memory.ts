@@ -20,6 +20,7 @@ import type {
   LoanConfig,
   Otp,
   PixKey,
+  PixOrder,
   ProcessedDeposit,
   PromissoryNote,
   Quote,
@@ -82,6 +83,7 @@ export function createMemoryRepositories(): Repositories {
   const settings = new Map<string, SettingRecord>();
   const savingsBlocks = new Map<string, SavingsBlock>();
   const pixKeys = new Map<string, PixKey>();
+  const pixOrders = new Map<string, PixOrder>();
   const securityTickets = new Map<string, SecurityTicket>();
   const businessInvites = new Map<string, BusinessInvite>();
   const businessDevices = new Map<string, BusinessDevice>();
@@ -166,6 +168,7 @@ export function createMemoryRepositories(): Repositories {
         securityTickets: Array.from(securityTickets.entries()),
         businessInvites: Array.from(businessInvites.entries()),
         businessDevices: Array.from(businessDevices.entries()),
+        pixOrders: Array.from(pixOrders.entries()),
       };
       writeFileSync(
         STORE_PATH,
@@ -220,6 +223,7 @@ export function createMemoryRepositories(): Repositories {
       if (data.securityTickets) for (const [k, v] of data.securityTickets) securityTickets.set(k, v);
       if (data.businessInvites) for (const [k, v] of data.businessInvites) businessInvites.set(k, v);
       if (data.businessDevices) for (const [k, v] of data.businessDevices) businessDevices.set(k, v);
+      if (data.pixOrders) for (const [k, v] of data.pixOrders) pixOrders.set(k, v);
     } catch {
       // ignore
     }
@@ -852,6 +856,31 @@ export function createMemoryRepositories(): Repositories {
       },
       async listAll() {
         return [...businessDevices.values()].sort(byCreatedDesc).map(clone);
+      },
+    },
+    pixOrders: {
+      async create(o) {
+        pixOrders.set(o.id, clone(o));
+        save();
+      },
+      async update(o) {
+        pixOrders.set(o.id, clone(o));
+        save();
+      },
+      async byId(id) {
+        return opt(pixOrders.get(id));
+      },
+      async byProviderOrderId(providerOrderId) {
+        return opt(find(pixOrders, (x) => x.providerOrderId === providerOrderId));
+      },
+      async byIdempotencyKey(idempotencyKey) {
+        return opt(find(pixOrders, (x) => x.idempotencyKey === idempotencyKey));
+      },
+      async listByUser(userId) {
+        return [...pixOrders.values()].filter((x) => x.userId === userId).sort(byCreatedDesc).map(clone);
+      },
+      async listAll() {
+        return [...pixOrders.values()].sort(byCreatedDesc).map(clone);
       },
     },
   };
