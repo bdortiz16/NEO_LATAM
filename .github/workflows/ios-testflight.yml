@@ -5,11 +5,63 @@ name: iOS → TestFlight
 # Requiere los secretos descritos en ios/fastlane/Fastfile.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner de macOS (macos-15 tiene Xcode 26 y menos cola que macos-26)"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-26
   push:
     branches: [testflight]
 
 jobs:
   testflight:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    outputs:
+      started: ${{ steps.mark.outputs.started }}
+    defaults:
+      run:
+        working-directory: ios
+    env:
+      ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: mark
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+      - name: Preparar acceso al repo de certificados
+        env:
+          MATCH_GIT_TOKEN: ${{ secrets.MATCH_GIT_TOKEN }}
+        run: |
+          AUTH=$(printf 'bdortiz16:%s' "$MATCH_GIT_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$AUTH"
+          echo "MATCH_GIT_BASIC_AUTHORIZATION=$AUTH" >> "$GITHUB_ENV"
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: ios
+      - name: Usar el Xcode más reciente (Xcode 26+)
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          echo "Usando $XCODE"; sudo xcode-select -s "$XCODE"; xcodebuild -version
+      - run: brew install xcodegen
+      - name: Fastlane beta
+        run: |
+          set -o pipefail
+          bundle exec fastlane beta 2>&1 | tee fastlane.log || {
+            grep -E "\[!\]|error:|Error|ERROR|Could not|Couldn't|failed" fastlane.log | grep -v "^\s*$" | tail -15 | while IFS= read -r line; do
+              echo "::error title=fastlane::${line//%/%25}"
+            done
+            exit 1
+          }
+
+  testflight-fallback:
+    needs: testflight
+    if: ${{ always() && needs.testflight.result != 'success' && needs.testflight.outputs.started != 'true' }}
     runs-on: macos-26
     defaults:
       run:
@@ -31,7 +83,7 @@ jobs:
           ruby-version: "3.3"
           bundler-cache: true
           working-directory: ios
-      - name: Usar el Xcode más reciente
+      - name: Usar el Xcode más reciente (Xcode 26+)
         run: |
           XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
           echo "Usando $XCODE"; sudo xcode-select -s "$XCODE"; xcodebuild -version
@@ -40,7 +92,6 @@ jobs:
         run: |
           set -o pipefail
           bundle exec fastlane beta 2>&1 | tee fastlane.log || {
-            # Publica las líneas de error como anotaciones visibles en el resumen del run.
             grep -E "\[!\]|error:|Error|ERROR|Could not|Couldn't|failed" fastlane.log | grep -v "^\s*$" | tail -15 | while IFS= read -r line; do
               echo "::error title=fastlane::${line//%/%25}"
             done
