@@ -7,12 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Runner de macOS (WarpBuild Apple Silicon sin colas por defecto)"
+        description: "Runner de macOS (macos-26 con fallback automático a macos-15)"
         required: false
-        default: "warp-macos-26-arm64-6x"
+        default: "macos-26"
         type: choice
         options:
-          - warp-macos-26-arm64-6x
           - macos-26
           - macos-15
   push:
@@ -20,7 +19,7 @@ on:
 
 jobs:
   testflight:
-    runs-on: ${{ inputs.runner || 'warp-macos-26-arm64-6x' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     outputs:
       started: ${{ steps.mark.outputs.started }}
     defaults:
@@ -63,7 +62,7 @@ jobs:
   testflight-fallback:
     needs: testflight
     if: ${{ always() && needs.testflight.result != 'success' && needs.testflight.outputs.started != 'true' }}
-    runs-on: macos-26
+    runs-on: macos-15
     defaults:
       run:
         working-directory: ios
