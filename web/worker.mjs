@@ -1,4 +1,5 @@
 const BACKEND_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/mono";
+const IA2PAY_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/ia2pay";
 
 const worker = {
   async fetch(request, env) {
@@ -23,6 +24,27 @@ const worker = {
 
       const rawBody = await request.arrayBuffer();
       return fetch(BACKEND_WEBHOOK_URL, {
+        method: request.method,
+        headers: forwardHeaders,
+        body: rawBody,
+      });
+    }
+
+    if (normalizedPath === "/webhooks/ia2pay" || normalizedPath === "/v1/webhooks/ia2pay") {
+      if (request.method === "GET") {
+        return new Response(JSON.stringify({ ok: true, service: "neo-ia2pay-webhook" }), {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        });
+      }
+
+      const forwardHeaders = new Headers();
+      for (const h of ["content-type", "x-signature", "x-ia2pay-signature", "x-webhook-signature", "x-timestamp"]) {
+        const val = request.headers.get(h);
+        if (val) forwardHeaders.set(h, val);
+      }
+      const rawBody = await request.arrayBuffer();
+      return fetch(IA2PAY_WEBHOOK_URL, {
         method: request.method,
         headers: forwardHeaders,
         body: rawBody,
