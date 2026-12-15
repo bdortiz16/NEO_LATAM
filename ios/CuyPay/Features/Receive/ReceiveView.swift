@@ -68,19 +68,8 @@ struct ReceiveView: View {
                 BrandBackground()
                 ScrollView {
                     VStack(spacing: 20) {
-                        Picker("Moneda", selection: $selectedTab) {
-                            Text(verbatim: "COP · Bre-B").tag(ReceiveTab.cop)
-                            Text(verbatim: "BRL · Pix").tag(ReceiveTab.brl)
-                            Text(verbatim: "PEN · Perú").tag(ReceiveTab.pen)
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.top, 8)
-                        .onChange(of: selectedTab) { _, _ in
-                            errorMessage = nil
-                            isPixAmountFocused = false
-                            isPeruAmountFocused = false
-                            isBrebAliasFocused = false
-                        }
+                        receiveTabSelector
+                            .padding(.top, 6)
 
                         if selectedTab == .brl {
                             pixContent
@@ -205,61 +194,95 @@ struct ReceiveView: View {
         }
     }
 
-    // MARK: Llave existente
+    // MARK: Selector de país / método (Colombia · Brasil · Perú)
+
+    private var receiveTabSelector: some View {
+        HStack(spacing: 6) {
+            receiveTabButton(.cop, flag: "🇨🇴", title: "Colombia", subtitle: "Bre-B")
+            receiveTabButton(.brl, flag: "🇧🇷", title: "Brasil", subtitle: "Pix")
+            receiveTabButton(.pen, flag: "🇵🇪", title: "Perú", subtitle: "Yape · Plin")
+        }
+        .padding(4)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func receiveTabButton(_ tab: ReceiveTab, flag: String, title: String, subtitle: String) -> some View {
+        let isSelected = selectedTab == tab
+        return Button {
+            withAnimation(.snappy(duration: 0.25)) {
+                selectedTab = tab
+                errorMessage = nil
+                isPixAmountFocused = false
+                isPeruAmountFocused = false
+                isBrebAliasFocused = false
+            }
+        } label: {
+            VStack(spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(verbatim: flag)
+                        .font(.system(size: 13))
+                    Text(verbatim: title)
+                        .font(.system(size: 13, weight: isSelected ? .bold : .semibold))
+                        .foregroundStyle(isSelected ? Theme.ink : .secondary)
+                }
+                Text(verbatim: subtitle)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isSelected ? Theme.blue : .secondary.opacity(0.8))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(.systemBackground))
+                        .shadow(color: Color.black.opacity(0.07), radius: 8, x: 0, y: 2)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Llave existente (diseño limpio estilo fintech)
 
     private func keyContent(_ key: BrebKey) -> some View {
-        VStack(spacing: 20) {
-            VStack(spacing: 8) {
-                Text("Tu llave Bre-B")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Text(verbatim: key.alias)
-                    .font(Theme.font(34, weight: .extrabold, relativeTo: .largeTitle))
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-                    .textSelection(.enabled)
-                    .accessibilityLabel(Text("Llave \(key.alias)"))
-                Text(verbatim: key.holderName)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                if key.status != .active {
-                    StatusBadge(
-                        text: key.status == .pending ? "Activándose" : "Bloqueada",
-                        color: key.status == .pending ? Theme.warning : Theme.negative,
-                        systemImage: key.status == .pending ? "clock.fill" : "lock.fill"
+        VStack(spacing: 18) {
+            // Tarjeta blanca limpia con QR + alias + titular
+            VStack(spacing: 18) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(key.status == .active ? Theme.spruce : (key.status == .pending ? Theme.warning : Theme.negative))
+                        .frame(width: 7, height: 7)
+                    Text(
+                        key.status == .active
+                            ? "Llave Bre-B activa"
+                            : (key.status == .pending ? "Activando llave Bre-B…" : "Llave Bre-B bloqueada")
                     )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(key.status == .active ? Theme.spruce : .secondary)
                 }
-            }
-            .padding(.top, 12)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(
+                    (key.status == .active ? Theme.spruce : Color.secondary).opacity(0.10),
+                    in: Capsule()
+                )
 
-            if let image = Self.brebQRImage(for: key) {
-                Image(uiImage: image)
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 220, height: 220)
-                    .padding(18)
-                    .background(.white, in: .rect(cornerRadius: 24))
-                    .padding(10)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 32))
-                    .accessibilityLabel(Text("Código QR de tu llave Bre-B"))
-            }
-
-            if key.status == .pending {
-                GlassCard {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Activando tu llave en Bre-B… se actualizará automáticamente en unos segundos.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let image = Self.brebQRImage(for: key) {
+                    Image(uiImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 210, height: 210)
+                        .padding(12)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .strokeBorder(Color.black.opacity(0.06), lineWidth: 1)
+                        )
+                        .accessibilityLabel(Text("Código QR de tu llave Bre-B"))
                 }
-            }
 
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 12) {
+                VStack(spacing: 6) {
                     Button {
                         UIPasteboard.general.string = key.alias
                         copied = true
@@ -268,13 +291,47 @@ struct ReceiveView: View {
                             copied = false
                         }
                     } label: {
-                        Label(copied ? LocalizedStringKey("¡Copiada!") : LocalizedStringKey("Copiar"), systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                        HStack(spacing: 8) {
+                            Text(verbatim: key.alias)
+                                .font(.system(size: 16, weight: .bold, design: .monospaced))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                            Image(systemName: copied ? "checkmark.circle.fill" : "doc.on.doc")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(copied ? Theme.spruce : Theme.blue)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.large)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Copiar llave \(key.alias)"))
+
+                    Text(verbatim: key.holderName.localizedCapitalized)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+
+                // Acciones principales con jerarquía clara (Copiar azul + Compartir suave)
+                HStack(spacing: 10) {
+                    Button {
+                        UIPasteboard.general.string = key.alias
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            copied = false
+                        }
+                    } label: {
+                        Label(copied ? LocalizedStringKey("¡Copiada!") : LocalizedStringKey("Copiar llave"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(copied ? Theme.spruce : Theme.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
 
                     ShareLink(
                         item: key.alias,
@@ -282,66 +339,83 @@ struct ReceiveView: View {
                         message: Text("Envíame dinero por Bre-B a mi llave \(key.alias) (Neo).")
                     ) {
                         Label("Compartir", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 13)
+                            .background(Theme.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(Theme.blue)
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.large)
                 }
             }
+            .padding(20)
+            .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.05), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.06), radius: 18, x: 0, y: 8)
 
-            HStack(spacing: 12) {
+            if key.status == .pending {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Activando tu llave en Bre-B… se actualizará en unos segundos.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+
+            // Acciones secundarias discretas debajo de la tarjeta
+            HStack(spacing: 24) {
                 Button {
                     errorMessage = nil
                     newBrebAlias = ""
                     showRegenerateConfirm = true
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         if isChanging {
-                            ProgressView()
-                                .controlSize(.small)
+                            ProgressView().controlSize(.mini)
                         } else {
                             Image(systemName: "arrow.triangle.2.circlepath")
                         }
                         Text(isChanging ? "Cambiando…" : "Cambiar llave")
                     }
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
                 .disabled(isChanging || isDeleting)
+
+                Text(verbatim: "·")
+                    .foregroundStyle(.tertiary)
 
                 Button(role: .destructive) {
                     showDeleteConfirm = true
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         if isDeleting {
-                            ProgressView()
-                                .controlSize(.small)
+                            ProgressView().controlSize(.mini)
                         } else {
                             Image(systemName: "trash")
                         }
-                        Text(isDeleting ? "Eliminando…" : "Eliminar")
+                        Text(isDeleting ? "Eliminando…" : "Eliminar llave")
                     }
-                    .font(.subheadline.weight(.medium))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.negative)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
                 .disabled(isDeleting || isChanging)
             }
+            .padding(.top, 2)
 
-            GlassCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Recibe desde cualquier banco o billetera conectada a Bre-B.", systemImage: "building.columns")
-                    Label("El dinero llega a tu bolsillo COP en segundos, 24/7.", systemImage: "bolt.fill")
-                    Label("Comparte solo tu llave: nunca pidas claves ni códigos.", systemImage: "hand.raised.fill")
-                }
-                .font(.subheadline)
-                .symbolRenderingMode(.hierarchical)
-            }
+            Text("Recibe dinero al instante 24/7 desde cualquier banco o billetera Bre-B.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
         }
     }
 

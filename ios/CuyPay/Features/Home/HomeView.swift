@@ -431,9 +431,6 @@ struct MainMenuSheet: View {
                 LazyVGrid(columns: columns, spacing: 12) {
                     tile("Bolsillo de Ahorro", "lock.rotation", .savingsVault)
                     tile("Créditos", "banknote.fill", .loans)
-                    if canConvert {
-                        tile("Convertir", "arrow.left.arrow.right", .convert)
-                    }
                     tile("Mi llave Bre-B", "key.fill", .brebKey)
                     tile("Beneficiarios", "person.2.fill", .beneficiaries)
                     tile("Límites", "gauge.with.dots.needle.67percent", .limits)

@@ -707,7 +707,7 @@ struct BottomActionBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            actionPill(title: "Enviar", systemImage: "arrow.up", action: onSend)
+            actionPill(title: "Recibir", systemImage: "arrow.down", action: onReceive)
 
             Button(action: onMenu) {
                 Image(systemName: "square.grid.2x2")
@@ -721,7 +721,7 @@ struct BottomActionBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Más opciones"))
 
-            actionPill(title: "Recibir", systemImage: "arrow.down", action: onReceive)
+            actionPill(title: "Enviar", systemImage: "arrow.up", action: onSend)
         }
         .padding(.horizontal, Theme.horizontalPadding)
         .padding(.bottom, 6)
