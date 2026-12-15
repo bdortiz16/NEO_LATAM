@@ -217,8 +217,9 @@ export class LiveSumsubProvider implements KycProvider {
       if (existing.status < 300 && existing.json.id) return { applicantId: existing.json.id };
     }
     if (status >= 300 || !json.id) {
-      this.opts.logger.warn({ status, code: json.code }, 'sumsub createApplicant failed');
-      throw new AppError('PROVIDER_ERROR', 'No se pudo crear el applicant en Sumsub', { provider: 'sumsub', status });
+      const detail = json.description ? ` (${status}: ${json.description})` : ` (HTTP ${status})`;
+      this.opts.logger.warn({ status, code: json.code, description: json.description }, 'sumsub createApplicant failed');
+      throw new AppError('PROVIDER_ERROR', `No se pudo crear el applicant en Sumsub${detail}`, { provider: 'sumsub', status });
     }
     return { applicantId: json.id };
   }
