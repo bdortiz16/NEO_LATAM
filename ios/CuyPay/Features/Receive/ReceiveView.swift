@@ -1,4 +1,5 @@
 import SwiftUI
+import SafariServices
 import UIKit
 
 /// Recibir: selector COP / BRL.
@@ -60,6 +61,7 @@ struct ReceiveView: View {
     @State private var activePeruOrder: PeruOrderItem?
     @State private var peruLinkCopied = false
     @State private var peruPaidJustNow: PeruOrderItem?
+    @State private var showPeruCheckout = false
     @FocusState private var isPeruAmountFocused: Bool
 
     var body: some View {
@@ -164,6 +166,17 @@ struct ReceiveView: View {
             .sensoryFeedback(.success, trigger: deletedCount)
             .sheet(isPresented: $showKYCSheet) {
                 KYCFlowSheet()
+            }
+            .sheet(isPresented: $showPeruCheckout, onDismiss: {
+                if let orderId = activePeruOrder?.id {
+                    Task { await pollActivePeruOrder(id: orderId, silent: false) }
+                }
+            }) {
+                if let order = activePeruOrder,
+                   let checkoutURL = URL(string: "\(order.paymentUrl)&auto=1") {
+                    InAppCulqiCheckoutSheet(url: checkoutURL)
+                        .ignoresSafeArea()
+                }
             }
             .alert("Cambiar llave Bre-B", isPresented: $showRegenerateConfirm) {
                 TextField("Ej. BRYAN o tu celular", text: $newBrebAlias)
@@ -1415,6 +1428,18 @@ struct ReceiveView: View {
                         .multilineTextAlignment(.center)
                         .textSelection(.enabled)
 
+                    Button {
+                        showPeruCheckout = true
+                    } label: {
+                        Label("Pagar ahora aquí (Yape · Plin · Tarjeta)", systemImage: "creditcard.and.123")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Theme.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+
                     HStack(spacing: 10) {
                         Button {
                             UIPasteboard.general.string = order.paymentUrl
@@ -1428,8 +1453,8 @@ struct ReceiveView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Theme.spruce, in: RoundedRectangle(cornerRadius: 12))
-                                .foregroundStyle(.white)
+                                .background(Theme.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                                .foregroundStyle(Theme.blue)
                         }
                         .buttonStyle(.plain)
 
@@ -1442,7 +1467,7 @@ struct ReceiveView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12)
-                                    .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                                     .foregroundStyle(.primary)
                             }
                         }
@@ -1674,6 +1699,20 @@ struct ReceiveView: View {
             errorMessage = error.userMessage
         }
     }
+}
+
+private struct InAppCulqiCheckoutSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let config = SFSafariViewController.Configuration()
+        config.entersReaderIfAvailable = false
+        let vc = SFSafariViewController(url: url, configuration: config)
+        vc.dismissButtonStyle = .close
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
 #Preview("Recibir") {

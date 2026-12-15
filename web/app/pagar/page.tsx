@@ -108,6 +108,9 @@ function PagarContent() {
     document.body.appendChild(s);
   }, []);
 
+  const autoOpen = searchParams.get("auto") === "1";
+  const autoOpenedRef = useRef(false);
+
   // Poll cada 3s cuando el cliente generó QR de Billetera (Plin / Yape QR)
   useEffect(() => {
     if (!waitingWallet || !order || order.status !== "open") return;
@@ -117,7 +120,7 @@ function PagarContent() {
     return () => clearInterval(t);
   }, [waitingWallet, order, loadOrder]);
 
-  const handleOpenCheckout = () => {
+  const handleOpenCheckout = useCallback(() => {
     if (!order || !window.CulqiCheckout) return;
     if (!order.publicKey) {
       setError("La pasarela de Culqi no tiene llave pública configurada.");
@@ -163,6 +166,7 @@ function PagarContent() {
         theme: "default",
         hiddenCulqiLogo: false,
         menuType: "sliderTop",
+        logo: "https://www.neolatam.com/brand/neo-isotipo.png",
         buttonCardPayText: `Pagar ${formatPen(order.amountPenMinor)}`,
         defaultStyle: {
           bannerColor: "#0F172A",
@@ -212,7 +216,14 @@ function PagarContent() {
     };
 
     instance.open();
-  };
+  }, [order, payerEmail, loadOrder]);
+
+  useEffect(() => {
+    if (autoOpen && !autoOpenedRef.current && scriptReady && order && order.status === "open") {
+      autoOpenedRef.current = true;
+      handleOpenCheckout();
+    }
+  }, [autoOpen, scriptReady, order, handleOpenCheckout]);
 
   return (
     <main
