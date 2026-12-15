@@ -72,11 +72,46 @@ export class KycService {
     return { token, levelName, expiresAt: new Date(this.d.clock.now().getTime() + ttl * 1000) };
   }
 
+  private readonly lastSyncByUser = new Map<string, number>();
+
+  /** Consulta Sumsub directamente cuando el usuario aún no está aprobado (respaldo si el webhook se retrasa o falla). */
+  async reconcileFromProvider(user: User): Promise<void> {
+    if (user.kycStatus === 'approved') return;
+    if (this.d.kyc.isMock || !this.d.kyc.getApplicantProfile) return;
+    const nowMs = Date.now();
+    const prev = this.lastSyncByUser.get(user.id) ?? 0;
+    if (nowMs - prev < 5_000) return;
+    this.lastSyncByUser.set(user.id, nowMs);
+    try {
+      const profile = await this.d.kyc.getApplicantProfile({ externalUserId: user.id });
+      if (!profile) return;
+      if (profile.reviewAnswer === 'GREEN') {
+        await this.applyStatus(user, 'approved', {
+          applicantId: profile.applicantId,
+          reviewAnswer: 'GREEN',
+          rejectLabels: [],
+          rejectType: null,
+        });
+      } else if (profile.reviewAnswer === 'RED' && user.kycStatus !== 'rejected') {
+        await this.applyStatus(user, 'rejected', {
+          applicantId: profile.applicantId,
+          reviewAnswer: 'RED',
+          rejectLabels: [],
+          rejectType: null,
+        });
+      }
+    } catch (err) {
+      this.d.logger.warn({ userId: user.id, err: (err as Error).message }, 'sumsub status reconciliation failed');
+    }
+  }
+
   async status(user: User) {
-    const rec = await this.d.repos.kyc.byUser(user.id);
+    await this.reconcileFromProvider(user);
+    const freshUser = (await this.d.repos.users.byId(user.id)) ?? user;
+    const rec = await this.d.repos.kyc.byUser(freshUser.id);
     return {
-      status: user.kycStatus,
-      tier: user.tier,
+      status: freshUser.kycStatus,
+      tier: freshUser.tier,
       ...(rec?.reviewAnswer ? { reviewAnswer: rec.reviewAnswer } : {}),
       ...(rec?.rejectLabels.length ? { rejectLabels: rec.rejectLabels } : {}),
     };
