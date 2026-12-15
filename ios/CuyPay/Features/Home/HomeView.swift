@@ -70,7 +70,8 @@ struct HomeView: View {
                             BalanceHeader(wallet: store.wallet(for: pocket), currency: pocket, hideAmounts: $hideAmounts)
                                 .redacted(reason: store.hasLoadedOnce ? [] : .placeholder)
                         }
-                        .padding(.vertical, 6)
+                        .padding(.top, 14)
+                        .padding(.bottom, 10)
 
                         if let error = store.errorMessage, store.wallets.isEmpty {
                             ErrorBanner(message: error)
@@ -85,7 +86,7 @@ struct HomeView: View {
                         )
                     }
                     .padding(.horizontal, Theme.horizontalPadding)
-                    .padding(.bottom, 96)
+                    .padding(.bottom, 20)
                 }
                 .scrollIndicators(.hidden)
                 .refreshable {
@@ -338,7 +339,7 @@ struct TransactionsSection: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
             } else {
-                ForEach(DayGrouping.sections(for: Array(transactions.prefix(6)))) { section in
+                ForEach(DayGrouping.sections(for: Array(transactions.prefix(8)))) { section in
                     Text(verbatim: section.title)
                         .font(Theme.font(13, weight: .medium, relativeTo: .footnote))
                         .foregroundStyle(.secondary)
