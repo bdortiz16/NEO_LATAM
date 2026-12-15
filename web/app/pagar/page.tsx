@@ -260,9 +260,10 @@ function PagarContent() {
         }}
       >
         <style>{`
-          html, body { margin: 0; padding: 0; background: #FFFFFF; }
-          #culqi-container, #culqi-container > div { width: 100% !important; min-height: 640px !important; }
-          #culqi-container iframe { width: 100% !important; min-height: 640px !important; height: 640px !important; border: 0 !important; }
+          html, body { margin: 0; padding: 0; background: #FFFFFF; overflow: hidden; scrollbar-width: none; -ms-overflow-style: none; }
+          html::-webkit-scrollbar, body::-webkit-scrollbar { display: none; }
+          #culqi-container, #culqi-container > div { width: 100% !important; min-height: 620px !important; overflow: hidden !important; }
+          #culqi-container iframe { width: 100% !important; min-height: 620px !important; height: 620px !important; border: 0 !important; overflow: hidden !important; }
         `}</style>
         {loading ? (
           <div style={{ textAlign: "center", padding: "48px 16px", color: "#64748B", fontSize: 14 }}>

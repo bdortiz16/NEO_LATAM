@@ -1693,6 +1693,9 @@ private struct EmbeddedCulqiWebView: UIViewRepresentable {
         webView.backgroundColor = .white
         webView.scrollView.backgroundColor = .white
         webView.scrollView.bounces = false
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.showsVerticalScrollIndicator = false
+        webView.scrollView.showsHorizontalScrollIndicator = false
         context.coordinator.loadedURL = url
         webView.load(URLRequest(url: url))
         return webView
