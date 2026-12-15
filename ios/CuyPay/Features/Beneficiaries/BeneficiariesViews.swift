@@ -105,22 +105,26 @@ struct BeneficiariesView: View {
         .sheet(item: $sendTo) { beneficiary in
             SendFlowView(preselected: beneficiary)
         }
-        .confirmationDialog(
-            "¿Eliminar beneficiario?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingDelete
-        ) { beneficiary in
-            Button("Eliminar a \(beneficiary.displayName)", role: .destructive) {
-                Task { await delete(beneficiary) }
-            }
-        } message: { _ in
-            Text("Te pediremos Face ID para confirmar.")
+        .sheet(item: $pendingDelete) { beneficiary in
+            DeleteBeneficiarySheet(
+                beneficiary: beneficiary,
+                isDeleting: deletingId == beneficiary.id,
+                onConfirm: {
+                    Task {
+                        let deleted = await delete(beneficiary)
+                        if deleted { pendingDelete = nil }
+                    }
+                },
+                onCancel: { pendingDelete = nil }
+            )
+            .presentationDetents([.height(340)])
+            .presentationDragIndicator(.visible)
         }
         .task { await store.refreshBeneficiaries() }
     }
 
-    private func delete(_ beneficiary: Beneficiary) async {
+    @discardableResult
+    private func delete(_ beneficiary: Beneficiary) async -> Bool {
         deletingId = beneficiary.id
         errorMessage = nil
         defer { deletingId = nil }
@@ -130,10 +134,94 @@ struct BeneficiariesView: View {
                 store.beneficiaries.removeAll { $0.id == beneficiary.id }
             }
             await store.refreshBeneficiaries()
+            return true
         } catch APIError.biometricCancelled {
-            // El usuario canceló Face ID voluntariamente.
+            return false
         } catch {
             errorMessage = error.userMessage
+            return false
+        }
+    }
+}
+
+private struct DeleteBeneficiarySheet: View {
+    let beneficiary: Beneficiary
+    let isDeleting: Bool
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            BrandBackground()
+            VStack(spacing: 18) {
+                ZStack {
+                    Circle()
+                        .fill(Theme.negative.opacity(0.12))
+                        .frame(width: 56, height: 56)
+                    Image(systemName: "trash.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(Theme.negative)
+                }
+                .padding(.top, 10)
+
+                VStack(spacing: 6) {
+                    Text("¿Eliminar beneficiario?")
+                        .font(Theme.font(20, weight: .extrabold, relativeTo: .title3))
+                        .foregroundStyle(Theme.ink)
+                    Text("Podrás volver a inscribir esta llave cuando quieras.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+
+                GlassCard {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: beneficiary.displayName)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(1)
+                            Text(verbatim: "\(beneficiary.bankName) · \(beneficiary.alias)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    Button(role: .destructive, action: onConfirm) {
+                        HStack(spacing: 8) {
+                            if isDeleting {
+                                ProgressView()
+                                    .tint(.white)
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "faceid")
+                                    .font(.body.weight(.semibold))
+                            }
+                            Text(isDeleting ? "Eliminando…" : "Eliminar beneficiario")
+                                .font(Theme.font(16, weight: .bold, relativeTo: .body))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Theme.negative, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isDeleting)
+
+                    Button("Cancelar", action: onCancel)
+                        .font(Theme.font(15, weight: .semibold, relativeTo: .subheadline))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .disabled(isDeleting)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
         }
     }
 }
