@@ -101,18 +101,68 @@ struct SplashView: View {
     }
 }
 
-/// Cubierta borrosa cuando la app pasa a segundo plano (oculta saldos en el selector de apps).
+/// Cubierta de privacidad cuando la app pasa a segundo plano (oculta saldos en el selector de apps).
 struct PrivacyCoverView: View {
     var body: some View {
         ZStack {
             Rectangle()
                 .fill(.ultraThinMaterial)
-            BrandBackground().opacity(0.6)
-            VStack(spacing: 12) {
-                NeoLogo(size: 32)
-                Image(systemName: "lock.fill")
-                    .font(.title2)
-                    .foregroundStyle(.secondary)
+            BrandBackground()
+                .opacity(0.88)
+
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [Theme.blue.opacity(0.14), .clear],
+                        center: .center,
+                        startRadius: 10,
+                        endRadius: 220
+                    )
+                )
+                .frame(width: 420, height: 420)
+                .offset(y: -40)
+
+            VStack(spacing: 24) {
+                NeoLogo(size: 38)
+
+                ZStack {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [Theme.blue.opacity(0.14), Theme.blue.opacity(0.05)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 58, height: 58)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Theme.blue.opacity(0.18), lineWidth: 1)
+                        )
+                        .shadow(color: Theme.blue.opacity(0.10), radius: 14, y: 6)
+
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 24, weight: .semibold))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(Theme.blue)
+                }
+
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Theme.spruce)
+                        .frame(width: 6, height: 6)
+                    Text("Cuenta protegida")
+                        .font(Theme.font(13, weight: .semibold, relativeTo: .footnote))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(.white.opacity(0.85), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Theme.inkDeepSolid.opacity(0.06), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.04), radius: 8, y: 3)
             }
         }
         .ignoresSafeArea()
