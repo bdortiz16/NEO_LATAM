@@ -1,6 +1,7 @@
 const BACKEND_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/mono";
 const IA2PAY_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/ia2pay";
 const CULQI_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/culqi";
+const SUMSUB_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/sumsub";
 
 const worker = {
   async fetch(request, env) {
@@ -64,6 +65,26 @@ const worker = {
       if (ct) forwardHeaders.set("content-type", ct);
       const rawBody = await request.arrayBuffer();
       return fetch(CULQI_WEBHOOK_URL, {
+        method: request.method,
+        headers: forwardHeaders,
+        body: rawBody,
+      });
+    }
+
+    if (normalizedPath === "/webhooks/sumsub" || normalizedPath === "/v1/webhooks/sumsub") {
+      if (request.method === "GET") {
+        return new Response(JSON.stringify({ ok: true, service: "neo-sumsub-webhook" }), {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        });
+      }
+      const forwardHeaders = new Headers();
+      for (const h of ["content-type", "x-payload-digest", "x-payload-digest-alg"]) {
+        const val = request.headers.get(h);
+        if (val) forwardHeaders.set(h, val);
+      }
+      const rawBody = await request.arrayBuffer();
+      return fetch(SUMSUB_WEBHOOK_URL, {
         method: request.method,
         headers: forwardHeaders,
         body: rawBody,
