@@ -61,7 +61,6 @@ struct ReceiveView: View {
     @State private var activePeruOrder: PeruOrderItem?
     @State private var peruLinkCopied = false
     @State private var peruPaidJustNow: PeruOrderItem?
-    @State private var peruCardTab: Int = 0
     @FocusState private var isPeruAmountFocused: Bool
 
     var body: some View {
@@ -1398,107 +1397,55 @@ struct ReceiveView: View {
                     .foregroundStyle(Theme.spruce)
             }
 
-            VStack(spacing: 14) {
-                // Switcher limpio dentro de la tarjeta: Pagar aquí (embebido) | Link / QR
-                HStack(spacing: 6) {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { peruCardTab = 0 }
-                    } label: {
-                        Label("Pagar aquí", systemImage: "creditcard")
-                            .font(.caption.weight(.bold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(peruCardTab == 0 ? Theme.blue : Color.clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .foregroundStyle(peruCardTab == 0 ? .white : .secondary)
+            VStack(spacing: 0) {
+                if let embedURL = URL(string: "\(order.paymentUrl)&embed=1") {
+                    EmbeddedCulqiWebView(url: embedURL) {
+                        Task { await pollActivePeruOrder(id: order.id, silent: false) }
                     }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { peruCardTab = 1 }
-                    } label: {
-                        Label("Link / QR", systemImage: "qrcode")
-                            .font(.caption.weight(.bold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(peruCardTab == 1 ? Theme.blue : Color.clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .foregroundStyle(peruCardTab == 1 ? .white : .secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(4)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                if peruCardTab == 0 {
-                    if let embedURL = URL(string: "\(order.paymentUrl)&embed=1") {
-                        EmbeddedCulqiWebView(url: embedURL) {
-                            Task { await pollActivePeruOrder(id: order.id, silent: false) }
-                        }
-                        .frame(height: 540)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    }
-                } else {
-                    if let image = QRCodeGenerator.image(for: order.paymentUrl) {
-                        Image(uiImage: image)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 200, height: 200)
-                            .padding(10)
-                            .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16)
-                                    .strokeBorder(Color.black.opacity(0.06), lineWidth: 1)
-                            )
-                    }
-
-                    Text(order.paymentUrl)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
-                        .textSelection(.enabled)
-
-                    HStack(spacing: 10) {
-                        Button {
-                            UIPasteboard.general.string = order.paymentUrl
-                            peruLinkCopied = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(2))
-                                peruLinkCopied = false
-                            }
-                        } label: {
-                            Label(peruLinkCopied ? "Copiado" : "Copiar link", systemImage: peruLinkCopied ? "checkmark" : "doc.on.doc")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(Theme.blue, in: RoundedRectangle(cornerRadius: 12))
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(.plain)
-
-                        if let shareURL = URL(string: order.paymentUrl) {
-                            ShareLink(
-                                item: shareURL,
-                                message: Text("Págame \(order.formattedPen) con Yape, Plin o Tarjeta en Neo:")
-                            ) {
-                                Label("Compartir", systemImage: "square.and.arrow.up")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(Theme.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                                    .foregroundStyle(Theme.blue)
-                            }
-                        }
-                    }
+                    .frame(height: 650)
                 }
             }
-            .padding(16)
+            .padding(8)
             .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .strokeBorder(Color.black.opacity(0.05), lineWidth: 1)
             )
             .shadow(color: Color.black.opacity(0.06), radius: 16, x: 0, y: 6)
+
+            // Botón principal abajo para copiar o compartir el link de pago
+            HStack(spacing: 10) {
+                Button {
+                    UIPasteboard.general.string = order.paymentUrl
+                    peruLinkCopied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        peruLinkCopied = false
+                    }
+                } label: {
+                    Label(peruLinkCopied ? "¡Link copiado!" : "Copiar link", systemImage: peruLinkCopied ? "checkmark" : "doc.on.doc")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(peruLinkCopied ? Theme.spruce : Theme.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                if let shareURL = URL(string: order.paymentUrl) {
+                    ShareLink(
+                        item: shareURL,
+                        message: Text("Págame \(order.formattedPen) con Yape, Plin o Tarjeta en Neo:")
+                    ) {
+                        Label("Compartir", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Theme.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(Theme.blue)
+                    }
+                }
+            }
 
             HStack(spacing: 12) {
                 Button {

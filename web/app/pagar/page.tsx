@@ -254,11 +254,16 @@ function PagarContent() {
           minHeight: "100vh",
           background: "#FFFFFF",
           margin: 0,
-          padding: "4px 2px 16px",
+          padding: 0,
           fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif",
           color: "#0F172A",
         }}
       >
+        <style>{`
+          html, body { margin: 0; padding: 0; background: #FFFFFF; }
+          #culqi-container, #culqi-container > div { width: 100% !important; min-height: 640px !important; }
+          #culqi-container iframe { width: 100% !important; min-height: 640px !important; height: 640px !important; border: 0 !important; }
+        `}</style>
         {loading ? (
           <div style={{ textAlign: "center", padding: "48px 16px", color: "#64748B", fontSize: 14 }}>
             Cargando Yape, Plin y Tarjeta…
@@ -288,7 +293,7 @@ function PagarContent() {
                   borderRadius: 12,
                   padding: "10px 12px",
                   fontSize: 13,
-                  margin: "0 8px 10px",
+                  margin: "8px 8px 10px",
                 }}
               >
                 {error}
@@ -303,13 +308,13 @@ function PagarContent() {
                   borderRadius: 12,
                   padding: "10px 12px",
                   fontSize: 13,
-                  margin: "0 8px 10px",
+                  margin: "8px 8px 10px",
                 }}
               >
                 Esperando confirmación de tu pago con Plin / Yape QR…
               </div>
             )}
-            <div id="culqi-container" style={{ width: "100%", minHeight: 460 }} />
+            <div id="culqi-container" style={{ width: "100%", height: 640, minHeight: 640 }} />
           </>
         )}
       </main>
