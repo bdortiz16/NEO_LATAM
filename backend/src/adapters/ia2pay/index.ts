@@ -45,9 +45,19 @@ export function normalizeIa2PayOrderStatus(
   if (s === 'completed' || s === 'complete' || s === 'paid' || s === 'finished' || s === 'settled' || s === 'closed' || s === 'success') {
     return 'completed';
   }
-  if (s === 'processing' || s === 'confirming' || s === 'in_progress' || s === 'sending') return 'processing';
-  if (s === 'canceled' || s === 'cancelled') return 'canceled';
-  if (s === 'expired') return 'expired';
+  if (
+    s === 'processing' ||
+    s === 'confirming' ||
+    s === 'in_progress' ||
+    s === 'sending' ||
+    s.includes('retrieving') ||
+    s.includes('crypto') ||
+    s.includes('awaiting_crypto')
+  ) {
+    return 'processing';
+  }
+  if (s === 'canceled' || s === 'cancelled' || s.includes('cancel')) return 'canceled';
+  if (s === 'expired' || s.includes('expir')) return 'expired';
   if (s === 'failed' || s === 'rejected' || s === 'error') return 'failed';
   return 'open';
 }

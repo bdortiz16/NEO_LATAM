@@ -403,11 +403,23 @@ export class PixService {
     return this.presentOrder(order);
   }
 
+  private shouldSyncOrder(o: PixOrder): boolean {
+    if (!this.d.ia2pay) return false;
+    if (o.status === 'open' || o.status === 'processing') return true;
+    // Si el usuario canceló localmente pero el pagador igual pagó el QR en Brasil,
+    // seguimos conciliando durante 24 h para nunca perder un pago real recibido.
+    if (o.status === 'canceled' && !o.transactionId) {
+      const ageMs = this.d.clock.now().getTime() - o.createdAt.getTime();
+      return ageMs < 24 * 60 * 60 * 1000;
+    }
+    return false;
+  }
+
   async listOrders(userId: string) {
     const orders = await this.d.repos.pixOrders.listByUser(userId);
     const out = [];
     for (const o of orders.slice(0, 50)) {
-      if ((o.status === 'open' || o.status === 'processing') && this.d.ia2pay) {
+      if (this.shouldSyncOrder(o)) {
         const synced = await this.syncIa2PayOrder(o).catch(() => o);
         out.push(this.presentOrder(synced));
       } else {
@@ -420,22 +432,27 @@ export class PixService {
   async getOrder(userId: string, id: string) {
     const o = await this.d.repos.pixOrders.byId(id);
     if (!o || o.userId !== userId) throw new AppError('NOT_FOUND', 'Orden PIX no encontrada.');
-    if ((o.status === 'open' || o.status === 'processing') && this.d.ia2pay) {
+    if (this.shouldSyncOrder(o)) {
       return this.presentOrder(await this.syncIa2PayOrder(o).catch(() => o));
     }
     return this.presentOrder(o);
   }
 
   async cancelOrder(userId: string, id: string) {
-    const o = await this.d.repos.pixOrders.byId(id);
+    let o = await this.d.repos.pixOrders.byId(id);
     if (!o || o.userId !== userId) throw new AppError('NOT_FOUND', 'Orden PIX no encontrada.');
     if (o.status !== 'open') {
       throw new AppError('CONFLICT', 'Solo se pueden cancelar órdenes PIX abiertas.', { status: o.status });
     }
+    // Primero verificamos contra Ia2Pay: si el cliente ya pagó el PIX, no permitimos cancelar y acreditamos/mostramos el estado real.
     if (this.d.ia2pay) {
+      o = await this.syncIa2PayOrder(o).catch(() => o!);
+      if (o.status === 'completed' || o.status === 'processing') {
+        return this.presentOrder(o);
+      }
       await this.d.ia2pay.cancelOrder(o.providerOrderId).catch((err) => {
         this.d.logger.warn(
-          { userId, pixOrderId: o.id, providerOrderId: o.providerOrderId, err: (err as Error).message },
+          { userId, pixOrderId: o!.id, providerOrderId: o!.providerOrderId, err: (err as Error).message },
           'ia2pay cancelOrder refused; marking canceled locally so user can create a new QR',
         );
       });
@@ -453,7 +470,13 @@ export class PixService {
     if (!remote) return order;
     const nextStatus = normalizeIa2PayOrderStatus(remote.status);
     if (nextStatus !== 'completed') {
-      if (nextStatus !== order.status) {
+      // Si el usuario canceló localmente pero Ia2Pay reporta 'open', mantenemos 'canceled' localmente
+      // (salvo que Ia2Pay ya esté 'processing', lo cual significa que el pago PIX sí llegó).
+      const shouldUpdate =
+        order.status === 'canceled'
+          ? nextStatus === 'processing'
+          : nextStatus !== order.status;
+      if (shouldUpdate) {
         order.status = nextStatus;
         order.updatedAt = this.d.clock.now();
         await this.d.repos.pixOrders.update(order);
