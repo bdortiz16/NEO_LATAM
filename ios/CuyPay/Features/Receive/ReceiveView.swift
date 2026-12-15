@@ -1565,7 +1565,7 @@ struct ReceiveView: View {
                     activePeruOrder = nil
                     peruPaidJustNow = updated
                 }
-                await store.refresh()
+                await store.refreshAfterMovement()
             } else if !updated.status.isPending {
                 withAnimation(.snappy) {
                     activePeruOrder = nil
@@ -1594,7 +1594,7 @@ struct ReceiveView: View {
                 }
             }
             if updated.status == .completed {
-                await store.refresh()
+                await store.refreshAfterMovement()
             }
         } catch {
             errorMessage = error.userMessage
