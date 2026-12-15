@@ -193,10 +193,15 @@ export class TransferService {
         }
         if (result.batchStatus === 'rejected') {
           await this.fail(txn, result.rejectionReason ?? result.rejectionCode ?? 'mono_rejected');
+          const rejText = `${result.rejectionCode ?? ''} ${result.rejectionReason ?? ''}`.toLowerCase();
           const msg =
             result.rejectionCode === 'target_creditor_mismatch'
               ? 'El titular de la llave Bre-B cambió; vuelve a consultar la llave antes de enviar.'
-              : 'No se pudo completar el envío por Bre-B con Mono';
+              : rejText.includes('insufficient')
+                ? 'La cuenta de liquidación en Mono no tiene saldo suficiente para este envío.'
+                : result.rejectionReason && result.rejectionReason !== 'transfer_rejected_by_mono'
+                  ? `Mono rechazó el envío: ${result.rejectionReason}`
+                  : 'No se pudo completar el envío por Bre-B con Mono';
           throw new AppError('PROVIDER_ERROR', msg, {
             transactionId: txn.id,
             provider: 'mono',
@@ -209,11 +214,19 @@ export class TransferService {
         if (isAppError(err) && err.code === 'PROVIDER_ERROR' && err.details?.transactionId === txn.id) {
           throw err;
         }
-        await this.fail(txn, isAppError(err) ? err.message : 'mono_provider_error');
-        this.d.logger.error({ txnId: txn.id, err: (err as Error).message }, 'mono transfer failed');
-        throw new AppError('PROVIDER_ERROR', 'No se pudo completar el envío con el proveedor', {
+        const rawMsg = isAppError(err) ? err.message : (err as Error)?.message || 'mono_provider_error';
+        await this.fail(txn, rawMsg);
+        this.d.logger.error({ txnId: txn.id, err: rawMsg }, 'mono transfer failed');
+        const lower = rawMsg.toLowerCase();
+        const userMsg = lower.includes('insufficient')
+          ? 'La cuenta de liquidación en Mono no tiene saldo suficiente para este envío.'
+          : isAppError(err) && err.message
+            ? err.message
+            : 'No se pudo completar el envío con el proveedor';
+        throw new AppError('PROVIDER_ERROR', userMsg, {
           transactionId: txn.id,
           provider: 'mono',
+          reason: rawMsg,
         });
       }
     }

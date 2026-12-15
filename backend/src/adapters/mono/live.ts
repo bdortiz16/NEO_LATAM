@@ -444,10 +444,11 @@ export class LiveMonoGateway implements MonoGateway {
       item.target_id = input.targetId;
     } else if (input.queryValue) {
       item.query = { format: 'plain_key', value: formatMonoPlainKey(input.queryValue) };
-      if (input.expectedCreditor?.documentNumber && input.expectedCreditor.documentNumber !== '0000') {
+      const rawDoc = input.expectedCreditor?.documentNumber?.trim() ?? '';
+      if (/^\d{4,15}$/.test(rawDoc) && rawDoc !== '0000') {
         item.expected_creditor = {
-          document_type: input.expectedCreditor.documentType || 'CC',
-          document_number: input.expectedCreditor.documentNumber,
+          document_type: input.expectedCreditor?.documentType || 'CC',
+          document_number: rawDoc,
         };
       }
     } else {
