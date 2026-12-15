@@ -1263,7 +1263,7 @@ struct ReceiveView: View {
             VStack(spacing: 6) {
                 Text("Recibir desde Perú")
                     .font(Theme.font(22, weight: .bold, relativeTo: .title2))
-                Text("Genera un link de pago para cobrar con Yape, Plin o Tarjeta y recibe pesos colombianos en tu cuenta.")
+                Text("Cobra con Yape, Plin o Tarjeta directamente en Neo y recibe pesos colombianos en tu cuenta.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -1359,8 +1359,8 @@ struct ReceiveView: View {
             }
 
             PrimaryButton(
-                title: "Generar link de pago",
-                systemImage: "link.badge.plus",
+                title: "Cobrar ahora",
+                systemImage: "arrow.right.circle.fill",
                 isLoading: isCreatingPeruOrder
             ) {
                 isPeruAmountFocused = false
@@ -1510,7 +1510,7 @@ struct ReceiveView: View {
                         .background(Theme.spruce.opacity(0.12), in: Capsule())
                         .foregroundStyle(Theme.spruce)
                 }
-                PrimaryButton(title: "Crear nuevo link", systemImage: "plus") {
+                PrimaryButton(title: "Nuevo cobro", systemImage: "plus") {
                     withAnimation(.snappy) {
                         peruPaidJustNow = nil
                         activePeruOrder = nil
@@ -1525,7 +1525,7 @@ struct ReceiveView: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Links recientes de Perú")
+                    Text("Cobros recientes de Perú")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                     Button {
