@@ -443,14 +443,32 @@ export class LiveMonoGateway implements MonoGateway {
     if (input.targetId) {
       item.target_id = input.targetId;
     } else if (input.queryValue) {
-      item.query = { format: 'plain_key', value: formatMonoPlainKey(input.queryValue) };
-      const rawDoc = input.expectedCreditor?.documentNumber?.trim() ?? '';
-      if (/^\d{4,15}$/.test(rawDoc) && rawDoc !== '0000') {
-        item.expected_creditor = {
-          document_type: input.expectedCreditor?.documentType || 'CC',
-          document_number: rawDoc,
+      const resolved = await this.resolveTarget({ value: input.queryValue, format: 'plain_key' });
+      if (!resolved?.targetId) {
+        return {
+          transferId: '',
+          externalId: input.externalId,
+          state: 'failed',
+          batchStatus: 'rejected',
+          rejectionCode: 'target_not_found',
+          rejectionReason: 'No encontramos esa llave Bre-B en el directorio.',
+          raw: { queryValue: input.queryValue },
         };
       }
+      const rawDoc = input.expectedCreditor?.documentNumber?.trim() ?? '';
+      const resolvedDoc = resolved.documentNumber?.trim() ?? '';
+      if (/^\d{4,15}$/.test(rawDoc) && rawDoc !== '0000' && /^\d{4,15}$/.test(resolvedDoc) && resolvedDoc !== rawDoc) {
+        return {
+          transferId: '',
+          externalId: input.externalId,
+          state: 'failed',
+          batchStatus: 'rejected',
+          rejectionCode: 'target_creditor_mismatch',
+          rejectionReason: 'El titular de la llave Bre-B cambió; vuelve a consultar la llave antes de enviar.',
+          raw: { expected: rawDoc, actual: resolvedDoc },
+        };
+      }
+      item.target_id = resolved.targetId;
     } else {
       throw new AppError('VALIDATION_ERROR', 'Falta target_id o query para crear la transferencia en Mono');
     }
