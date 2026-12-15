@@ -58,6 +58,10 @@ jobs:
           TWILIO_WHATSAPP_CONTENT_SID: ${{ secrets.TWILIO_WHATSAPP_CONTENT_SID }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
+          SUMSUB_APP_TOKEN: ${{ secrets.SUMSUB_APP_TOKEN }}
+          SUMSUB_SECRET_KEY: ${{ secrets.SUMSUB_SECRET_KEY }}
+          SUMSUB_WEBHOOK_SECRET: ${{ secrets.SUMSUB_WEBHOOK_SECRET }}
+          SUMSUB_LEVEL_NAME: ${{ vars.SUMSUB_LEVEL_NAME }}
           SUMSUB_FACE_LEVEL_NAME: ${{ vars.SUMSUB_FACE_LEVEL_NAME }}
           BREB_PAYOUT_PROVIDER: ${{ vars.BREB_PAYOUT_PROVIDER }}
           MONO_BASE_URL: ${{ vars.MONO_BASE_URL }}
@@ -99,6 +103,18 @@ jobs:
           fi
           if [ -n "$RESEND_FROM_EMAIL" ]; then
             echo "RESEND_FROM_EMAIL=$RESEND_FROM_EMAIL" >> .env.runtime
+          fi
+          if [ -n "$SUMSUB_APP_TOKEN" ]; then
+            echo "SUMSUB_APP_TOKEN=$SUMSUB_APP_TOKEN" >> .env.runtime
+          fi
+          if [ -n "$SUMSUB_SECRET_KEY" ]; then
+            echo "SUMSUB_SECRET_KEY=$SUMSUB_SECRET_KEY" >> .env.runtime
+          fi
+          if [ -n "$SUMSUB_WEBHOOK_SECRET" ]; then
+            echo "SUMSUB_WEBHOOK_SECRET=$SUMSUB_WEBHOOK_SECRET" >> .env.runtime
+          fi
+          if [ -n "$SUMSUB_LEVEL_NAME" ]; then
+            echo "SUMSUB_LEVEL_NAME=$SUMSUB_LEVEL_NAME" >> .env.runtime
           fi
           if [ -n "$SUMSUB_FACE_LEVEL_NAME" ]; then
             echo "SUMSUB_FACE_LEVEL_NAME=$SUMSUB_FACE_LEVEL_NAME" >> .env.runtime

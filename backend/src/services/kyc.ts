@@ -26,7 +26,7 @@ export class KycService {
 
   private async getOrCreateApplicant(user: User): Promise<KycApplicant> {
     const existing = await this.d.repos.kyc.byUser(user.id);
-    if (existing?.applicantId) return existing;
+    if (existing?.applicantId && user.kycStatus === 'approved') return existing;
     const levelName = this.d.config.SUMSUB_LEVEL_NAME;
     const { applicantId } = await this.d.kyc.createApplicant({
       externalUserId: user.id,
@@ -37,17 +37,24 @@ export class KycService {
       lastName: user.lastName,
       country: user.country,
     });
-    const rec: KycApplicant = {
-      userId: user.id,
-      provider: 'sumsub',
-      applicantId,
-      levelName,
-      status: user.kycStatus,
-      reviewAnswer: null,
-      rejectLabels: [],
-      rejectType: null,
-      updatedAt: this.d.clock.now(),
-    };
+    const rec: KycApplicant = existing
+      ? {
+          ...existing,
+          applicantId,
+          levelName,
+          updatedAt: this.d.clock.now(),
+        }
+      : {
+          userId: user.id,
+          provider: 'sumsub',
+          applicantId,
+          levelName,
+          status: user.kycStatus,
+          reviewAnswer: null,
+          rejectLabels: [],
+          rejectType: null,
+          updatedAt: this.d.clock.now(),
+        };
     await this.d.repos.kyc.upsert(rec);
     return rec;
   }
