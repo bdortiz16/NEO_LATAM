@@ -33,7 +33,7 @@ function Treasury() {
   const loansPool = useLoad((a) => a.loansPool(), []);
   const [reconOpen, setReconOpen] = useState(false);
   const [fxOpen, setFxOpen] = useState(false);
-  const [form, setForm] = useState({ spreadBps: "", feeBps: "", minFee: "", minAmount: "", maxAmount: "", enabled: true });
+  const [form, setForm] = useState({ spreadBps: "", feeBps: "", minFee: "", minAmount: "", maxAmount: "", manualBrlToCopRate: "", enabled: true });
 
   useStreamEvent(["treasury.updated"], (e) => {
     if (e.type === "treasury.updated") setData(e.data);
@@ -51,7 +51,8 @@ function Treasury() {
       feeBps: String(f.feeBps),
       minFee: String(f.minFeeMinor / 100),
       minAmount: String(f.minAmountMinor / 100),
-      maxAmount: String(f.maxAmountMinor / 100),
+      maxAmount: f.maxAmountMinor ? String(f.maxAmountMinor / 100) : "",
+      manualBrlToCopRate: f.manualBrlToCopRate ? String(f.manualBrlToCopRate) : "",
       enabled: f.enabled,
     });
     setFxOpen(true);
@@ -259,19 +260,32 @@ function Treasury() {
             <dl className={s.dl}>
               <dt>Estado</dt>
               <dd>{f.enabled ? <StatusBadge value="active" /> : <StatusBadge value="disabled" />}</dd>
-              <dt>Tasa media</dt>
-              <dd className={s.mono}>{f.midRate.toFixed(8)}</dd>
-              <dt>Tasa cliente</dt>
+              <dt>BRL → COP (mercado API)</dt>
+              <dd className={s.num}>
+                {f.brlToCopMidRate ? `1 BRL = $ ${f.brlToCopMidRate.toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} COP` : "—"}
+              </dd>
+              <dt>BRL → COP (cliente PIX)</dt>
+              <dd className={s.num}>
+                {f.brlToCopCustomerRate
+                  ? `1 BRL = $ ${f.brlToCopCustomerRate.toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} COP`
+                  : "—"}{" "}
+                <span style={{ fontSize: 11, opacity: 0.7 }}>
+                  {f.manualBrlToCopRate ? "(Manual fija)" : `(API − ${(f.spreadBps / 100).toFixed(2)}%)`}
+                </span>
+              </dd>
+              <dt>Tasa COP → BRL (cliente)</dt>
               <dd className={s.mono}>{f.customerRate.toFixed(8)}</dd>
               <dt>Spread</dt>
-              <dd className={s.num}>{f.spreadBps} bps</dd>
+              <dd className={s.num}>
+                {f.spreadBps} bps ({(f.spreadBps / 100).toFixed(2)}%)
+              </dd>
               <dt>Comisión</dt>
               <dd className={s.num}>
                 {f.feeBps} bps · mín. {formatMinor(f.minFeeMinor, "COP")}
               </dd>
               <dt>Monto por operación</dt>
               <dd className={s.num}>
-                {formatMinor(f.minAmountMinor, "COP")} – {formatMinor(f.maxAmountMinor, "COP")}
+                {formatMinor(f.minAmountMinor, "COP")} – {f.maxAmountMinor ? formatMinor(f.maxAmountMinor, "COP") : "Sin tope"}
               </dd>
               <dt>Actualizado</dt>
               <dd>
@@ -297,22 +311,40 @@ function Treasury() {
 
       <ReasonDialog
         open={fxOpen}
-        title="Editar configuración FX"
+        title="Editar configuración FX (BRL ↔ COP)"
         confirmLabel="Guardar cambios"
         onClose={() => setFxOpen(false)}
         onConfirm={async (reason) => {
           const minFeeMinor = parseToMinor(form.minFee);
           const minAmountMinor = parseToMinor(form.minAmount);
-          const maxAmountMinor = parseToMinor(form.maxAmount);
+          const maxAmountMinor = form.maxAmount.trim() ? parseToMinor(form.maxAmount) : null;
           const spreadBps = Number.parseInt(form.spreadBps, 10);
           const feeBps = Number.parseInt(form.feeBps, 10);
-          if ([minFeeMinor, minAmountMinor, maxAmountMinor].some((v) => v === null) || !Number.isFinite(spreadBps) || !Number.isFinite(feeBps))
+          const rawManual = form.manualBrlToCopRate.trim().replace(",", ".");
+          const manualBrlToCopRate = rawManual ? Number(rawManual) : null;
+          if (
+            minFeeMinor === null ||
+            minAmountMinor === null ||
+            (form.maxAmount.trim() && maxAmountMinor === null) ||
+            !Number.isFinite(spreadBps) ||
+            !Number.isFinite(feeBps) ||
+            (manualBrlToCopRate !== null && (!Number.isFinite(manualBrlToCopRate) || manualBrlToCopRate <= 0))
+          )
             throw new Error("Revisa los campos: hay valores inválidos.");
           // PUT /treasury/fx acepta campos parciales: solo enviamos lo que cambió.
-          const next = { spreadBps, feeBps, minFeeMinor: minFeeMinor!, minAmountMinor: minAmountMinor!, maxAmountMinor: maxAmountMinor!, enabled: form.enabled };
+          const next = {
+            spreadBps,
+            feeBps,
+            minFeeMinor,
+            minAmountMinor,
+            maxAmountMinor,
+            manualBrlToCopRate,
+            enabled: form.enabled,
+          };
           const changes: FxConfigInput = {};
           for (const k of Object.keys(next) as (keyof typeof next)[]) {
-            if (!f || f[k] !== next[k]) (changes as Record<string, unknown>)[k] = next[k];
+            const prevVal = f ? (f as unknown as Record<string, unknown>)[k] ?? null : undefined;
+            if (!f || prevVal !== next[k]) (changes as Record<string, unknown>)[k] = next[k];
           }
           if (Object.keys(changes).length === 0) throw new Error("No hay cambios para guardar.");
           await api.updateFx(changes, reason);
@@ -321,8 +353,22 @@ function Treasury() {
         }}
       >
         <div className={s.grid2} style={{ gap: 10 }}>
+          <label className={s.field} style={{ gridColumn: "1 / -1" }}>
+            <span>Tasa fija manual BRL → COP (opcional · COP por 1 BRL)</span>
+            <input
+              className={s.input}
+              inputMode="decimal"
+              placeholder={
+                f?.brlToCopMidRate
+                  ? `Automática por API (${f.brlToCopMidRate.toFixed(2)} COP − spread)`
+                  : "Déjalo vacío para usar la tasa automática de mercado por API"
+              }
+              value={form.manualBrlToCopRate}
+              onChange={(e) => setForm({ ...form, manualBrlToCopRate: e.target.value.replace(/[^0-9.,]/g, "") })}
+            />
+          </label>
           <label className={s.field}>
-            <span>Spread (bps)</span>
+            <span>Spread (bps · 100 = 1%)</span>
             <input className={s.input} inputMode="numeric" value={form.spreadBps} onChange={(e) => setForm({ ...form, spreadBps: e.target.value.replace(/\D/g, "") })} />
           </label>
           <label className={s.field}>
@@ -348,8 +394,26 @@ function Treasury() {
         </div>
         {previewQuote ? (
           <div className={s.hint}>
-            Vista previa: tasa cliente <span className={s.mono}>{previewRate.toFixed(8)}</span> · $ 1.000.000 → comisión{" "}
-            {formatMinor(previewQuote.feeMinor, "COP")} → recibe {formatMinor(previewQuote.toAmountMinor, "BRL")}
+            PIX BRL → COP:{" "}
+            <strong>
+              1 BRL = ${" "}
+              {(form.manualBrlToCopRate.trim() && Number(form.manualBrlToCopRate.replace(",", ".")) > 0
+                ? Number(form.manualBrlToCopRate.replace(",", "."))
+                : (f?.brlToCopMidRate ?? 0) * (1 - (Number.isFinite(previewSpread) ? previewSpread : 0) / 10_000)
+              ).toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{" "}
+              COP
+            </strong>{" "}
+            · R$ 100 →{" "}
+            <strong>
+              ${" "}
+              {(
+                100 *
+                (form.manualBrlToCopRate.trim() && Number(form.manualBrlToCopRate.replace(",", ".")) > 0
+                  ? Number(form.manualBrlToCopRate.replace(",", "."))
+                  : (f?.brlToCopMidRate ?? 0) * (1 - (Number.isFinite(previewSpread) ? previewSpread : 0) / 10_000))
+              ).toLocaleString("es-CO", { maximumFractionDigits: 0 })}{" "}
+              COP
+            </strong>
           </div>
         ) : null}
       </ReasonDialog>

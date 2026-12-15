@@ -77,11 +77,14 @@ export class MockBrlLiquidityProvider implements BrlLiquidityProvider {
 }
 
 /**
- * Proveedor real BRL/PIX: socio por definir.
- * TODO(brl-partner): integrar API de cotización en firme, ejecución, liquidación PIX y conciliación.
+ * Proveedor real BRL/COP: consulta la tasa de mercado en vivo (open.er-api.com)
+ * con caché en memoria de 10 minutos y fallback seguro a la última tasa conocida.
  */
 export class LiveBrlLiquidityProvider implements BrlLiquidityProvider {
   private readonly benchmark: MockBrlLiquidityProvider;
+  private cachedBrlToCop: { rateScaled: bigint; updatedAt: Date; fetchedAtMs: number } | null = null;
+  private inflightFetch: Promise<{ rateScaled: bigint; updatedAt: Date } | null> | null = null;
+  private static readonly CACHE_TTL_MS = 10 * 60 * 1000;
 
   constructor(clock: Clock) {
     this.benchmark = new MockBrlLiquidityProvider(clock);
@@ -91,7 +94,60 @@ export class LiveBrlLiquidityProvider implements BrlLiquidityProvider {
     throw new AppError('PROVIDER_ERROR', 'Conversiones de cambio COP/BRL en proceso de habilitación', { provider: 'brl' });
   }
 
+  private async fetchLiveBrlToCop(): Promise<{ rateScaled: bigint; updatedAt: Date } | null> {
+    if (this.cachedBrlToCop && Date.now() - this.cachedBrlToCop.fetchedAtMs < LiveBrlLiquidityProvider.CACHE_TTL_MS) {
+      return { rateScaled: this.cachedBrlToCop.rateScaled, updatedAt: this.cachedBrlToCop.updatedAt };
+    }
+    if (this.inflightFetch) return this.inflightFetch;
+
+    const task = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4_000);
+      timer.unref?.();
+      try {
+        const res = await fetch('https://open.er-api.com/v6/latest/BRL', {
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (!res.ok) return null;
+        const body = (await res.json()) as {
+          result?: string;
+          time_last_update_unix?: number;
+          rates?: Record<string, number>;
+        };
+        const cop = body?.rates?.COP;
+        if (typeof cop !== 'number' || !Number.isFinite(cop) || cop <= 50 || cop >= 50_000) return null;
+        const rateScaled = parseRate(cop.toFixed(6));
+        const updatedAt = body.time_last_update_unix ? new Date(body.time_last_update_unix * 1000) : new Date();
+        this.cachedBrlToCop = { rateScaled, updatedAt, fetchedAtMs: Date.now() };
+        return { rateScaled, updatedAt };
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+
+    this.inflightFetch = task;
+    try {
+      const fresh = await task;
+      if (fresh) return fresh;
+      if (this.cachedBrlToCop) {
+        return { rateScaled: this.cachedBrlToCop.rateScaled, updatedAt: this.cachedBrlToCop.updatedAt };
+      }
+      return null;
+    } finally {
+      if (this.inflightFetch === task) this.inflightFetch = null;
+    }
+  }
+
   async getMidRate(from: Currency, to: Currency): Promise<{ rateScaled: bigint; updatedAt: Date }> {
+    if (from === to) return { rateScaled: RATE_SCALE, updatedAt: new Date() };
+    const live = await this.fetchLiveBrlToCop();
+    if (live) {
+      if (from === 'BRL' && to === 'COP') return live;
+      if (from === 'COP' && to === 'BRL') return { rateScaled: invertRate(live.rateScaled), updatedAt: live.updatedAt };
+    }
     return this.benchmark.getMidRate(from, to);
   }
 
@@ -108,6 +164,6 @@ export class LiveBrlLiquidityProvider implements BrlLiquidityProvider {
   }
 
   async healthCheck(): Promise<void> {
-    // Benchmark de tasas disponible
+    await this.fetchLiveBrlToCop();
   }
 }

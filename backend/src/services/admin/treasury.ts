@@ -260,11 +260,19 @@ export class TreasuryService {
     const s = await getFxSettings(this.d);
     let midRate: number | null = null;
     let customerRate: number | null = null;
+    let brlToCopMidRate: number | null = null;
+    let brlToCopCustomerRate: number | null = null;
     let rateError: string | null = null;
     try {
       const mid = await this.d.brl.getMidRate('COP', 'BRL');
       midRate = rateToNumber(mid.rateScaled);
       customerRate = rateToNumber(applySpread(mid.rateScaled, s.value.spreadBps));
+      const midBrlCop = await this.d.brl.getMidRate('BRL', 'COP');
+      brlToCopMidRate = rateToNumber(midBrlCop.rateScaled);
+      brlToCopCustomerRate =
+        s.value.manualBrlToCopRate && s.value.manualBrlToCopRate > 0
+          ? s.value.manualBrlToCopRate
+          : rateToNumber(applySpread(midBrlCop.rateScaled, s.value.spreadBps));
     } catch (err) {
       rateError = (err as Error).message;
     }
@@ -272,7 +280,10 @@ export class TreasuryService {
       pair: 'COP/BRL' as const,
       midRate,
       customerRate,
+      brlToCopMidRate,
+      brlToCopCustomerRate,
       ...s.value,
+      manualBrlToCopRate: s.value.manualBrlToCopRate ?? null,
       quoteTtlSeconds: this.d.config.QUOTE_TTL_SECONDS,
       updatedAt: s.updatedAt?.toISOString() ?? null,
       updatedBy: s.updatedBy,

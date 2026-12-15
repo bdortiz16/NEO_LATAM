@@ -489,6 +489,9 @@ export interface FxConfig {
   pair: "COP/BRL";
   midRate: number;
   customerRate: number;
+  brlToCopMidRate?: number | null;
+  brlToCopCustomerRate?: number | null;
+  manualBrlToCopRate?: number | null;
   spreadBps: number;
   feeBps: number;
   minFeeMinor: number;
@@ -500,7 +503,7 @@ export interface FxConfig {
 }
 
 export type FxConfigInput = Partial<
-  Pick<FxConfig, "spreadBps" | "feeBps" | "minFeeMinor" | "minAmountMinor" | "maxAmountMinor" | "enabled">
+  Pick<FxConfig, "spreadBps" | "feeBps" | "minFeeMinor" | "minAmountMinor" | "maxAmountMinor" | "enabled" | "manualBrlToCopRate">
 >;
 
 export interface SeriesPoint {

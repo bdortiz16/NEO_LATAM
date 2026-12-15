@@ -4,7 +4,7 @@ import { presentTransaction } from '../domain/presenters.js';
 import type { PixKey, PixKeyType, PixOrder, Transaction, User } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
 import { AppError } from '../lib/errors.js';
-import { applySpread, convertMinor, invertRate, rateToNumber, toSafeNumber } from '../lib/money.js';
+import { applySpread, convertMinor, parseRate, rateToNumber, toSafeNumber } from '../lib/money.js';
 import type { AdminContext, AuditService } from './admin/audit.js';
 import type { AdminPresenter } from './admin/presenters.js';
 import type { KeyedMutex, ServiceDeps } from './deps.js';
@@ -202,14 +202,17 @@ export class PixService {
   }
 
   /**
-   * Cotización BRL→COP en contra del cliente: mid COP→BRL invertido (COP por 1 BRL) menos el spread.
-   * Mismo spread que la conversión COP→BRL de la app (editable en Tesorería).
+   * Cotización BRL→COP: usa la tasa fija manual configurada en Admin → Tesorería si existe,
+   * o la tasa real de mercado BRL→COP por API menos el spread configurado.
    */
   async quoteBrlToCop(amountBrlMinor: bigint) {
     const fx = (await getFxSettings(this.d)).value;
-    const mid = await this.d.brl.getMidRate('COP', 'BRL');
-    const midCopPerBrl = invertRate(mid.rateScaled);
-    const rate = applySpread(midCopPerBrl, fx.spreadBps);
+    const mid = await this.d.brl.getMidRate('BRL', 'COP');
+    const midCopPerBrl = mid.rateScaled;
+    const rate =
+      fx.manualBrlToCopRate && fx.manualBrlToCopRate > 0
+        ? parseRate(fx.manualBrlToCopRate.toFixed(6))
+        : applySpread(midCopPerBrl, fx.spreadBps);
     const copMinor = convertMinor(amountBrlMinor, 0n, rate);
     return { copMinor, rateScaled: rate, midRateScaled: midCopPerBrl, spreadBps: fx.spreadBps, rateUpdatedAt: mid.updatedAt };
   }
@@ -430,7 +433,12 @@ export class PixService {
       throw new AppError('CONFLICT', 'Solo se pueden cancelar órdenes PIX abiertas.', { status: o.status });
     }
     if (this.d.ia2pay) {
-      await this.d.ia2pay.cancelOrder(o.providerOrderId);
+      await this.d.ia2pay.cancelOrder(o.providerOrderId).catch((err) => {
+        this.d.logger.warn(
+          { userId, pixOrderId: o.id, providerOrderId: o.providerOrderId, err: (err as Error).message },
+          'ia2pay cancelOrder refused; marking canceled locally so user can create a new QR',
+        );
+      });
     }
     o.status = 'canceled';
     o.updatedAt = this.d.clock.now();

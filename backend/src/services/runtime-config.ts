@@ -16,6 +16,8 @@ export const FxSettingsSchema = z.object({
   minAmountMinor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   maxAmountMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
   enabled: z.boolean(),
+  /** Tasa fija manual BRL → COP (COP por 1 BRL). Null/vacío = usa la tasa real de mercado por API menos el spread. */
+  manualBrlToCopRate: z.number().positive().max(100_000).nullable().optional(),
 });
 export type FxSettings = z.infer<typeof FxSettingsSchema>;
 
@@ -30,7 +32,13 @@ const LIMITS_KEY = 'limits';
 
 export async function getFxSettings(d: ServiceDeps): Promise<Versioned<FxSettings>> {
   const rec = await d.repos.settings.get<FxSettings>(FX_KEY);
-  if (rec) return { value: rec.value, updatedAt: rec.updatedAt, updatedBy: rec.updatedBy };
+  if (rec) {
+    return {
+      value: { ...rec.value, manualBrlToCopRate: rec.value.manualBrlToCopRate ?? null },
+      updatedAt: rec.updatedAt,
+      updatedBy: rec.updatedBy,
+    };
+  }
   return {
     value: {
       spreadBps: d.config.FX_SPREAD_BPS,
@@ -39,6 +47,7 @@ export async function getFxSettings(d: ServiceDeps): Promise<Versioned<FxSetting
       minAmountMinor: 0,
       maxAmountMinor: null,
       enabled: true,
+      manualBrlToCopRate: null,
     },
     updatedAt: null,
     updatedBy: null,
