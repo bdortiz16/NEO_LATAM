@@ -8,6 +8,7 @@ struct BeneficiariesView: View {
     @State private var showAdd = false
     @State private var sendTo: Beneficiary?
     @State private var pendingDelete: Beneficiary?
+    @State private var deletingId: String?
     @State private var errorMessage: String?
 
     var body: some View {
@@ -20,13 +21,49 @@ struct BeneficiariesView: View {
                         .listRowInsets(EdgeInsets())
                 }
                 ForEach(store.beneficiaries) { beneficiary in
-                    Button {
-                        if beneficiary.status == .active { sendTo = beneficiary }
-                    } label: {
-                        BeneficiaryRow(beneficiary: beneficiary)
+                    HStack(spacing: 10) {
+                        Button {
+                            if beneficiary.status == .active { sendTo = beneficiary }
+                        } label: {
+                            BeneficiaryRow(beneficiary: beneficiary)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(role: .destructive) {
+                            pendingDelete = beneficiary
+                        } label: {
+                            Group {
+                                if deletingId == beneficiary.id {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 14, weight: .semibold))
+                                }
+                            }
+                            .foregroundStyle(Theme.negative)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.negative.opacity(0.10), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(deletingId != nil)
+                        .accessibilityLabel(Text("Eliminar a \(beneficiary.displayName)"))
                     }
-                    .buttonStyle(.plain)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            pendingDelete = beneficiary
+                        } label: {
+                            Label("Eliminar", systemImage: "trash")
+                        }
+                    }
+                    .contextMenu {
+                        if beneficiary.status == .active {
+                            Button {
+                                sendTo = beneficiary
+                            } label: {
+                                Label("Enviar dinero", systemImage: "paperplane.fill")
+                            }
+                        }
                         Button(role: .destructive) {
                             pendingDelete = beneficiary
                         } label: {
@@ -84,10 +121,17 @@ struct BeneficiariesView: View {
     }
 
     private func delete(_ beneficiary: Beneficiary) async {
+        deletingId = beneficiary.id
         errorMessage = nil
+        defer { deletingId = nil }
         do {
             try await app.api.deleteBeneficiary(id: beneficiary.id)
+            withAnimation(.snappy) {
+                store.beneficiaries.removeAll { $0.id == beneficiary.id }
+            }
             await store.refreshBeneficiaries()
+        } catch APIError.biometricCancelled {
+            // El usuario canceló Face ID voluntariamente.
         } catch {
             errorMessage = error.userMessage
         }
