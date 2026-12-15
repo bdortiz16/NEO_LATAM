@@ -12,6 +12,10 @@
   X-Robots-Tag: noindex, nofollow, noarchive
   Cache-Control: no-store
 
+/pagar/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://js.culqi.com https://checkout.culqi.com https://*.culqi.com; style-src 'self' 'unsafe-inline' https://*.culqi.com; img-src 'self' data: blob: https://*.culqi.com; font-src 'self' data: https://*.culqi.com; frame-src 'self' https://*.culqi.com; connect-src 'self' https://api.neolatam.com https://api.cuypay.com https://*.culqi.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://*.culqi.com; object-src 'none'; manifest-src 'self'; upgrade-insecure-requests
+  Cache-Control: no-store
+
 /_next/static/*
   Cache-Control: public, max-age=31536000, immutable
 
