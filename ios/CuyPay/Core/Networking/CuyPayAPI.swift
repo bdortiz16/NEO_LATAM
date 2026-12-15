@@ -64,6 +64,13 @@ protocol CuyPayAPI: Sendable {
     func pixOrder(id: String) async throws -> PixOrderItem
     func cancelPixOrder(id: String) async throws -> PixOrderItem
 
+    // MARK: Perú (Recibir soles PEN → COP vía Culqi: Yape, Plin y Tarjetas)
+    func peruQuote(amountPenMinor: Int64) async throws -> PeruReceiveQuote
+    func createPeruOrder(amountPenMinor: Int64, description: String?, idempotencyKey: String?) async throws -> PeruOrderItem
+    func peruOrders() async throws -> [PeruOrderItem]
+    func peruOrder(id: String) async throws -> PeruOrderItem
+    func cancelPeruOrder(id: String) async throws -> PeruOrderItem
+
     // MARK: Tarjetas (Coinsenda Farming & Marketplace)
     func cards() async throws -> [CardItem]
     func card(id: String) async throws -> CardItem

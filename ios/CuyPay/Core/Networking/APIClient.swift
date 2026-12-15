@@ -388,6 +388,30 @@ actor APIClient: CuyPayAPI {
         try await send(.delete("/pix/orders/\(id)"))
     }
 
+    // MARK: - Perú (Culqi: Yape, Plin y Tarjetas → COP)
+
+    func peruQuote(amountPenMinor: Int64) async throws -> PeruReceiveQuote {
+        try await send(.get("/peru/quote", query: [.init(name: "amountPenMinor", value: String(amountPenMinor))]))
+    }
+
+    func createPeruOrder(amountPenMinor: Int64, description: String?, idempotencyKey: String?) async throws -> PeruOrderItem {
+        let body = CreatePeruOrderRequest(amountPenMinor: amountPenMinor, description: description, idempotencyKey: idempotencyKey)
+        return try await send(.post("/peru/orders", body: body))
+    }
+
+    func peruOrders() async throws -> [PeruOrderItem] {
+        let response: ItemsResponse<PeruOrderItem> = try await send(.get("/peru/orders"))
+        return response.items
+    }
+
+    func peruOrder(id: String) async throws -> PeruOrderItem {
+        try await send(.get("/peru/orders/\(id)"))
+    }
+
+    func cancelPeruOrder(id: String) async throws -> PeruOrderItem {
+        try await send(.delete("/peru/orders/\(id)"))
+    }
+
     // MARK: - Tarjetas (Cards & Apple Pay)
 
     func cards() async throws -> [CardItem] {

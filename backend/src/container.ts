@@ -10,6 +10,7 @@ import { LiveCoinsendaGateway } from './adapters/coinsenda/live.js';
 import { MockMonoGateway } from './adapters/mono/mock.js';
 import { LiveMonoGateway } from './adapters/mono/live.js';
 import { LiveIa2PayGateway, MockIa2PayGateway, type Ia2PayGateway } from './adapters/ia2pay/index.js';
+import { LiveCulqiGateway, MockCulqiGateway, type CulqiGateway } from './adapters/culqi/index.js';
 import { LiveSumsubProvider, MockSumsubProvider } from './adapters/sumsub/provider.js';
 import { LiveSartblockProvider, MockAmlProvider } from './adapters/sartblock/provider.js';
 import { LiveBrlLiquidityProvider, MockBrlLiquidityProvider } from './adapters/brl/provider.js';
@@ -43,6 +44,7 @@ import { ProviderHealthService } from './services/admin/providers.js';
 import { SavingsService } from './services/savings.js';
 import { LoansService } from './services/loans.js';
 import { PixService } from './services/pix.js';
+import { CulqiService } from './services/culqi.js';
 import { LimitsConfigService, TreasuryService } from './services/admin/treasury.js';
 import { DashboardService } from './services/admin/dashboard.js';
 import { StreamService } from './services/admin/stream.js';
@@ -91,6 +93,7 @@ export interface ContainerOverrides {
   coinsenda?: CoinsendaGateway;
   mono?: MonoGateway | null;
   ia2pay?: Ia2PayGateway | null;
+  culqi?: CulqiGateway | null;
   kyc?: KycProvider;
   aml?: AmlProvider;
   brl?: BrlLiquidityProvider;
@@ -196,9 +199,24 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
           ? null
           : new MockIa2PayGateway();
 
+  const hasCulqiCreds = Boolean(config.CULQI_PUBLIC_KEY && config.CULQI_SECRET_KEY);
+  const culqi: CulqiGateway | null =
+    o.culqi !== undefined
+      ? o.culqi
+      : hasCulqiCreds
+        ? new LiveCulqiGateway({
+            baseUrl: config.CULQI_BASE_URL,
+            publicKey: config.CULQI_PUBLIC_KEY!,
+            secretKey: config.CULQI_SECRET_KEY!,
+            logger,
+          })
+        : live
+          ? null
+          : new MockCulqiGateway();
+
   const repos = o.repos ?? createMemoryRepositories();
   const events = o.events ?? new EventBus(logger);
-  const deps: ServiceDeps = { config, repos, clock, logger, coinsenda, mono, ia2pay, kyc, aml, brl, otp, emailOtp, events };
+  const deps: ServiceDeps = { config, repos, clock, logger, coinsenda, mono, ia2pay, culqi, kyc, aml, brl, otp, emailOtp, events };
   const mutex = new KeyedMutex();
   const ledger = new LedgerService(deps);
   const limits = new LimitsService(deps);
@@ -219,6 +237,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
   const loans = new LoansService(deps, ledger, mutex, audit);
   const cards = new CardService(deps, ledger, idempotency, mutex);
   const pix = new PixService(deps, ledger, limits, audit, mutex);
+  const culqiService = new CulqiService(deps, ledger, limits, mutex);
   const kycService = new KycService(deps);
   const identity = new IdentityService(deps, kycService, audit);
   const admin = {
@@ -258,6 +277,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
     savings,
     loans,
     pix,
+    culqi: culqiService,
     beneficiaries,
     transfers,
     fx: new FxService(deps, ledger, limits, idempotency, mutex),

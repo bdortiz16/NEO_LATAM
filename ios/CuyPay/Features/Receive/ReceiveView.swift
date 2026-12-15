@@ -23,7 +23,13 @@ struct ReceiveView: View {
     @State private var didDeleteKey = false
     @State private var createdCount = 0
     @State private var deletedCount = 0
-    @State private var currency: Currency = .cop
+    private enum ReceiveTab: String, Hashable {
+        case cop
+        case brl
+        case pen
+    }
+
+    @State private var selectedTab: ReceiveTab = .cop
     @State private var pix: PixKeyInfo?
     @State private var pixCopied = false
 
@@ -41,26 +47,45 @@ struct ReceiveView: View {
     @State private var pixPaidJustNow: PixOrderItem?
     @FocusState private var isPixAmountFocused: Bool
 
+    // Perú (Culqi — Link de pago Yape / Plin / Tarjeta → COP)
+    @State private var peruAmountText: String = "100"
+    @State private var peruDescriptionText: String = ""
+    @State private var peruQuote: PeruReceiveQuote?
+    @State private var isLoadingPeruQuote = false
+    @State private var isCreatingPeruOrder = false
+    @State private var isCancelingPeruOrder = false
+    @State private var isRefreshingPeruOrder = false
+    @State private var peruOrders: [PeruOrderItem] = []
+    @State private var peruOrdersLoaded = false
+    @State private var activePeruOrder: PeruOrderItem?
+    @State private var peruLinkCopied = false
+    @State private var peruPaidJustNow: PeruOrderItem?
+    @FocusState private var isPeruAmountFocused: Bool
+
     var body: some View {
         NavigationStack {
             ZStack {
                 BrandBackground()
                 ScrollView {
                     VStack(spacing: 20) {
-                        Picker("Moneda", selection: $currency) {
-                            Text(verbatim: "COP · Bre-B").tag(Currency.cop)
-                            Text(verbatim: "BRL · Pix").tag(Currency.brl)
+                        Picker("Moneda", selection: $selectedTab) {
+                            Text(verbatim: "COP · Bre-B").tag(ReceiveTab.cop)
+                            Text(verbatim: "BRL · Pix").tag(ReceiveTab.brl)
+                            Text(verbatim: "PEN · Perú").tag(ReceiveTab.pen)
                         }
                         .pickerStyle(.segmented)
                         .padding(.top, 8)
-                        .onChange(of: currency) { _, _ in
+                        .onChange(of: selectedTab) { _, _ in
                             errorMessage = nil
                             isPixAmountFocused = false
+                            isPeruAmountFocused = false
                             isBrebAliasFocused = false
                         }
 
-                        if currency == .brl {
+                        if selectedTab == .brl {
                             pixContent
+                        } else if selectedTab == .pen {
+                            peruContent
                         } else {
                             Group {
                                 if !store.brebKeyLoaded {
@@ -109,23 +134,41 @@ struct ReceiveView: View {
             .sensoryFeedback(.success, trigger: copied) { _, newValue in newValue }
             .sensoryFeedback(.success, trigger: pixCopied) { _, newValue in newValue }
             .sensoryFeedback(.success, trigger: pixOrderCopied) { _, newValue in newValue }
-            .sensoryFeedback(.selection, trigger: currency)
-            .task(id: currency) {
-                guard currency == .brl else { return }
-                await loadPixTab()
+            .sensoryFeedback(.success, trigger: peruLinkCopied) { _, newValue in newValue }
+            .sensoryFeedback(.selection, trigger: selectedTab)
+            .task(id: selectedTab) {
+                if selectedTab == .brl {
+                    await loadPixTab()
+                } else if selectedTab == .pen {
+                    await loadPeruTab()
+                }
             }
             .task(id: pixAmountText) {
-                guard currency == .brl, activePixOrder == nil, pixPaidJustNow == nil else { return }
+                guard selectedTab == .brl, activePixOrder == nil, pixPaidJustNow == nil else { return }
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled else { return }
                 await refreshPixQuote()
             }
             .task(id: activePixOrder?.id) {
-                guard currency == .brl, let orderId = activePixOrder?.id else { return }
-                while !Task.isCancelled, currency == .brl, activePixOrder?.id == orderId, activePixOrder?.status.isPending == true {
+                guard selectedTab == .brl, let orderId = activePixOrder?.id else { return }
+                while !Task.isCancelled, selectedTab == .brl, activePixOrder?.id == orderId, activePixOrder?.status.isPending == true {
                     try? await Task.sleep(for: .seconds(6))
                     guard !Task.isCancelled else { break }
                     await pollActivePixOrder(id: orderId, silent: true)
+                }
+            }
+            .task(id: peruAmountText) {
+                guard selectedTab == .pen, activePeruOrder == nil, peruPaidJustNow == nil else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                await refreshPeruQuote()
+            }
+            .task(id: activePeruOrder?.id) {
+                guard selectedTab == .pen, let orderId = activePeruOrder?.id else { return }
+                while !Task.isCancelled, selectedTab == .pen, activePeruOrder?.id == orderId, activePeruOrder?.status.isPending == true {
+                    try? await Task.sleep(for: .seconds(5))
+                    guard !Task.isCancelled else { break }
+                    await pollActivePeruOrder(id: orderId, silent: true)
                 }
             }
             .sensoryFeedback(.success, trigger: createdCount)
@@ -935,7 +978,7 @@ struct ReceiveView: View {
             }
         } catch {
             pixOrdersLoaded = true
-            if currency == .brl { errorMessage = error.userMessage }
+            if selectedTab == .brl { errorMessage = error.userMessage }
         }
     }
 
@@ -1106,6 +1149,453 @@ struct ReceiveView: View {
             deletedCount += 1
         } catch APIError.biometricCancelled {
             // El usuario canceló Face ID voluntariamente.
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    // MARK: - Perú (Culqi: Yape, Plin y Tarjeta → COP)
+
+    private var parsedPeruMinor: Int64 {
+        let cleaned = peruAmountText.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
+        guard let val = Double(cleaned), val > 0 else { return 0 }
+        return Int64((val * 100.0).rounded())
+    }
+
+    private var isValidPeruAmount: Bool {
+        parsedPeruMinor >= 600 && parsedPeruMinor <= 500_000
+    }
+
+    @ViewBuilder
+    private var peruContent: some View {
+        if !app.isKYCApproved {
+            kycRequired
+        } else if let paid = peruPaidJustNow {
+            peruPaidSuccessCard(paid)
+        } else if let active = activePeruOrder {
+            peruActiveOrderCard(active)
+        } else {
+            peruCreateFormCard
+        }
+
+        if !peruOrders.isEmpty {
+            peruRecentOrdersCard
+        }
+    }
+
+    private var peruCreateFormCard: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                Text("Recibir desde Perú")
+                    .font(Theme.font(22, weight: .bold, relativeTo: .title2))
+                Text("Genera un link de pago para cobrar con Yape, Plin o Tarjeta y recibe pesos colombianos en tu cuenta.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.top, 4)
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Monto a cobrar en Soles (PEN)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 8) {
+                        Text(verbatim: "S/")
+                            .font(Theme.font(28, weight: .bold, relativeTo: .title))
+                            .foregroundStyle(.secondary)
+                        TextField("100", text: $peruAmountText)
+                            .keyboardType(.decimalPad)
+                            .focused($isPeruAmountFocused)
+                            .font(Theme.font(34, weight: .bold, relativeTo: .largeTitle))
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(["50", "100", "250", "500"], id: \.self) { preset in
+                            Button {
+                                peruAmountText = preset
+                            } label: {
+                                Text(verbatim: "S/ \(preset)")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        peruAmountText == preset
+                                            ? Theme.spruce.opacity(0.16)
+                                            : Color.secondary.opacity(0.1),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(peruAmountText == preset ? Theme.spruce : .primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    TextField("Concepto (opcional, ej. Pago servicio)", text: $peruDescriptionText)
+                        .font(.subheadline)
+                        .padding(10)
+                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+
+                    Divider()
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Recibirás aprox.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if isLoadingPeruQuote {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text("Calculando conversión…")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else if let quote = peruQuote, isValidPeruAmount {
+                                Text(verbatim: quote.quotedCop.formatted())
+                                    .font(Theme.font(20, weight: .bold, relativeTo: .title3))
+                                    .foregroundStyle(Theme.spruce)
+                            } else if !peruAmountText.isEmpty && !isValidPeruAmount {
+                                Text("Monto permitido: S/ 6,00 a S/ 5.000,00")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.negative)
+                            } else {
+                                Text("Ingresa un monto")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Spacer()
+
+                        if let quote = peruQuote, isValidPeruAmount, !isLoadingPeruQuote {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("Tasa estimada")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text(verbatim: "1 PEN ≈ $ \(Money.groupThousands(UInt64(max(0, Int64(quote.ratePenToCop.rounded()))), separator: "."))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            PrimaryButton(
+                title: "Generar link de pago",
+                systemImage: "link.badge.plus",
+                isLoading: isCreatingPeruOrder
+            ) {
+                isPeruAmountFocused = false
+                Task { await createPeruOrder() }
+            }
+            .disabled(!isValidPeruAmount || isCreatingPeruOrder)
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Yape (hasta S/ 2.000) con código de aprobación.", systemImage: "iphone.radiowaves.left.and.right")
+                    Label("Plin y billeteras QR (S/ 6 a S/ 500) escaneando QR.", systemImage: "qrcode")
+                    Label("Tarjetas Visa / Mastercard con acreditación inmediata en COP.", systemImage: "creditcard")
+                }
+                .font(.subheadline)
+                .symbolRenderingMode(.hierarchical)
+            }
+        }
+    }
+
+    private func peruActiveOrderCard(_ order: PeruOrderItem) -> some View {
+        VStack(spacing: 18) {
+            VStack(spacing: 8) {
+                StatusBadge(
+                    text: LocalizedStringKey(order.status.label),
+                    color: pixStatusColor(order.status),
+                    systemImage: pixStatusIcon(order.status)
+                )
+
+                Text(verbatim: order.formattedPen)
+                    .font(Theme.font(34, weight: .extrabold, relativeTo: .largeTitle))
+
+                Text("Recibirás aprox. \(order.quotedCop.formatted()) COP")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.spruce)
+            }
+
+            GlassCard {
+                VStack(spacing: 14) {
+                    if let image = QRCodeGenerator.image(for: order.paymentUrl) {
+                        Image(uiImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 200, height: 200)
+                            .padding(10)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
+                    }
+
+                    Text(order.paymentUrl)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .textSelection(.enabled)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            UIPasteboard.general.string = order.paymentUrl
+                            peruLinkCopied = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(2))
+                                peruLinkCopied = false
+                            }
+                        } label: {
+                            Label(peruLinkCopied ? "Copiado" : "Copiar link", systemImage: peruLinkCopied ? "checkmark" : "doc.on.doc")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Theme.spruce, in: RoundedRectangle(cornerRadius: 12))
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+
+                        if let shareURL = URL(string: order.paymentUrl) {
+                            ShareLink(
+                                item: shareURL,
+                                message: Text("Págame \(order.formattedPen) con Yape, Plin o Tarjeta en Neo:")
+                            ) {
+                                Label("Compartir", systemImage: "square.and.arrow.up")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    Task { await pollActivePeruOrder(id: order.id, silent: false) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isRefreshingPeruOrder {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        Text("Verificar pago")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .disabled(isRefreshingPeruOrder)
+
+                Button(role: .destructive) {
+                    Task { await cancelPeruOrder(order) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isCancelingPeruOrder {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "xmark.circle")
+                        }
+                        Text("Cancelar")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Theme.negative.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    .foregroundStyle(Theme.negative)
+                }
+                .buttonStyle(.plain)
+                .disabled(isCancelingPeruOrder)
+            }
+        }
+    }
+
+    private func peruPaidSuccessCard(_ order: PeruOrderItem) -> some View {
+        GlassCard {
+            VStack(spacing: 14) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 52))
+                    .foregroundStyle(Theme.spruce)
+                Text("¡Pago recibido desde Perú!")
+                    .font(Theme.font(20, weight: .bold, relativeTo: .title3))
+                Text("\(order.formattedPen) → \(order.quotedCop.formatted()) COP acreditados en tu cuenta.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                if let payer = order.payerLabel {
+                    Text(payer)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Theme.spruce.opacity(0.12), in: Capsule())
+                        .foregroundStyle(Theme.spruce)
+                }
+                PrimaryButton(title: "Crear nuevo link", systemImage: "plus") {
+                    withAnimation(.snappy) {
+                        peruPaidJustNow = nil
+                        activePeruOrder = nil
+                    }
+                }
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
+    private var peruRecentOrdersCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Links recientes de Perú")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button {
+                        Task { await loadPeruOrders() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(peruOrders.prefix(8)) { ord in
+                    Button {
+                        if ord.status.isPending {
+                            withAnimation(.snappy) { activePeruOrder = ord }
+                        }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: "\(ord.formattedPen) → \(ord.quotedCop.formatted())")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(ord.payerLabel ?? ord.description)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            StatusBadge(
+                                text: LocalizedStringKey(ord.status.label),
+                                color: pixStatusColor(ord.status),
+                                systemImage: pixStatusIcon(ord.status)
+                            )
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func loadPeruTab() async {
+        await refreshPeruQuote()
+        await loadPeruOrders()
+    }
+
+    private func refreshPeruQuote() async {
+        guard isValidPeruAmount else {
+            peruQuote = nil
+            return
+        }
+        isLoadingPeruQuote = true
+        defer { isLoadingPeruQuote = false }
+        do {
+            peruQuote = try await app.api.peruQuote(amountPenMinor: parsedPeruMinor)
+        } catch {
+            // Silencioso mientras edita
+        }
+    }
+
+    private func loadPeruOrders() async {
+        do {
+            let list = try await app.api.peruOrders()
+            peruOrders = list
+            peruOrdersLoaded = true
+            if let open = list.first(where: { $0.status.isPending }), activePeruOrder == nil, peruPaidJustNow == nil {
+                activePeruOrder = open
+            }
+        } catch {
+            if !peruOrdersLoaded { errorMessage = error.userMessage }
+        }
+    }
+
+    private func createPeruOrder() async {
+        guard isValidPeruAmount else { return }
+        isCreatingPeruOrder = true
+        errorMessage = nil
+        defer { isCreatingPeruOrder = false }
+        do {
+            let desc = peruDescriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let created = try await app.api.createPeruOrder(
+                amountPenMinor: parsedPeruMinor,
+                description: desc.isEmpty ? nil : desc,
+                idempotencyKey: nil
+            )
+            withAnimation(.snappy) {
+                activePeruOrder = created
+                peruPaidJustNow = nil
+                peruOrders.removeAll { $0.id == created.id }
+                peruOrders.insert(created, at: 0)
+            }
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func pollActivePeruOrder(id: String, silent: Bool) async {
+        if !silent { isRefreshingPeruOrder = true }
+        defer { if !silent { isRefreshingPeruOrder = false } }
+        do {
+            let updated = try await app.api.peruOrder(id: id)
+            if let idx = peruOrders.firstIndex(where: { $0.id == updated.id }) {
+                peruOrders[idx] = updated
+            }
+            if updated.status == .completed {
+                withAnimation(.snappy) {
+                    activePeruOrder = nil
+                    peruPaidJustNow = updated
+                }
+                await store.refresh()
+            } else if !updated.status.isPending {
+                withAnimation(.snappy) {
+                    activePeruOrder = nil
+                }
+            } else {
+                activePeruOrder = updated
+            }
+        } catch {
+            if !silent { errorMessage = error.userMessage }
+        }
+    }
+
+    private func cancelPeruOrder(_ order: PeruOrderItem) async {
+        isCancelingPeruOrder = true
+        errorMessage = nil
+        defer { isCancelingPeruOrder = false }
+        do {
+            let updated = try await app.api.cancelPeruOrder(id: order.id)
+            if let idx = peruOrders.firstIndex(where: { $0.id == updated.id }) {
+                peruOrders[idx] = updated
+            }
+            withAnimation(.snappy) {
+                activePeruOrder = nil
+                if updated.status == .completed {
+                    peruPaidJustNow = updated
+                }
+            }
+            if updated.status == .completed {
+                await store.refresh()
+            }
         } catch {
             errorMessage = error.userMessage
         }

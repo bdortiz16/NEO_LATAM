@@ -474,6 +474,80 @@ actor MockAPIClient: CuyPayAPI {
         return pixOrdersState[idx]
     }
 
+    // MARK: - Perú (Culqi Mock)
+
+    private var peruOrdersState: [PeruOrderItem] = []
+
+    func peruQuote(amountPenMinor: Int64) async throws -> PeruReceiveQuote {
+        await simulateLatency(0.2)
+        let rate = 1045.0
+        let cop = Int64(Double(amountPenMinor) * rate)
+        return PeruReceiveQuote(
+            amountPenMinor: amountPenMinor,
+            amountCopMinor: cop,
+            ratePenToCop: rate,
+            marketRatePenToCop: 1060.0,
+            spreadBps: 150,
+            minPenMinor: 600,
+            maxPenMinor: 500_000,
+            yapeMaxPenMinor: 200_000,
+            plinMaxPenMinor: 50_000,
+            provider: "culqi",
+            mode: "test"
+        )
+    }
+
+    func createPeruOrder(amountPenMinor: Int64, description: String?, idempotencyKey: String?) async throws -> PeruOrderItem {
+        await simulateLatency(0.35)
+        let q = try await peruQuote(amountPenMinor: amountPenMinor)
+        let id = "cul_\(UUID().uuidString.prefix(10).lowercased())"
+        let now = Date()
+        let item = PeruOrderItem(
+            id: id,
+            providerOrderId: "ord_test_\(UUID().uuidString.prefix(10).lowercased())",
+            orderNumber: "neo-pe-\(id.suffix(6))",
+            amountPenMinor: amountPenMinor,
+            quotedCopMinor: q.amountCopMinor,
+            ratePenToCop: q.ratePenToCop,
+            paymentUrl: "https://www.neolatam.com/pagar/?id=\(id)",
+            paymentCode: "12345678",
+            paymentMethod: nil,
+            payerLabel: nil,
+            description: description ?? "Pago vía Neo",
+            status: .open,
+            transactionId: nil,
+            expiresAt: now.addingTimeInterval(86_400),
+            createdAt: now,
+            updatedAt: now,
+            paidAt: nil
+        )
+        peruOrdersState.insert(item, at: 0)
+        return item
+    }
+
+    func peruOrders() async throws -> [PeruOrderItem] {
+        await simulateLatency(0.25)
+        return peruOrdersState
+    }
+
+    func peruOrder(id: String) async throws -> PeruOrderItem {
+        await simulateLatency(0.2)
+        guard let item = peruOrdersState.first(where: { $0.id == id }) else {
+            throw APIError.server(status: 404, code: .notFound, message: "Link de pago no encontrado", limit: nil)
+        }
+        return item
+    }
+
+    func cancelPeruOrder(id: String) async throws -> PeruOrderItem {
+        await simulateLatency(0.3)
+        guard let idx = peruOrdersState.firstIndex(where: { $0.id == id }) else {
+            throw APIError.server(status: 404, code: .notFound, message: "Link de pago no encontrado", limit: nil)
+        }
+        peruOrdersState[idx].status = .canceled
+        peruOrdersState[idx].updatedAt = Date()
+        return peruOrdersState[idx]
+    }
+
     // MARK: - Tarjetas (Cards & Apple Pay)
 
     private var cardPocketMinor: Int64 = 0

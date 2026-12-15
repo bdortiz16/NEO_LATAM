@@ -33,7 +33,16 @@ function Treasury() {
   const loansPool = useLoad((a) => a.loansPool(), []);
   const [reconOpen, setReconOpen] = useState(false);
   const [fxOpen, setFxOpen] = useState(false);
-  const [form, setForm] = useState({ spreadBps: "", feeBps: "", minFee: "", minAmount: "", maxAmount: "", manualBrlToCopRate: "", enabled: true });
+  const [form, setForm] = useState({
+    spreadBps: "",
+    feeBps: "",
+    minFee: "",
+    minAmount: "",
+    maxAmount: "",
+    manualBrlToCopRate: "",
+    manualPenToCopRate: "",
+    enabled: true,
+  });
 
   useStreamEvent(["treasury.updated"], (e) => {
     if (e.type === "treasury.updated") setData(e.data);
@@ -53,6 +62,7 @@ function Treasury() {
       minAmount: String(f.minAmountMinor / 100),
       maxAmount: f.maxAmountMinor ? String(f.maxAmountMinor / 100) : "",
       manualBrlToCopRate: f.manualBrlToCopRate ? String(f.manualBrlToCopRate) : "",
+      manualPenToCopRate: f.manualPenToCopRate ? String(f.manualPenToCopRate) : "",
       enabled: f.enabled,
     });
     setFxOpen(true);
@@ -273,6 +283,19 @@ function Treasury() {
                   {f.manualBrlToCopRate ? "(Manual fija)" : `(API − ${(f.spreadBps / 100).toFixed(2)}%)`}
                 </span>
               </dd>
+              <dt>PEN → COP (mercado API)</dt>
+              <dd className={s.num}>
+                {f.penToCopMidRate ? `1 PEN = $ ${f.penToCopMidRate.toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} COP` : "—"}
+              </dd>
+              <dt>PEN → COP (cliente Perú · Culqi)</dt>
+              <dd className={s.num}>
+                {f.penToCopCustomerRate
+                  ? `1 PEN = $ ${f.penToCopCustomerRate.toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} COP`
+                  : "—"}{" "}
+                <span style={{ fontSize: 11, opacity: 0.7 }}>
+                  {f.manualPenToCopRate ? "(Manual fija)" : `(API − ${(f.spreadBps / 100).toFixed(2)}%)`}
+                </span>
+              </dd>
               <dt>Tasa COP → BRL (cliente)</dt>
               <dd className={s.mono}>{f.customerRate.toFixed(8)}</dd>
               <dt>Spread</dt>
@@ -311,7 +334,7 @@ function Treasury() {
 
       <ReasonDialog
         open={fxOpen}
-        title="Editar configuración FX (BRL ↔ COP)"
+        title="Editar configuración FX (BRL / PEN → COP)"
         confirmLabel="Guardar cambios"
         onClose={() => setFxOpen(false)}
         onConfirm={async (reason) => {
@@ -322,13 +345,16 @@ function Treasury() {
           const feeBps = Number.parseInt(form.feeBps, 10);
           const rawManual = form.manualBrlToCopRate.trim().replace(",", ".");
           const manualBrlToCopRate = rawManual ? Number(rawManual) : null;
+          const rawManualPen = form.manualPenToCopRate.trim().replace(",", ".");
+          const manualPenToCopRate = rawManualPen ? Number(rawManualPen) : null;
           if (
             minFeeMinor === null ||
             minAmountMinor === null ||
             (form.maxAmount.trim() && maxAmountMinor === null) ||
             !Number.isFinite(spreadBps) ||
             !Number.isFinite(feeBps) ||
-            (manualBrlToCopRate !== null && (!Number.isFinite(manualBrlToCopRate) || manualBrlToCopRate <= 0))
+            (manualBrlToCopRate !== null && (!Number.isFinite(manualBrlToCopRate) || manualBrlToCopRate <= 0)) ||
+            (manualPenToCopRate !== null && (!Number.isFinite(manualPenToCopRate) || manualPenToCopRate <= 0))
           )
             throw new Error("Revisa los campos: hay valores inválidos.");
           // PUT /treasury/fx acepta campos parciales: solo enviamos lo que cambió.
@@ -339,6 +365,7 @@ function Treasury() {
             minAmountMinor,
             maxAmountMinor,
             manualBrlToCopRate,
+            manualPenToCopRate,
             enabled: form.enabled,
           };
           const changes: FxConfigInput = {};
@@ -365,6 +392,20 @@ function Treasury() {
               }
               value={form.manualBrlToCopRate}
               onChange={(e) => setForm({ ...form, manualBrlToCopRate: e.target.value.replace(/[^0-9.,]/g, "") })}
+            />
+          </label>
+          <label className={s.field} style={{ gridColumn: "1 / -1" }}>
+            <span>Tasa fija manual PEN → COP (opcional · COP por 1 Sol peruano)</span>
+            <input
+              className={s.input}
+              inputMode="decimal"
+              placeholder={
+                f?.penToCopMidRate
+                  ? `Automática por API (${f.penToCopMidRate.toFixed(2)} COP − spread)`
+                  : "Déjalo vacío para usar la tasa automática de mercado por API"
+              }
+              value={form.manualPenToCopRate}
+              onChange={(e) => setForm({ ...form, manualPenToCopRate: e.target.value.replace(/[^0-9.,]/g, "") })}
             />
           </label>
           <label className={s.field}>

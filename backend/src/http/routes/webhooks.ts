@@ -61,4 +61,16 @@ export function registerWebhookRoutes(app: FastifyInstance, { services, deps }: 
     const result = await services.pix.handleIa2PayWebhook(req.body);
     return { ok: true, received: true, ...result };
   });
+
+  /**
+   * Webhooks de Culqi (Perú: Yape, Plin / Billeteras QR, PagoEfectivo, Tarjetas).
+   * Siempre verifica el estado real consultando la API de Culqi antes de acreditar COP.
+   */
+  app.get('/webhooks/culqi', async () => ({ ok: true, service: 'neo-culqi-webhook' }));
+  app.post('/webhooks/culqi', async (req) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    logger.info({ event: body.type ?? body.event ?? null }, 'culqi webhook received');
+    const result = await services.culqi.handleWebhook(req.body);
+    return { ok: true, received: true, ...result };
+  });
 }

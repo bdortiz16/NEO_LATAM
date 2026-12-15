@@ -70,6 +70,10 @@ jobs:
           IA2PAY_API_KEY: ${{ secrets.IA2PAY_API_KEY }}
           IA2PAY_API_SECRET: ${{ secrets.IA2PAY_API_SECRET }}
           IA2PAY_WEBHOOK_SECRET: ${{ secrets.IA2PAY_WEBHOOK_SECRET }}
+          CULQI_BASE_URL: ${{ vars.CULQI_BASE_URL }}
+          CULQI_PUBLIC_KEY: ${{ secrets.CULQI_PUBLIC_KEY }}
+          CULQI_SECRET_KEY: ${{ secrets.CULQI_SECRET_KEY }}
+          CULQI_PAYMENT_PAGE_BASE_URL: ${{ vars.CULQI_PAYMENT_PAGE_BASE_URL }}
         run: |
           npm ci
           npm run build
@@ -131,6 +135,18 @@ jobs:
           fi
           if [ -n "$IA2PAY_WEBHOOK_SECRET" ]; then
             echo "IA2PAY_WEBHOOK_SECRET=$IA2PAY_WEBHOOK_SECRET" >> .env.runtime
+          fi
+          if [ -n "$CULQI_BASE_URL" ]; then
+            echo "CULQI_BASE_URL=$CULQI_BASE_URL" >> .env.runtime
+          fi
+          if [ -n "$CULQI_PUBLIC_KEY" ]; then
+            echo "CULQI_PUBLIC_KEY=$CULQI_PUBLIC_KEY" >> .env.runtime
+          fi
+          if [ -n "$CULQI_SECRET_KEY" ]; then
+            echo "CULQI_SECRET_KEY=$CULQI_SECRET_KEY" >> .env.runtime
+          fi
+          if [ -n "$CULQI_PAYMENT_PAGE_BASE_URL" ]; then
+            echo "CULQI_PAYMENT_PAGE_BASE_URL=$CULQI_PAYMENT_PAGE_BASE_URL" >> .env.runtime
           fi
           tar -czf /tmp/backend-dist.tar.gz dist .env.runtime
           rm -f .env.runtime

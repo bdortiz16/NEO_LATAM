@@ -448,6 +448,57 @@ struct CreatePixOrderRequest: Codable, Hashable, Sendable {
     var idempotencyKey: String? = nil
 }
 
+// MARK: - Perú (Culqi: Yape, Plin y Tarjetas → COP)
+
+struct PeruReceiveQuote: Codable, Hashable, Sendable {
+    var amountPenMinor: Int64
+    var amountCopMinor: Int64
+    var ratePenToCop: Double
+    var marketRatePenToCop: Double?
+    var spreadBps: Int
+    var minPenMinor: Int64
+    var maxPenMinor: Int64
+    var yapeMaxPenMinor: Int64
+    var plinMaxPenMinor: Int64
+    var provider: String
+    var mode: String?
+
+    var quotedCop: Money { Money(minorUnits: amountCopMinor, currency: .cop) }
+}
+
+struct PeruOrderItem: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var providerOrderId: String
+    var orderNumber: String
+    var amountPenMinor: Int64
+    var quotedCopMinor: Int64
+    var ratePenToCop: Double
+    var paymentUrl: String
+    var paymentCode: String?
+    var paymentMethod: String?
+    var payerLabel: String?
+    var description: String
+    var status: PixOrderStatus
+    var transactionId: String?
+    var expiresAt: Date
+    var createdAt: Date
+    var updatedAt: Date
+    var paidAt: Date?
+
+    var quotedCop: Money { Money(minorUnits: quotedCopMinor, currency: .cop) }
+
+    var formattedPen: String {
+        let value = Double(amountPenMinor) / 100.0
+        return String(format: "S/ %.2f", value)
+    }
+}
+
+struct CreatePeruOrderRequest: Codable, Hashable, Sendable {
+    var amountPenMinor: Int64
+    var description: String? = nil
+    var idempotencyKey: String? = nil
+}
+
 // MARK: - Tarjetas (Cards & Apple Pay)
 
 struct CardItem: Codable, Hashable, Sendable, Identifiable {

@@ -1,5 +1,6 @@
 const BACKEND_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/mono";
 const IA2PAY_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/ia2pay";
+const CULQI_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/culqi";
 
 const worker = {
   async fetch(request, env) {
@@ -45,6 +46,24 @@ const worker = {
       }
       const rawBody = await request.arrayBuffer();
       return fetch(IA2PAY_WEBHOOK_URL, {
+        method: request.method,
+        headers: forwardHeaders,
+        body: rawBody,
+      });
+    }
+
+    if (normalizedPath === "/webhooks/culqi" || normalizedPath === "/v1/webhooks/culqi") {
+      if (request.method === "GET") {
+        return new Response(JSON.stringify({ ok: true, service: "neo-culqi-webhook" }), {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        });
+      }
+      const forwardHeaders = new Headers();
+      const ct = request.headers.get("content-type");
+      if (ct) forwardHeaders.set("content-type", ct);
+      const rawBody = await request.arrayBuffer();
+      return fetch(CULQI_WEBHOOK_URL, {
         method: request.method,
         headers: forwardHeaders,
         body: rawBody,

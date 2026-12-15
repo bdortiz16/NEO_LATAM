@@ -262,6 +262,8 @@ export class TreasuryService {
     let customerRate: number | null = null;
     let brlToCopMidRate: number | null = null;
     let brlToCopCustomerRate: number | null = null;
+    let penToCopMidRate: number | null = null;
+    let penToCopCustomerRate: number | null = null;
     let rateError: string | null = null;
     try {
       const mid = await this.d.brl.getMidRate('COP', 'BRL');
@@ -276,14 +278,36 @@ export class TreasuryService {
     } catch (err) {
       rateError = (err as Error).message;
     }
+    try {
+      const penRes = await fetch('https://open.er-api.com/v6/latest/PEN', { headers: { Accept: 'application/json' } });
+      if (penRes.ok) {
+        const body = (await penRes.json()) as { rates?: Record<string, number> };
+        const cop = body?.rates?.COP;
+        if (typeof cop === 'number' && Number.isFinite(cop) && cop > 100 && cop < 50_000) {
+          penToCopMidRate = Number(cop.toFixed(4));
+          penToCopCustomerRate =
+            s.value.manualPenToCopRate && s.value.manualPenToCopRate > 0
+              ? s.value.manualPenToCopRate
+              : Number((cop * (1 - s.value.spreadBps / 10_000)).toFixed(4));
+        }
+      }
+    } catch {
+      // ignore if offline
+    }
+    if (penToCopCustomerRate === null && s.value.manualPenToCopRate && s.value.manualPenToCopRate > 0) {
+      penToCopCustomerRate = s.value.manualPenToCopRate;
+    }
     return {
       pair: 'COP/BRL' as const,
       midRate,
       customerRate,
       brlToCopMidRate,
       brlToCopCustomerRate,
+      penToCopMidRate,
+      penToCopCustomerRate,
       ...s.value,
       manualBrlToCopRate: s.value.manualBrlToCopRate ?? null,
+      manualPenToCopRate: s.value.manualPenToCopRate ?? null,
       quoteTtlSeconds: this.d.config.QUOTE_TTL_SECONDS,
       updatedAt: s.updatedAt?.toISOString() ?? null,
       updatedBy: s.updatedBy,

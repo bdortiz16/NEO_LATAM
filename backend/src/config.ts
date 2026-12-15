@@ -98,6 +98,12 @@ const EnvSchema = z
     IA2PAY_API_KEY: z.string().optional(),
     IA2PAY_API_SECRET: z.string().optional(),
     IA2PAY_WEBHOOK_SECRET: z.string().optional(),
+
+    // Culqi API v2 (Recepción en Perú: Yape, Plin/Billeteras QR y Tarjeta → PEN → COP)
+    CULQI_BASE_URL: z.string().url().default('https://api.culqi.com'),
+    CULQI_PUBLIC_KEY: z.string().optional(),
+    CULQI_SECRET_KEY: z.string().optional(),
+    CULQI_PAYMENT_PAGE_BASE_URL: z.string().url().default('https://www.neolatam.com'),
     MONO_SCOPE: z.string().default('collections outgoing_transfers target_resolutions tenant_accounts'),
 
     // Sumsub

@@ -21,6 +21,7 @@ import type {
   Otp,
   PixKey,
   PixOrder,
+  CulqiOrder,
   ProcessedDeposit,
   PromissoryNote,
   Quote,
@@ -84,6 +85,7 @@ export function createMemoryRepositories(): Repositories {
   const savingsBlocks = new Map<string, SavingsBlock>();
   const pixKeys = new Map<string, PixKey>();
   const pixOrders = new Map<string, PixOrder>();
+  const culqiOrders = new Map<string, CulqiOrder>();
   const securityTickets = new Map<string, SecurityTicket>();
   const businessInvites = new Map<string, BusinessInvite>();
   const businessDevices = new Map<string, BusinessDevice>();
@@ -169,6 +171,7 @@ export function createMemoryRepositories(): Repositories {
         businessInvites: Array.from(businessInvites.entries()),
         businessDevices: Array.from(businessDevices.entries()),
         pixOrders: Array.from(pixOrders.entries()),
+        culqiOrders: Array.from(culqiOrders.entries()),
       };
       writeFileSync(
         STORE_PATH,
@@ -224,6 +227,7 @@ export function createMemoryRepositories(): Repositories {
       if (data.businessInvites) for (const [k, v] of data.businessInvites) businessInvites.set(k, v);
       if (data.businessDevices) for (const [k, v] of data.businessDevices) businessDevices.set(k, v);
       if (data.pixOrders) for (const [k, v] of data.pixOrders) pixOrders.set(k, v);
+      if (data.culqiOrders) for (const [k, v] of data.culqiOrders) culqiOrders.set(k, v);
     } catch {
       // ignore
     }
@@ -881,6 +885,31 @@ export function createMemoryRepositories(): Repositories {
       },
       async listAll() {
         return [...pixOrders.values()].sort(byCreatedDesc).map(clone);
+      },
+    },
+    culqiOrders: {
+      async create(o) {
+        culqiOrders.set(o.id, clone(o));
+        save();
+      },
+      async update(o) {
+        culqiOrders.set(o.id, clone(o));
+        save();
+      },
+      async byId(id) {
+        return opt(culqiOrders.get(id));
+      },
+      async byProviderOrderId(providerOrderId) {
+        return opt(find(culqiOrders, (x) => x.providerOrderId === providerOrderId));
+      },
+      async byIdempotencyKey(idempotencyKey) {
+        return opt(find(culqiOrders, (x) => x.idempotencyKey === idempotencyKey));
+      },
+      async listByUser(userId) {
+        return [...culqiOrders.values()].filter((x) => x.userId === userId).sort(byCreatedDesc).map(clone);
+      },
+      async listAll() {
+        return [...culqiOrders.values()].sort(byCreatedDesc).map(clone);
       },
     },
   };

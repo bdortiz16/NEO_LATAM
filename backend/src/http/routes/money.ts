@@ -123,6 +123,51 @@ export function registerMoneyRoutes(app: FastifyInstance, { deps, services }: Co
     return services.pix.cancelOrder(req.auth!.userId, id);
   });
 
+  // ── Recibir pagos de Perú vía Culqi (Yape, Plin/Billeteras QR y Tarjeta → COP) ──
+  app.get('/peru/quote', auth, async (req) => {
+    const q = parse(z.object({ amountPenMinor: z.coerce.number().int().min(600).max(500_000) }), req.query);
+    return services.culqi.quoteReceivePeru(q.amountPenMinor);
+  });
+  app.post('/peru/orders', auth, async (req) => {
+    const b = parse(
+      z.object({
+        amountPenMinor: z.coerce.number().int().min(600).max(500_000),
+        description: z.string().trim().max(80).optional(),
+        idempotencyKey: z.string().trim().min(6).max(100).optional(),
+      }),
+      req.body ?? {},
+    );
+    return services.culqi.createPaymentLink(await h.currentUser(req), b);
+  });
+  app.get('/peru/orders', auth, async (req) => ({
+    items: await services.culqi.listOrders(req.auth!.userId),
+  }));
+  app.get('/peru/orders/:id', auth, async (req) => {
+    const { id } = parse(z.object({ id: Id }), req.params);
+    return services.culqi.getOrder(req.auth!.userId, id);
+  });
+  app.delete('/peru/orders/:id', auth, async (req) => {
+    const { id } = parse(z.object({ id: Id }), req.params);
+    return services.culqi.cancelOrder(req.auth!.userId, id);
+  });
+
+  // ── Link público de pago Perú (https://www.neolatam.com/pagar/?id=...) ──
+  app.get('/public/culqi/orders/:id', async (req) => {
+    const { id } = parse(z.object({ id: Id }), req.params);
+    return services.culqi.getPublicOrder(id);
+  });
+  app.post('/public/culqi/orders/:id/charge', async (req) => {
+    const { id } = parse(z.object({ id: Id }), req.params);
+    const b = parse(
+      z.object({
+        tokenId: z.string().trim().min(6).max(120),
+        email: z.string().trim().email(),
+      }),
+      req.body ?? {},
+    );
+    return services.culqi.chargePublicOrder(id, b);
+  });
+
   // ── Tarjetas (Coinsenda Farming & Marketplace) ──
   app.get('/cards', auth, async (req) => {
     const [cards, pocketMinor] = await Promise.all([

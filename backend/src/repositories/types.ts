@@ -19,6 +19,7 @@ import type {
   Otp,
   PixKey,
   PixOrder,
+  CulqiOrder,
   ProcessedDeposit,
   PromissoryNote,
   Quote,
@@ -320,6 +321,16 @@ export interface PixOrderRepo {
   listAll(): Promise<PixOrder[]>;
 }
 
+export interface CulqiOrderRepo {
+  create(o: CulqiOrder): Promise<void>;
+  update(o: CulqiOrder): Promise<void>;
+  byId(id: string): Promise<CulqiOrder | null>;
+  byProviderOrderId(providerOrderId: string): Promise<CulqiOrder | null>;
+  byIdempotencyKey(idempotencyKey: string): Promise<CulqiOrder | null>;
+  listByUser(userId: string): Promise<CulqiOrder[]>;
+  listAll(): Promise<CulqiOrder[]>;
+}
+
 export interface Repositories {
   users: UserRepo;
   devices: DeviceRepo;
@@ -331,6 +342,7 @@ export interface Repositories {
   brebKeys: BrebKeyRepo;
   pixKeys: PixKeyRepo;
   pixOrders: PixOrderRepo;
+  culqiOrders: CulqiOrderRepo;
   cards: CardRepo;
   resolutions: ResolutionRepo;
   beneficiaries: BeneficiaryRepo;

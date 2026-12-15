@@ -312,6 +312,36 @@ export interface PixOrder {
   paidAt: Date | null;
 }
 
+export type CulqiOrderStatus = 'open' | 'completed' | 'canceled' | 'expired' | 'failed';
+export type CulqiPaymentMethod = 'yape' | 'billetera' | 'card' | 'pagoefectivo';
+
+/** Orden de cobro en Perú (Culqi: Yape, Plin/Billeteras QR y Tarjeta) para recibir PEN y acreditar COP en Neo. */
+export interface CulqiOrder {
+  id: string;
+  userId: string;
+  recipientName: string;
+  provider: 'culqi';
+  providerOrderId: string;
+  orderNumber: string;
+  idempotencyKey: string;
+  amountPenMinor: bigint;
+  quotedCopMinor: bigint;
+  rateScaled: bigint;
+  paymentUrl: string;
+  paymentCode: string | null;
+  paymentMethod: CulqiPaymentMethod | null;
+  chargeId: string | null;
+  payerEmail: string | null;
+  payerLabel: string | null;
+  description: string;
+  status: CulqiOrderStatus;
+  transactionId: string | null;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+  paidAt: Date | null;
+}
+
 export type CardType = 'virtual' | 'physical';
 export type CardStatus = 'active' | 'frozen' | 'canceled';
 /** FIJA: permanece hasta que el cliente la elimine. TEMPORAL: vence sola 24 h después de crearse (estilo Nubank). */

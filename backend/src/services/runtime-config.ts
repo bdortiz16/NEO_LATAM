@@ -18,6 +18,8 @@ export const FxSettingsSchema = z.object({
   enabled: z.boolean(),
   /** Tasa fija manual BRL → COP (COP por 1 BRL). Null/vacío = usa la tasa real de mercado por API menos el spread. */
   manualBrlToCopRate: z.number().positive().max(100_000).nullable().optional(),
+  /** Tasa fija manual PEN → COP (COP por 1 Sol peruano). Null/vacío = usa la tasa real de mercado por API menos el spread. */
+  manualPenToCopRate: z.number().positive().max(100_000).nullable().optional(),
 });
 export type FxSettings = z.infer<typeof FxSettingsSchema>;
 
@@ -34,7 +36,11 @@ export async function getFxSettings(d: ServiceDeps): Promise<Versioned<FxSetting
   const rec = await d.repos.settings.get<FxSettings>(FX_KEY);
   if (rec) {
     return {
-      value: { ...rec.value, manualBrlToCopRate: rec.value.manualBrlToCopRate ?? null },
+      value: {
+        ...rec.value,
+        manualBrlToCopRate: rec.value.manualBrlToCopRate ?? null,
+        manualPenToCopRate: rec.value.manualPenToCopRate ?? null,
+      },
       updatedAt: rec.updatedAt,
       updatedBy: rec.updatedBy,
     };
@@ -48,6 +54,7 @@ export async function getFxSettings(d: ServiceDeps): Promise<Versioned<FxSetting
       maxAmountMinor: null,
       enabled: true,
       manualBrlToCopRate: null,
+      manualPenToCopRate: null,
     },
     updatedAt: null,
     updatedBy: null,

@@ -11,6 +11,7 @@ import type {
   OtpSender,
 } from '../ports/index.js';
 import type { Ia2PayGateway } from '../adapters/ia2pay/index.js';
+import type { CulqiGateway } from '../adapters/culqi/index.js';
 import type { Repositories } from '../repositories/types.js';
 import type { EventBus } from './events.js';
 
@@ -23,6 +24,7 @@ export interface ServiceDeps {
   coinsenda: CoinsendaGateway;
   mono?: MonoGateway | null;
   ia2pay?: Ia2PayGateway | null;
+  culqi?: CulqiGateway | null;
   kyc: KycProvider;
   aml: AmlProvider;
   brl: BrlLiquidityProvider;
