@@ -109,7 +109,19 @@ function PagarContent() {
   }, []);
 
   const autoOpen = searchParams.get("auto") === "1";
+  const embedMode = searchParams.get("embed") === "1";
   const autoOpenedRef = useRef(false);
+
+  const notifyNative = useCallback((payload: Record<string, unknown>) => {
+    try {
+      const wk = (window as unknown as {
+        webkit?: { messageHandlers?: { neoCulqi?: { postMessage: (msg: unknown) => void } } };
+      }).webkit;
+      wk?.messageHandlers?.neoCulqi?.postMessage(payload);
+    } catch {
+      // ignore outside iOS WebView
+    }
+  }, []);
 
   // Poll cada 3s cuando el cliente generó QR de Billetera (Plin / Yape QR)
   useEffect(() => {
@@ -119,6 +131,12 @@ function PagarContent() {
     }, 3000);
     return () => clearInterval(t);
   }, [waitingWallet, order, loadOrder]);
+
+  useEffect(() => {
+    if (order?.status === "completed") {
+      notifyNative({ type: "completed", orderId: order.id });
+    }
+  }, [order?.status, order?.id, notifyNative]);
 
   const handleOpenCheckout = useCallback(() => {
     if (!order || !window.CulqiCheckout) return;
@@ -158,13 +176,16 @@ function PagarContent() {
       options: {
         lang: "es",
         installments: false,
-        modal: true,
+        modal: !embedMode,
+        ...(embedMode ? { container: "#culqi-container" } : {}),
         paymentMethods,
         paymentMethodsSort: ["yape", "billetera", "tarjeta"],
       },
       appearance: {
         theme: "default",
         hiddenCulqiLogo: false,
+        hiddenBanner: embedMode,
+        hiddenToolBarAmount: embedMode,
         menuType: "sliderTop",
         logo: "https://www.neolatam.com/brand/neo-isotipo.png",
         buttonCardPayText: `Pagar ${formatPen(order.amountPenMinor)}`,
@@ -186,7 +207,7 @@ function PagarContent() {
       if (instance.token?.id) {
         const tokenId = instance.token.id;
         const tokenEmail = instance.token.email || cleanEmail;
-        instance.close();
+        if (!embedMode) instance.close();
         setCharging(true);
         setError(null);
         try {
@@ -200,6 +221,7 @@ function PagarContent() {
             setError(json?.error?.message || "No se pudo completar el cobro. Intenta nuevamente.");
           } else {
             setOrder(json);
+            notifyNative({ type: "completed", orderId: json.id });
           }
         } catch {
           setError("Ocurrió un error de red al confirmar tu pago. Verifica tu estado.");
@@ -216,14 +238,83 @@ function PagarContent() {
     };
 
     instance.open();
-  }, [order, payerEmail, loadOrder]);
+  }, [order, payerEmail, loadOrder, embedMode, notifyNative]);
 
   useEffect(() => {
-    if (autoOpen && !autoOpenedRef.current && scriptReady && order && order.status === "open") {
+    if ((autoOpen || embedMode) && !autoOpenedRef.current && scriptReady && order && order.status === "open") {
       autoOpenedRef.current = true;
       handleOpenCheckout();
     }
-  }, [autoOpen, scriptReady, order, handleOpenCheckout]);
+  }, [autoOpen, embedMode, scriptReady, order, handleOpenCheckout]);
+
+  if (embedMode) {
+    return (
+      <main
+        style={{
+          minHeight: "100vh",
+          background: "#FFFFFF",
+          margin: 0,
+          padding: "4px 2px 16px",
+          fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif",
+          color: "#0F172A",
+        }}
+      >
+        {loading ? (
+          <div style={{ textAlign: "center", padding: "48px 16px", color: "#64748B", fontSize: 14 }}>
+            Cargando Yape, Plin y Tarjeta…
+          </div>
+        ) : charging ? (
+          <div style={{ textAlign: "center", padding: "56px 16px", color: "#0F172A", fontSize: 15, fontWeight: 600 }}>
+            Confirmando tu pago con Culqi…
+          </div>
+        ) : !order ? (
+          <div style={{ textAlign: "center", padding: "32px 16px", color: "#B91C1C", fontSize: 14 }}>
+            {error || "Orden no disponible."}
+          </div>
+        ) : order.status === "completed" ? (
+          <div style={{ textAlign: "center", padding: "40px 16px" }}>
+            <div style={{ fontSize: 36, color: "#15803D", marginBottom: 8 }}>✓</div>
+            <div style={{ fontSize: 18, fontWeight: 700 }}>¡Pago confirmado!</div>
+            <div style={{ fontSize: 13, color: "#64748B", marginTop: 4 }}>{formatPen(order.amountPenMinor)} acreditados en Neo.</div>
+          </div>
+        ) : (
+          <>
+            {error && (
+              <div
+                style={{
+                  background: "#FEF2F2",
+                  border: "1px solid #FECACA",
+                  color: "#B91C1C",
+                  borderRadius: 12,
+                  padding: "10px 12px",
+                  fontSize: 13,
+                  margin: "0 8px 10px",
+                }}
+              >
+                {error}
+              </div>
+            )}
+            {waitingWallet && (
+              <div
+                style={{
+                  background: "#EFF6FF",
+                  border: "1px solid #BFDBFE",
+                  color: "#1E40AF",
+                  borderRadius: 12,
+                  padding: "10px 12px",
+                  fontSize: 13,
+                  margin: "0 8px 10px",
+                }}
+              >
+                Esperando confirmación de tu pago con Plin / Yape QR…
+              </div>
+            )}
+            <div id="culqi-container" style={{ width: "100%", minHeight: 460 }} />
+          </>
+        )}
+      </main>
+    );
+  }
 
   return (
     <main

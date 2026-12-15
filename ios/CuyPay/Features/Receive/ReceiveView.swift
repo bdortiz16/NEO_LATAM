@@ -1,5 +1,5 @@
 import SwiftUI
-import SafariServices
+import WebKit
 import UIKit
 
 /// Recibir: selector COP / BRL.
@@ -61,7 +61,7 @@ struct ReceiveView: View {
     @State private var activePeruOrder: PeruOrderItem?
     @State private var peruLinkCopied = false
     @State private var peruPaidJustNow: PeruOrderItem?
-    @State private var showPeruCheckout = false
+    @State private var peruCardTab: Int = 0
     @FocusState private var isPeruAmountFocused: Bool
 
     var body: some View {
@@ -166,17 +166,6 @@ struct ReceiveView: View {
             .sensoryFeedback(.success, trigger: deletedCount)
             .sheet(isPresented: $showKYCSheet) {
                 KYCFlowSheet()
-            }
-            .sheet(isPresented: $showPeruCheckout, onDismiss: {
-                if let orderId = activePeruOrder?.id {
-                    Task { await pollActivePeruOrder(id: orderId, silent: false) }
-                }
-            }) {
-                if let order = activePeruOrder,
-                   let checkoutURL = URL(string: "\(order.paymentUrl)&auto=1") {
-                    InAppCulqiCheckoutSheet(url: checkoutURL)
-                        .ignoresSafeArea()
-                }
             }
             .alert("Cambiar llave Bre-B", isPresented: $showRegenerateConfirm) {
                 TextField("Ej. BRYAN o tu celular", text: $newBrebAlias)
@@ -1409,8 +1398,45 @@ struct ReceiveView: View {
                     .foregroundStyle(Theme.spruce)
             }
 
-            GlassCard {
-                VStack(spacing: 14) {
+            VStack(spacing: 14) {
+                // Switcher limpio dentro de la tarjeta: Pagar aquí (embebido) | Link / QR
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { peruCardTab = 0 }
+                    } label: {
+                        Label("Pagar aquí", systemImage: "creditcard")
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(peruCardTab == 0 ? Theme.blue : Color.clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .foregroundStyle(peruCardTab == 0 ? .white : .secondary)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { peruCardTab = 1 }
+                    } label: {
+                        Label("Link / QR", systemImage: "qrcode")
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(peruCardTab == 1 ? Theme.blue : Color.clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .foregroundStyle(peruCardTab == 1 ? .white : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(4)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                if peruCardTab == 0 {
+                    if let embedURL = URL(string: "\(order.paymentUrl)&embed=1") {
+                        EmbeddedCulqiWebView(url: embedURL) {
+                            Task { await pollActivePeruOrder(id: order.id, silent: false) }
+                        }
+                        .frame(height: 540)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                } else {
                     if let image = QRCodeGenerator.image(for: order.paymentUrl) {
                         Image(uiImage: image)
                             .interpolation(.none)
@@ -1419,6 +1445,10 @@ struct ReceiveView: View {
                             .frame(width: 200, height: 200)
                             .padding(10)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16)
+                                    .strokeBorder(Color.black.opacity(0.06), lineWidth: 1)
+                            )
                     }
 
                     Text(order.paymentUrl)
@@ -1427,18 +1457,6 @@ struct ReceiveView: View {
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
                         .textSelection(.enabled)
-
-                    Button {
-                        showPeruCheckout = true
-                    } label: {
-                        Label("Pagar ahora aquí (Yape · Plin · Tarjeta)", systemImage: "creditcard.and.123")
-                            .font(.subheadline.weight(.bold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(Theme.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
 
                     HStack(spacing: 10) {
                         Button {
@@ -1453,8 +1471,8 @@ struct ReceiveView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Theme.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                                .foregroundStyle(Theme.blue)
+                                .background(Theme.blue, in: RoundedRectangle(cornerRadius: 12))
+                                .foregroundStyle(.white)
                         }
                         .buttonStyle(.plain)
 
@@ -1467,13 +1485,20 @@ struct ReceiveView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12)
-                                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                                    .foregroundStyle(.primary)
+                                    .background(Theme.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                                    .foregroundStyle(Theme.blue)
                             }
                         }
                     }
                 }
             }
+            .padding(16)
+            .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.05), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.06), radius: 16, x: 0, y: 6)
 
             HStack(spacing: 12) {
                 Button {
@@ -1701,18 +1726,58 @@ struct ReceiveView: View {
     }
 }
 
-private struct InAppCulqiCheckoutSheet: UIViewControllerRepresentable {
+private struct EmbeddedCulqiWebView: UIViewRepresentable {
     let url: URL
+    let onCompleted: () -> Void
 
-    func makeUIViewController(context: Context) -> SFSafariViewController {
-        let config = SFSafariViewController.Configuration()
-        config.entersReaderIfAvailable = false
-        let vc = SFSafariViewController(url: url, configuration: config)
-        vc.dismissButtonStyle = .close
-        return vc
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCompleted: onCompleted)
     }
 
-    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
+    func makeUIView(context: Context) -> WKWebView {
+        let controller = WKUserContentController()
+        controller.add(context.coordinator, name: "neoCulqi")
+        let config = WKWebViewConfiguration()
+        config.userContentController = controller
+        config.allowsInlineMediaPlayback = true
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.isOpaque = false
+        webView.backgroundColor = .white
+        webView.scrollView.backgroundColor = .white
+        webView.scrollView.bounces = false
+        context.coordinator.loadedURL = url
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        if context.coordinator.loadedURL != url {
+            context.coordinator.loadedURL = url
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "neoCulqi")
+    }
+
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+        let onCompleted: () -> Void
+        var loadedURL: URL?
+
+        init(onCompleted: @escaping () -> Void) {
+            self.onCompleted = onCompleted
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let dict = message.body as? [String: Any], (dict["type"] as? String) == "completed" {
+                DispatchQueue.main.async {
+                    self.onCompleted()
+                }
+            }
+        }
+    }
 }
 
 #Preview("Recibir") {
