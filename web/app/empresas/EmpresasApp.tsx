@@ -308,24 +308,155 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
 
   return (
     <div className={s.appShell}>
-      <aside className={s.sidebar}>
-        <div className={s.sideBrand}>
-          <Link href="/empresas/" className={s.brand}>
-            <Isotype size={24} />
-            <span>neo</span>
-            <small>Empresas</small>
-          </Link>
-        </div>
-
-        <nav className={s.sideNav} aria-label="Menú principal">
-          <button type="button" className={`${s.sideItem} ${tab === "home" ? s.sideItemOn : ""}`} onClick={() => setTab("home")}>
+      {/* Columna 1: Rail vertical (píldora azul oscuro Neo + medidor 24H + botón refrescar) */}
+      <div className={s.rail} aria-label="Accesos rápidos">
+        <div className={s.railDarkPill}>
+          <button type="button" title="Inicio" className={`${s.railBtn} ${tab === "home" ? s.railBtnOn : ""}`} onClick={() => setTab("home")}>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <rect x="3" y="3" width="7" height="9" rx="1.5" />
               <rect x="14" y="3" width="7" height="5" rx="1.5" />
               <rect x="14" y="12" width="7" height="9" rx="1.5" />
               <rect x="3" y="16" width="7" height="5" rx="1.5" />
             </svg>
-            <span>Inicio</span>
+          </button>
+          <button
+            type="button"
+            title="Enviar"
+            className={`${s.railBtn} ${tab === "send" || tab === "dispersions" ? s.railBtnOn : ""}`}
+            onClick={() => setShowSendPicker(true)}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <line x1="22" y1="2" x2="11" y2="13" />
+              <polygon points="22 2 15 22 11 13 2 9 22 2" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="Beneficiarios"
+            className={`${s.railBtn} ${tab === "beneficiaries" ? s.railBtnOn : ""}`}
+            onClick={() => setTab("beneficiaries")}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <line x1="19" y1="8" x2="19" y2="14" />
+              <line x1="22" y1="11" x2="16" y2="11" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="Recaudadores"
+            className={`${s.railBtn} ${tab === "collectors" ? s.railBtnOn : ""}`}
+            onClick={() => setTab("collectors")}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="Cuentas Bre-B"
+            className={`${s.railBtn} ${tab === "accounts" ? s.railBtnOn : ""}`}
+            onClick={() => setTab("accounts")}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <path d="M3 10h18M5 10V7l7-4 7 4v3M6 10v8M10 10v8M14 10v8M18 10v8M3 18h18" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="Tarjetas"
+            className={`${s.railBtn} ${tab === "cards" ? s.railBtnOn : ""}`}
+            onClick={() => setTab("cards")}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <rect x="2" y="5" width="20" height="14" rx="2" />
+              <line x1="2" y1="10" x2="22" y2="10" />
+            </svg>
+          </button>
+        </div>
+
+        <div className={s.railActivityPill} title="Actividad reciente 24H">
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, width: "100%" }}>
+            <span style={{ fontSize: 9, fontWeight: 800, color: "#64748b", letterSpacing: "0.08em" }}>24H</span>
+            <div className={s.railMeter}>
+              {[10, 14, 18, 22, 16, 26, 20, 14, 12, 10, 8].map((w, i) => (
+                <span
+                  key={i}
+                  style={{
+                    width: w,
+                    height: 2.5,
+                    borderRadius: 99,
+                    background: i >= 3 && i <= 6 ? "#2554f5" : "#d8dfec",
+                    display: "block",
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+          <span className={s.railVerticalText}>NEO EMPRESAS · CONSOLA</span>
+        </div>
+
+        <button type="button" className={s.railFooterBtn} title="Actualizar saldos" onClick={() => void load()}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
+            <polyline points="23 4 23 10 17 10" />
+            <polyline points="1 20 1 14 7 14" />
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+          </svg>
+        </button>
+      </div>
+
+      {/* Columna 2: Panel blanco flotante del Workspace */}
+      <aside className={s.sidebar}>
+        <div className={s.sideBrand}>
+          <div
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 11,
+              background: "linear-gradient(135deg, #2554f5 0%, #143086 100%)",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+              boxShadow: "0 4px 12px rgba(37, 84, 245, 0.25)",
+            }}
+          >
+            <Isotype size={20} />
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 800, fontSize: 13.5, color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {b.legalName}
+            </div>
+            <div style={{ fontSize: 11, color: "#64748b", fontWeight: 600 }}>Neo Empresas</div>
+          </div>
+        </div>
+
+        <div className={s.sideSearch}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input type="text" placeholder="Buscar…" aria-label="Buscar en menú" readOnly onClick={() => setShowSendPicker(true)} />
+          <span style={{ fontSize: 10, fontWeight: 700, background: "#ffffff", padding: "2px 6px", borderRadius: 6, color: "#64748b" }}>
+            ⌘K
+          </span>
+        </div>
+
+        <nav className={s.sideNav} aria-label="Menú principal">
+          <div className={s.sideGroupLabel}>Workspace</div>
+
+          <button type="button" className={`${s.sideItem} ${tab === "home" ? s.sideItemOn : ""}`} onClick={() => setTab("home")}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <rect x="3" y="3" width="7" height="9" rx="1.5" />
+              <rect x="14" y="3" width="7" height="5" rx="1.5" />
+              <rect x="14" y="12" width="7" height="9" rx="1.5" />
+              <rect x="3" y="16" width="7" height="5" rx="1.5" />
+            </svg>
+            <span>Resumen</span>
           </button>
 
           <button
@@ -333,7 +464,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             className={`${s.sideItem} ${tab === "send" || tab === "dispersions" ? s.sideItemOn : ""}`}
             onClick={() => setShowSendPicker(true)}
           >
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <line x1="22" y1="2" x2="11" y2="13" />
               <polygon points="22 2 15 22 11 13 2 9 22 2" />
             </svg>
@@ -341,7 +472,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           </button>
 
           <button type="button" className={`${s.sideItem} ${tab === "beneficiaries" ? s.sideItemOn : ""}`} onClick={() => setTab("beneficiaries")}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
               <circle cx="9" cy="7" r="4" />
               <line x1="19" y1="8" x2="19" y2="14" />
@@ -351,7 +482,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           </button>
 
           <button type="button" className={`${s.sideItem} ${tab === "collectors" ? s.sideItemOn : ""}`} onClick={() => setTab("collectors")}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
               <circle cx="9" cy="7" r="4" />
               <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
@@ -360,8 +491,10 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             <span>Recaudadores</span>
           </button>
 
+          <div className={s.sideGroupLabel}>Productos</div>
+
           <button type="button" className={`${s.sideItem} ${tab === "accounts" ? s.sideItemOn : ""}`} onClick={() => setTab("accounts")}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <path d="M3 10h18" />
               <path d="M5 10V7l7-4 7 4v3" />
               <path d="M6 10v8M10 10v8M14 10v8M18 10v8" />
@@ -372,7 +505,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           </button>
 
           <button type="button" className={`${s.sideItem} ${tab === "devices" ? s.sideItemOn : ""}`} onClick={() => setTab("devices")}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <rect x="5" y="2" width="14" height="16" rx="2" />
               <path d="M9 22h6M12 18v4" />
               <rect x="8.5" y="6" width="7" height="7" rx="1" />
@@ -382,7 +515,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           </button>
 
           <button type="button" className={`${s.sideItem} ${tab === "cards" ? s.sideItemOn : ""}`} onClick={() => setTab("cards")}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <rect x="2" y="5" width="20" height="14" rx="2" />
               <line x1="2" y1="10" x2="22" y2="10" />
             </svg>
@@ -399,7 +532,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           <button
             type="button"
             className={s.btnGhost}
-            style={{ width: "100%" }}
+            style={{ width: "100%", borderRadius: 12 }}
             onClick={() => {
               logout();
               onLogout();
