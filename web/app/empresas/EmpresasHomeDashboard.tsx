@@ -71,16 +71,24 @@ export function EmpresasHomeDashboard({
     });
   }, [payments, range, nowTs]);
 
-  // Buckets reales para los 3 modos de gráfica (12 intervalos)
-  const buckets = useMemo(() => {
-    const count = 12;
+  // 24 intervalos (00..23h para Hoy, o 24 tramos para 7d/30d) + marca de posición actual "AHORA"
+  const { slots, nowIdx, nowTimeLabel, laneSeries } = useMemo(() => {
+    const count = 24;
+    const d = new Date(nowTs);
+    const currentHour = d.getHours();
+    const hh = String(currentHour).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const labelNow = `AHORA ${hh}:${mm}`;
+    const idxNow = range === "today" ? Math.max(4, Math.min(20, currentHour)) : 16;
+
     const arr = Array.from({ length: count }, (_, i) => ({
       idx: i,
-      label: range === "today" ? `${String(i * 2).padStart(2, "0")}h` : `${i + 1}`,
       inMinor: 0,
       outMinor: 0,
       txCount: 0,
+      flagged: false,
     }));
+
     const spanMs =
       range === "today"
         ? 24 * 3600 * 1000
@@ -91,20 +99,47 @@ export function EmpresasHomeDashboard({
 
     for (const p of filteredByRange) {
       const ts = new Date(p.createdAt).getTime();
-      const ratio = Number.isFinite(ts) ? Math.max(0, Math.min(0.999, (ts - start) / spanMs)) : 0.9;
-      const bIdx = Math.floor(ratio * count);
+      const ratio = Number.isFinite(ts) ? Math.max(0, Math.min(0.999, (ts - start) / spanMs)) : 0.65;
+      const bIdx = Math.min(idxNow, Math.floor(ratio * (idxNow + 1)));
       const val = Number(p.amountMinor) || 0;
       arr[bIdx].txCount += 1;
+      if (p.flagged) arr[bIdx].flagged = true;
       if (p.direction === "out") arr[bIdx].outMinor += val;
       else arr[bIdx].inMinor += val;
     }
-    return arr;
+
+    const maxVal = Math.max(...arr.map((b) => Math.max(b.inMinor, b.outMinor)), 1);
+
+    // 4 carriles para el modo Ondas (Ridgeline plot)
+    const lanes = [
+      {
+        name: "Recaudo LATAM",
+        count: filteredByRange.filter((p) => p.direction !== "out").length,
+        points: arr.map((b, i) => (b.inMinor > 0 ? Math.max(0.18, b.inMinor / maxVal) : i <= idxNow ? 0.04 : 0.04)),
+      },
+      {
+        name: "Entradas Bre-B",
+        count: filteredByRange.filter((p) => p.direction !== "out").length,
+        points: arr.map((b) => (b.inMinor > 0 ? Math.max(0.22, (b.inMinor / maxVal) * 0.92) : 0.03)),
+      },
+      {
+        name: "Envíos Bre-B",
+        count: filteredByRange.filter((p) => p.direction === "out").length,
+        points: arr.map((b) => (b.outMinor > 0 ? Math.max(0.2, b.outMinor / maxVal) : 0.03)),
+      },
+      {
+        name: "Actividad total",
+        count: filteredByRange.length,
+        points: arr.map((b) => (b.txCount > 0 ? Math.max(0.2, (b.inMinor + b.outMinor) / (maxVal * 1.4)) : 0.03)),
+      },
+    ];
+
+    return { slots: arr, nowIdx: idxNow, nowTimeLabel: labelNow, laneSeries: lanes };
   }, [filteredByRange, range, nowTs]);
 
-  const maxBucketVal = useMemo(() => {
-    const m = Math.max(...buckets.map((b) => Math.max(b.inMinor, b.outMinor, b.txCount * 100)), 1);
-    return m;
-  }, [buckets]);
+  const maxSlotVal = useMemo(() => {
+    return Math.max(...slots.map((b) => Math.max(b.inMinor + b.outMinor, b.txCount * 100)), 1);
+  }, [slots]);
 
   const totalInMinor = useMemo(
     () => filteredByRange.filter((p) => p.direction !== "out").reduce((acc, p) => acc + Number(p.amountMinor), 0),
@@ -152,6 +187,21 @@ export function EmpresasHomeDashboard({
     day: "numeric",
     month: "long",
   }).format(new Date());
+
+  // Helper SVG: convierte serie de puntos en curva Bézier suave
+  const buildSmoothPath = (pts: Array<{ x: number; y: number }>) => {
+    if (pts.length === 0) return "";
+    let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1];
+      const curr = pts[i];
+      const cx = ((prev.x + curr.x) / 2).toFixed(1);
+      d += ` C ${cx} ${prev.y.toFixed(1)}, ${cx} ${curr.y.toFixed(1)}, ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+    }
+    return d;
+  };
+
+  const nowXPercent = ((nowIdx + 0.5) / 24) * 100;
 
   return (
     <div style={{ display: "grid", gap: 18 }}>
@@ -310,7 +360,7 @@ export function EmpresasHomeDashboard({
         </div>
       </section>
 
-      {/* Tarjeta principal de actividad con switcher de 3 modos de gráfica (Puntos / Ondas / Barras) */}
+      {/* Tarjeta principal de actividad — réplica exacta de los 3 modos de gráfica en colores Neo */}
       <section
         style={{
           background: "#ffffff",
@@ -322,61 +372,140 @@ export function EmpresasHomeDashboard({
           gap: 16,
         }}
       >
+        {/* Cabecera de la gráfica: leyenda + switcher de 3 iconos + botón punteado */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-            <span style={{ fontWeight: 800, fontSize: 15, color: "#0f172a" }}>Actividad en COP</span>
-            <span style={{ fontSize: 11.5, fontWeight: 700, color: "#2554f5", display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <span style={{ width: 7, height: 7, borderRadius: 99, background: "#2554f5", display: "inline-block" }} />
-              ENTRADAS
+            <span style={{ fontWeight: 800, fontSize: 15, color: "#0f172a" }}>Operaciones</span>
+            <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.06em", color: "#0f1d45", display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 6, height: 6, borderRadius: 99, background: "#2554f5", display: "inline-block" }} />
+              COMPLETADAS
             </span>
-            <span style={{ fontSize: 11.5, fontWeight: 700, color: "#64748b", display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <span style={{ width: 7, height: 7, borderRadius: 99, background: "#cbd5e1", display: "inline-block" }} />
-              SALIDAS
+            <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.06em", color: "#64748b", display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 6, height: 6, borderRadius: 99, border: "1.5px solid #94a3b8", display: "inline-block" }} />
+              PROYECTADAS
+            </span>
+            <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.06em", color: "#e11d48", display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 6, height: 6, borderRadius: 99, background: "#e11d48", display: "inline-block" }} />
+              ALERTAS
             </span>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            {/* Switcher 3 modos (Puntos · Ondas · Barras) */}
-            <div style={{ display: "inline-flex", background: "#f1f4f9", padding: 3, borderRadius: 12, gap: 2 }}>
-              {(
-                [
-                  ["dots", "Puntos"],
-                  ["waves", "Ondas"],
-                  ["bars", "Barras"],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setChartMode(mode)}
-                  style={{
-                    border: 0,
-                    padding: "5px 11px",
-                    borderRadius: 9,
-                    fontSize: 12,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    background: chartMode === mode ? "#ffffff" : "transparent",
-                    color: chartMode === mode ? "#2554f5" : "#64748b",
-                    boxShadow: chartMode === mode ? "0 1px 4px rgba(15,23,42,0.08)" : "none",
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            {/* Switcher de 3 iconos exacto a la referencia */}
+            <div
+              style={{
+                display: "inline-flex",
+                background: "#eef1f6",
+                padding: 4,
+                borderRadius: 14,
+                gap: 3,
+              }}
+            >
+              <button
+                type="button"
+                title="Matriz de puntos"
+                onClick={() => setChartMode("dots")}
+                style={{
+                  border: 0,
+                  width: 34,
+                  height: 28,
+                  borderRadius: 10,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                  background: chartMode === "dots" ? "#ffffff" : "transparent",
+                  color: chartMode === "dots" ? "#2554f5" : "#64748b",
+                  boxShadow: chartMode === "dots" ? "0 2px 6px rgba(15,23,42,0.10)" : "none",
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+                  <circle cx="3" cy="12" r="1.4" />
+                  <circle cx="7" cy="12" r="1.4" />
+                  <circle cx="7" cy="8.5" r="1.4" />
+                  <circle cx="11" cy="12" r="1.4" />
+                  <circle cx="11" cy="8.5" r="1.4" />
+                  <circle cx="11" cy="5" r="1.4" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                title="Ondas por canal"
+                onClick={() => setChartMode("waves")}
+                style={{
+                  border: 0,
+                  width: 34,
+                  height: 28,
+                  borderRadius: 10,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                  background: chartMode === "waves" ? "#ffffff" : "transparent",
+                  color: chartMode === "waves" ? "#2554f5" : "#64748b",
+                  boxShadow: chartMode === "waves" ? "0 2px 6px rgba(15,23,42,0.10)" : "none",
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+                  <path d="M2 5.5c2 0 2-2 4-2s2 2 4 2 2-2 4-2" />
+                  <path d="M2 9c2 0 2-2 4-2s2 2 4 2 2-2 4-2" />
+                  <path d="M2 12.5c2 0 2-2 4-2s2 2 4 2 2-2 4-2" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                title="Barras isométricas 3D"
+                onClick={() => setChartMode("bars")}
+                style={{
+                  border: 0,
+                  width: 34,
+                  height: 28,
+                  borderRadius: 10,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                  background: chartMode === "bars" ? "#ffffff" : "transparent",
+                  color: chartMode === "bars" ? "#2554f5" : "#64748b",
+                  boxShadow: chartMode === "bars" ? "0 2px 6px rgba(15,23,42,0.10)" : "none",
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+                  <rect x="2.5" y="9" width="2.6" height="4.5" rx="0.6" />
+                  <rect x="6.7" y="4" width="2.6" height="9.5" rx="0.6" />
+                  <rect x="10.9" y="6.8" width="2.6" height="6.7" rx="0.6" />
+                </svg>
+              </button>
             </div>
+
+            <button
+              type="button"
+              onClick={onGoCollectors}
+              style={{
+                border: "1px dashed #cbd5e1",
+                background: "#ffffff",
+                color: "#334155",
+                borderRadius: 999,
+                padding: "6px 12px",
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              Ver detalle →
+            </button>
           </div>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(190px, 240px) minmax(0, 1fr)", gap: 24, alignItems: "end" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 220px) minmax(0, 1fr)", gap: 22, alignItems: "end" }}>
           {/* Métrica grande izquierda */}
           <div style={{ display: "grid", gap: 14 }}>
             <div>
-              <div style={{ fontSize: 44, fontWeight: 800, letterSpacing: "-0.04em", color: "#0f172a", lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>
+              <div style={{ fontSize: 46, fontWeight: 800, letterSpacing: "-0.04em", color: "#0f172a", lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>
                 {filteredByRange.length}
               </div>
               <div style={{ fontSize: 12.5, color: "#64748b", marginTop: 6 }}>
-                movimientos en {range === "today" ? "las últimas 24h" : range === "7d" ? "los últimos 7 días" : "los últimos 30 días"}
+                operaciones en {range === "today" ? "las últimas 24h" : range === "7d" ? "los últimos 7 días" : "los últimos 30 días"}
               </div>
             </div>
 
@@ -390,96 +519,226 @@ export function EmpresasHomeDashboard({
                 <strong style={{ color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>{formatCop(totalOutMinor)}</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ color: "#64748b" }}>Cuentas activas</span>
+                <span style={{ color: "#64748b" }}>Cuentas Bre-B</span>
                 <strong>{activeAccountsCount}</strong>
               </div>
             </div>
           </div>
 
-          {/* Gráfica derecha en 3 modos */}
-          <div style={{ minHeight: 170, display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
+          {/* Lienzo de la gráfica con indicador AHORA HH:MM y 3 modos SVG de precisión */}
+          <div style={{ position: "relative", minHeight: 208, paddingTop: 28 }}>
+            {/* Píldora flotante "● AHORA HH:MM" */}
+            <div
+              style={{
+                position: "absolute",
+                top: 0,
+                left: `min(calc(${nowXPercent}% + 6px), calc(100% - 108px))`,
+                background: "#0f1d45",
+                color: "#ffffff",
+                borderRadius: 999,
+                padding: "3px 10px",
+                fontSize: 10.5,
+                fontWeight: 800,
+                letterSpacing: "0.06em",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                zIndex: 3,
+                boxShadow: "0 4px 12px rgba(15, 29, 69, 0.22)",
+              }}
+            >
+              <span style={{ width: 6, height: 6, borderRadius: 99, background: "#4ade80", boxShadow: "0 0 6px #4ade80" }} />
+              {nowTimeLabel}
+            </div>
+
             {chartMode === "dots" ? (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(12, 1fr)", gap: 8, alignItems: "end", height: 150, paddingBottom: 8 }}>
-                {buckets.map((b) => {
-                  const dotsCount = Math.max(1, Math.min(8, Math.round((Math.max(b.inMinor, b.outMinor) / maxBucketVal) * 8)));
-                  const hasData = b.txCount > 0;
+              <svg viewBox="0 0 680 176" style={{ width: "100%", height: 176, display: "block" }}>
+                {/* Línea vertical AHORA */}
+                <line
+                  x1={(nowIdx + 0.5) * (680 / 24)}
+                  y1={4}
+                  x2={(nowIdx + 0.5) * (680 / 24)}
+                  y2={152}
+                  stroke="#0f1d45"
+                  strokeWidth="1.2"
+                  strokeDasharray="3 3"
+                />
+                <circle cx={(nowIdx + 0.5) * (680 / 24)} cy={152} r="3.5" fill="#ffffff" stroke="#4ade80" strokeWidth="2" />
+
+                {slots.map((b, i) => {
+                  const colW = 680 / 24;
+                  const cx = i * colW + colW / 2;
+                  const isFuture = i > nowIdx;
+                  const total = b.inMinor + b.outMinor;
+                  const dots = isFuture
+                    ? (i % 5 === 0 ? 3 : i % 3 === 0 ? 2 : 1)
+                    : total > 0
+                      ? Math.max(2, Math.min(10, Math.round((total / maxSlotVal) * 10)))
+                      : 1;
+
                   return (
-                    <div key={b.idx} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
-                      <div style={{ display: "flex", flexDirection: "column-reverse", gap: 4, minHeight: 118, justifyContent: "flex-start" }}>
-                        {Array.from({ length: hasData ? dotsCount : 1 }).map((_, di) => (
-                          <span
+                    <g key={i}>
+                      {Array.from({ length: dots }).map((_, di) => {
+                        const cy = 144 - di * 13;
+                        const isTopPeak = !isFuture && b.flagged && di === dots - 1;
+                        return (
+                          <circle
                             key={di}
-                            style={{
-                              width: hasData ? 8 : 6,
-                              height: hasData ? 8 : 6,
-                              borderRadius: 99,
-                              background: hasData ? (di === dotsCount - 1 ? "#143086" : "#2554f5") : "#dbe3f0",
-                              display: "block",
-                            }}
+                            cx={cx}
+                            cy={cy}
+                            r={isFuture ? 3.2 : total > 0 ? 4.2 : 2.6}
+                            fill={isFuture ? "none" : isTopPeak ? "#e11d48" : total > 0 ? (di === dots - 1 ? "#143086" : "#2554f5") : "#cbd5e1"}
+                            stroke={isFuture ? "#cbd5e1" : "none"}
+                            strokeWidth={isFuture ? 1.2 : 0}
                           />
-                        ))}
-                      </div>
-                      <span style={{ fontSize: 10.5, color: "#94a3b8", fontVariantNumeric: "tabular-nums" }}>{b.label}</span>
-                    </div>
+                        );
+                      })}
+                      {i % 3 === 0 ? (
+                        <text x={cx} y={170} textAnchor="middle" fontSize="10" fill="#94a3b8" fontFamily="monospace">
+                          {String(i).padStart(2, "0")}
+                        </text>
+                      ) : null}
+                    </g>
                   );
                 })}
-              </div>
-            ) : chartMode === "bars" ? (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(12, 1fr)", gap: 10, alignItems: "end", height: 150, paddingBottom: 8 }}>
-                {buckets.map((b) => {
-                  const pct = b.txCount > 0 ? Math.max(14, Math.round((Math.max(b.inMinor, b.outMinor) / maxBucketVal) * 100)) : 8;
+              </svg>
+            ) : chartMode === "waves" ? (
+              <svg viewBox="0 0 680 176" style={{ width: "100%", height: 176, display: "block" }}>
+                {/* 4 carriles horizontales apilados (Ridgeline plot) */}
+                {laneSeries.map((lane, lIdx) => {
+                  const baseY = 38 + lIdx * 36;
+                  const startX = 96;
+                  const plotW = 576;
+                  const pastPts = lane.points.slice(0, nowIdx + 1).map((v, i) => ({
+                    x: startX + (i / 23) * plotW,
+                    y: baseY - v * 28,
+                  }));
+                  const futurePts = lane.points.slice(nowIdx).map((v, i) => ({
+                    x: startX + ((nowIdx + i) / 23) * plotW,
+                    y: baseY - v * 18,
+                  }));
                   return (
-                    <div key={b.idx} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, height: "100%", justifyContent: "flex-end" }}>
-                      <div
-                        title={`${b.txCount} mov · ${formatCop(b.inMinor)}`}
-                        style={{
-                          width: "100%",
-                          maxWidth: 24,
-                          height: `${pct}%`,
-                          borderRadius: "7px 7px 3px 3px",
-                          background: b.txCount > 0 ? "linear-gradient(180deg, #2554f5 0%, #6385ff 100%)" : "#e8edf5",
-                          boxShadow: b.txCount > 0 ? "0 4px 10px rgba(37, 84, 245, 0.22)" : "none",
-                        }}
+                    <g key={lane.name}>
+                      <text x="0" y={baseY - 4} fontSize="10.5" fontWeight="700" fill="#475569">
+                        {lane.name}
+                      </text>
+                      <text x="0" y={baseY + 7} fontSize="9" fill="#94a3b8">
+                        {lane.count} MOV
+                      </text>
+                      <line x1={startX} y1={baseY} x2={672} y2={baseY} stroke="#eef1f6" strokeWidth="1" />
+                      <path
+                        d={buildSmoothPath(pastPts)}
+                        fill="none"
+                        stroke={lIdx === 0 ? "#2554f5" : "#143086"}
+                        strokeWidth={lIdx === 0 ? 2 : 1.5}
+                        strokeLinecap="round"
                       />
-                      <span style={{ fontSize: 10.5, color: "#94a3b8", fontVariantNumeric: "tabular-nums" }}>{b.label}</span>
-                    </div>
+                      <path
+                        d={buildSmoothPath(futurePts)}
+                        fill="none"
+                        stroke="#cbd5e1"
+                        strokeWidth="1.2"
+                        strokeDasharray="3 3"
+                      />
+                    </g>
                   );
                 })}
-              </div>
-            ) : (
-              <svg viewBox="0 0 600 150" style={{ width: "100%", height: 150, overflow: "visible" }}>
-                {[30, 75, 120].map((y) => (
-                  <line key={y} x1="0" y1={y} x2="600" y2={y} stroke="#edf1f7" strokeDasharray="4 4" />
+
+                {/* Línea vertical AHORA */}
+                <line
+                  x1={96 + (nowIdx / 23) * 576}
+                  y1={4}
+                  x2={96 + (nowIdx / 23) * 576}
+                  y2={154}
+                  stroke="#0f1d45"
+                  strokeWidth="1.4"
+                />
+                <circle cx={96 + (nowIdx / 23) * 576} cy={154} r="3.5" fill="#ffffff" stroke="#4ade80" strokeWidth="2" />
+
+                {[0, 3, 6, 9, 12, 15, 18, 21].map((h) => (
+                  <text key={h} x={96 + (h / 23) * 576} y={170} textAnchor="middle" fontSize="10" fill="#94a3b8" fontFamily="monospace">
+                    {String(h).padStart(2, "0")}
+                  </text>
                 ))}
-                <polyline
-                  fill="none"
-                  stroke="#2554f5"
-                  strokeWidth="3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={buckets
-                    .map((b, i) => {
-                      const x = (i / (buckets.length - 1)) * 580 + 10;
-                      const y = 132 - (b.inMinor / maxBucketVal) * 105;
-                      return `${x},${y}`;
-                    })
-                    .join(" ")}
+              </svg>
+            ) : (
+              /* Modo 3: Barras isométricas 3D en SVG (idénticas a la foto 2, en colores Neo) */
+              <svg viewBox="0 0 680 176" style={{ width: "100%", height: 176, display: "block" }}>
+                <line
+                  x1={(nowIdx + 0.5) * (680 / 24)}
+                  y1={4}
+                  x2={(nowIdx + 0.5) * (680 / 24)}
+                  y2={152}
+                  stroke="#0f1d45"
+                  strokeWidth="1.2"
+                  strokeDasharray="3 3"
                 />
-                <polyline
-                  fill="none"
-                  stroke="#94a3b8"
-                  strokeWidth="2"
-                  strokeDasharray="5 5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={buckets
-                    .map((b, i) => {
-                      const x = (i / (buckets.length - 1)) * 580 + 10;
-                      const y = 132 - (b.outMinor / maxBucketVal) * 105;
-                      return `${x},${y}`;
-                    })
-                    .join(" ")}
-                />
+
+                {slots.map((b, i) => {
+                  const colW = 680 / 24;
+                  const x = i * colW + 5;
+                  const w = 13;
+                  const dx = 6;
+                  const dy = 5;
+                  const isFuture = i > nowIdx;
+                  const total = b.inMinor + b.outMinor;
+                  const h = isFuture
+                    ? (i % 5 === 0 ? 34 : i % 3 === 0 ? 18 : 8)
+                    : total > 0
+                      ? Math.max(16, Math.round((total / maxSlotVal) * 124))
+                      : 8;
+                  const y = 148 - h;
+                  const topColor = b.flagged ? "#e11d48" : total > 0 ? "#2554f5" : "#e2e8f0";
+
+                  return (
+                    <g key={i}>
+                      {isFuture ? (
+                        <>
+                          <rect x={x} y={y} width={w} height={h} fill="none" stroke="#cbd5e1" strokeWidth="0.9" strokeDasharray="2 2" />
+                          <polygon
+                            points={`${x},${y} ${x + dx},${y - dy} ${x + w + dx},${y - dy} ${x + w},${y}`}
+                            fill="none"
+                            stroke="#cbd5e1"
+                            strokeWidth="0.9"
+                            strokeDasharray="2 2"
+                          />
+                          <polygon
+                            points={`${x + w},${y} ${x + w + dx},${y - dy} ${x + w + dx},${148 - dy} ${x + w},148`}
+                            fill="none"
+                            stroke="#cbd5e1"
+                            strokeWidth="0.9"
+                            strokeDasharray="2 2"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          {/* Cara frontal blanca/azul suave */}
+                          <rect x={x} y={y} width={w} height={h} fill={total > 0 ? "#f8faff" : "#f1f5f9"} stroke="#cbd5e1" strokeWidth="0.9" />
+                          {/* Cara lateral derecha sombreada */}
+                          <polygon
+                            points={`${x + w},${y} ${x + w + dx},${y - dy} ${x + w + dx},${148 - dy} ${x + w},148`}
+                            fill={total > 0 ? "#dbe6ff" : "#e2e8f0"}
+                            stroke="#cbd5e1"
+                            strokeWidth="0.8"
+                          />
+                          {/* Tapa superior en azul Neo (o coral si alerta) */}
+                          <polygon
+                            points={`${x},${y} ${x + dx},${y - dy} ${x + w + dx},${y - dy} ${x + w},${y}`}
+                            fill={topColor}
+                            stroke={total > 0 ? "#1d4ed8" : "#cbd5e1"}
+                            strokeWidth="0.7"
+                          />
+                        </>
+                      )}
+
+                      {i % 3 === 0 ? (
+                        <text x={x + w / 2} y={170} textAnchor="middle" fontSize="10" fill="#94a3b8" fontFamily="monospace">
+                          {String(i).padStart(2, "0")}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
               </svg>
             )}
           </div>
