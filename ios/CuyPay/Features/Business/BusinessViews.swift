@@ -1014,7 +1014,13 @@ struct BusinessHomeView: View {
 
     private func collectorCard(_ col: CollectorMeResponse) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 12) {
+                CollectorSelfieAvatarView(
+                    collectorId: col.userId,
+                    firstName: col.firstName,
+                    lastName: col.lastName,
+                    size: 44
+                )
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(flag(col.country)) \(col.firstName) \(col.lastName)")
                         .font(.headline)
@@ -1022,13 +1028,14 @@ struct BusinessHomeView: View {
                     Text(col.email)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 pill(text: linkLabel(col.linkStatus), color: linkColor(col.linkStatus))
             }
 
             HStack(spacing: 12) {
-                Text("KYC Foxbit: \(col.kycStatus == .approved ? "Aprobado" : "Pendiente")")
+                Text("KYC Sumsub: \(col.kycStatus == .approved ? "Verificado" : "Pendiente")")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(col.kycStatus == .approved ? Theme.spruce : .orange)
                 if let perCol = col.limitPerCollectionMinor {
@@ -1424,3 +1431,52 @@ struct BusinessHomeView: View {
 extension CollectorMeResponse: Identifiable {
     var id: String { userId }
 }
+
+/// Avatar circular de recaudador: carga la foto de prueba de vida verificada en Sumsub
+/// (`GET /v1/business/collectors/:id/photo`) con fallback automático a iniciales en azul Neo.
+private struct CollectorSelfieAvatarView: View {
+    @Environment(AppModel.self) private var app
+    let collectorId: String
+    let firstName: String
+    let lastName: String
+    var size: CGFloat = 44
+
+    @State private var image: UIImage?
+
+    private var initials: String {
+        let a = firstName.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? ""
+        let b = lastName.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? ""
+        return (a + b).isEmpty ? "RC" : (a + b)
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                LinearGradient(
+                    colors: [Theme.blueSolid, Theme.inkDeepSolid],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .overlay(
+                    Text(initials)
+                        .font(.system(size: max(12, size * 0.34), weight: .bold))
+                        .foregroundStyle(.white)
+                )
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(Circle().stroke(Color.black.opacity(0.08), lineWidth: 1))
+        .task(id: collectorId) {
+            if let data = await app.api.businessCollectorPhotoData(id: collectorId),
+               let ui = UIImage(data: data) {
+                image = ui
+            }
+        }
+    }
+}
+

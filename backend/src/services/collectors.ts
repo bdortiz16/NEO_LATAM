@@ -102,6 +102,11 @@ export interface CollectorMeView {
   blockReason: string | null;
   limitPerCollectionMinor: number | null;
   limitDailyMinor: number | null;
+  createdAt?: string;
+  linkedAt?: string | null;
+  approvedAt?: string | null;
+  blockedAt?: string | null;
+  hasPhoto?: boolean;
   permissions: {
     canCollect: boolean;
     canTransfer: false;
@@ -178,6 +183,11 @@ export class CollectorService {
   /** Almacén de dispersiones COP de Empresas (vía CopDispersorProvider, nunca Mono). */
   private readonly dispersions = new Map<string, BusinessDispersionView>();
   private readonly dispersionByIdempotency = new Map<string, string>();
+  /** Caché en memoria (15 min) de fotos selfie de Sumsub por collectorUserId. */
+  private readonly photoCache = new Map<
+    string,
+    { photo: { buffer: Buffer; contentType: string } | null; expiresAt: number }
+  >();
 
   constructor(
     private readonly d: ServiceDeps,
@@ -467,6 +477,11 @@ export class CollectorService {
       blockReason: c.blockReason ?? null,
       limitPerCollectionMinor: c.limitPerCollectionMinor != null ? Number(c.limitPerCollectionMinor) : null,
       limitDailyMinor: c.limitDailyMinor != null ? Number(c.limitDailyMinor) : null,
+      createdAt: user.createdAt.toISOString(),
+      linkedAt: c.linkedAt ? c.linkedAt.toISOString() : null,
+      approvedAt: c.approvedAt ? c.approvedAt.toISOString() : null,
+      blockedAt: c.blockedAt ? c.blockedAt.toISOString() : null,
+      hasPhoto: Boolean(c.sumsubApplicantId || c.sumsubStatus === 'approved' || user.kycStatus === 'approved'),
       permissions: {
         canCollect,
         canTransfer: false,
@@ -838,6 +853,47 @@ export class CollectorService {
     return users
       .filter((u) => u.accountType === 'collector' && u.collector?.companyId === businessUser.id)
       .map((u) => this.presentCollectorMe(u));
+  }
+
+  /**
+   * Descarga (con caché de 15 min) la foto de prueba de vida / selfie de Sumsub
+   * de un recaudador vinculado a la empresa.
+   */
+  async getCollectorSelfiePhoto(
+    businessUser: User,
+    collectorUserId: string,
+  ): Promise<{ buffer: Buffer; contentType: string } | null> {
+    this.requireBusiness(businessUser);
+    const collectorUser = await this.d.repos.users.byId(collectorUserId);
+    if (!collectorUser || collectorUser.accountType !== 'collector' || !collectorUser.collector) {
+      throw new AppError('NOT_FOUND', 'Recaudador no encontrado');
+    }
+    if (collectorUser.collector.companyId !== businessUser.id) {
+      throw new AppError('FORBIDDEN', 'Este recaudador no pertenece a tu empresa');
+    }
+
+    const nowMs = Date.now();
+    const cached = this.photoCache.get(collectorUser.id);
+    if (cached && cached.expiresAt > nowMs) {
+      return cached.photo;
+    }
+
+    if (!this.d.kyc.getApplicantSelfiePhoto) {
+      return null;
+    }
+
+    const photo = await this.d.kyc
+      .getApplicantSelfiePhoto({
+        applicantId: collectorUser.collector.sumsubApplicantId ?? null,
+        externalUserId: collectorUser.id,
+      })
+      .catch(() => null);
+
+    this.photoCache.set(collectorUser.id, {
+      photo,
+      expiresAt: nowMs + (photo ? 15 * 60_000 : 2 * 60_000),
+    });
+    return photo;
   }
 
   async approveCollector(

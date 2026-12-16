@@ -203,6 +203,18 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
     return { collectors };
   });
 
+  app.get('/business/collectors/:id/photo', businessOnly, async (req, reply) => {
+    const { id } = parse(IdParam, req.params);
+    const photo = await services.collectors.getCollectorSelfiePhoto(await h.currentUser(req), id);
+    if (!photo) {
+      return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'Foto de verificación aún no disponible' } });
+    }
+    return reply
+      .header('Content-Type', photo.contentType)
+      .header('Cache-Control', 'private, max-age=900')
+      .send(photo.buffer);
+  });
+
   app.post('/business/collectors/:id/approve', businessOnly, async (req) => {
     const { id } = parse(IdParam, req.params);
     const body = parse(LimitsBody, req.body ?? {});

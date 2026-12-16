@@ -724,6 +724,28 @@ actor APIClient: CuyPayAPI {
         try await send(.get("/business/collectors"))
     }
 
+    func businessCollectorPhotoData(id: String) async -> Data? {
+        if await tokens.accessTokenNeedsRefresh() {
+            try? await refreshSession()
+        }
+        guard let accessToken = await tokens.accessToken else { return nil }
+        let cleanId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let url = baseURL.appendingPathComponent("business/collectors/\(cleanId)/photo")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
+                return nil
+            }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
     func approveBusinessCollector(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse {
         let body = BusinessCollectorLimitsRequest(limitPerCollectionMinor: limitPerCollectionMinor, limitDailyMinor: limitDailyMinor)
         return try await send(try .post("/business/collectors/\(id)/approve", body: body))

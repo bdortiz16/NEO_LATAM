@@ -349,6 +349,23 @@ export const empresasApi = {
     call<BusinessCollectorItem>("POST", `/business/collectors/${encodeURIComponent(id)}/approve`, limits ?? {}, true),
   blockCollector: (id: string, reason?: string) =>
     call<BusinessCollectorItem>("POST", `/business/collectors/${encodeURIComponent(id)}/block`, { reason }, true),
+  updateCollectorLimits: (id: string, limits: { limitPerCollectionMinor?: number | null; limitDailyMinor?: number | null }) =>
+    call<BusinessCollectorItem>("PATCH", `/business/collectors/${encodeURIComponent(id)}/limits`, limits, true),
+  collectorPhotoBlobUrl: async (id: string): Promise<string | null> => {
+    const session = loadSession();
+    if (!session) return null;
+    try {
+      const res = await fetch(`${apiBase()}/business/collectors/${encodeURIComponent(id)}/photo`, {
+        headers: { Authorization: `Bearer ${session.accessToken}`, Accept: "image/*" },
+      });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) return null;
+      return URL.createObjectURL(blob);
+    } catch {
+      return null;
+    }
+  },
   collections: (params?: { country?: string; status?: string }) => {
     const qs = new URLSearchParams();
     if (params?.country && params.country !== "all") qs.set("country", params.country);
@@ -400,16 +417,26 @@ export interface BusinessCollectorItem {
   lastName: string;
   email: string;
   phone: string;
+  entityType?: "individual" | "company";
+  companyLegalName?: string | null;
   country: string;
   kycStatus: string;
+  sumsubStatus?: string;
+  questionnaireCompleted?: boolean;
   linkStatus: string;
   blockReason: string | null;
   limitPerCollectionMinor: number | null;
   limitDailyMinor: number | null;
+  createdAt?: string;
+  linkedAt?: string | null;
+  approvedAt?: string | null;
+  blockedAt?: string | null;
+  hasPhoto?: boolean;
 }
 
 export interface BusinessCollectionItem {
   id: string;
+  collectorUserId?: string;
   collectorName: string;
   country: string;
   originalCurrency: string;

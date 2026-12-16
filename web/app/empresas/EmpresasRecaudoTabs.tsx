@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   empresasApi,
   formatCop,
@@ -18,9 +18,117 @@ function flag(code: string) {
   return "🇨🇴";
 }
 
+function countryName(code: string) {
+  if (code === "BR") return "Brasil";
+  if (code === "PE") return "Perú";
+  if (code === "CL") return "Chile";
+  if (code === "MX") return "México";
+  return "Colombia";
+}
+
+function countryRail(code: string) {
+  if (code === "BR") return "PIX · Foxbit";
+  if (code === "PE") return "Yape / Plin · Culqi";
+  if (code === "CL") return "Chile";
+  if (code === "MX") return "SPEI · México";
+  return "Bre-B";
+}
+
 function formatOrig(minor: number, currency: string) {
   const sym = currency === "BRL" ? "R$" : currency === "PEN" ? "S/" : currency;
   return `${sym} ${(minor / 100).toFixed(2)}`;
+}
+
+function shortCollectorId(userId: string) {
+  const tail = userId.replace(/[^a-zA-Z0-9]/g, "").slice(-5).toUpperCase();
+  return `#REC-${tail || "00001"}`;
+}
+
+function initialsOf(firstName: string, lastName: string) {
+  const a = (firstName.trim()[0] ?? "").toUpperCase();
+  const b = (lastName.trim()[0] ?? "").toUpperCase();
+  return `${a}${b}` || "RC";
+}
+
+function formatShortDate(iso?: string | null) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("es-CO", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function CollectorAvatar({
+  photoUrl,
+  firstName,
+  lastName,
+  size = 38,
+  ring = false,
+}: {
+  photoUrl?: string | null;
+  firstName: string;
+  lastName: string;
+  size?: number;
+  ring?: boolean;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const showImg = Boolean(photoUrl && !imgFailed);
+  return (
+    <div
+      style={{
+        width: size,
+        height: size,
+        minWidth: size,
+        borderRadius: "50%",
+        overflow: "hidden",
+        background: showImg ? "#f1f5f9" : "linear-gradient(135deg, #0033A0 0%, #001C55 100%)",
+        color: "#ffffff",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontSize: Math.max(11, Math.round(size * 0.34)),
+        fontWeight: 700,
+        letterSpacing: "0.02em",
+        border: ring ? "2px solid #ffffff" : "1px solid rgba(15, 23, 42, 0.08)",
+        boxShadow: ring ? "0 2px 6px rgba(15, 23, 42, 0.14)" : "none",
+      }}
+      title={showImg ? `${firstName} ${lastName} · Foto verificada por Sumsub` : `${firstName} ${lastName}`}
+    >
+      {showImg ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={photoUrl!}
+          alt={`${firstName} ${lastName}`}
+          onError={() => setImgFailed(true)}
+          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+        />
+      ) : (
+        initialsOf(firstName, lastName)
+      )}
+    </div>
+  );
+}
+
+function statusPillStyle(linkStatus: string): { label: string; bg: string; fg: string } {
+  if (linkStatus === "approved") {
+    return { label: "Activo", bg: "#DCFCE7", fg: "#166534" };
+  }
+  if (linkStatus === "blocked") {
+    return { label: "Bloqueado", bg: "#FEE2E2", fg: "#B91C1C" };
+  }
+  return { label: "Pendiente", bg: "#E0E7FF", fg: "#0033A0" };
+}
+
+function kycPillStyle(kycStatus: string): { label: string; bg: string; fg: string } {
+  if (kycStatus === "approved") {
+    return { label: "KYC Sumsub · Verificado", bg: "#ECFDF5", fg: "#047857" };
+  }
+  if (kycStatus === "rejected") {
+    return { label: "KYC Rechazado", bg: "#FEF2F2", fg: "#B91C1C" };
+  }
+  if (kycStatus === "pending") {
+    return { label: "KYC en revisión", bg: "#FEF3C7", fg: "#B45309" };
+  }
+  return { label: "KYC sin iniciar", bg: "#F1F5F9", fg: "#475569" };
 }
 
 export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
@@ -29,35 +137,170 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
   const [collections, setCollections] = useState<BusinessCollectionItem[]>([]);
   const [totalCopMinor, setTotalCopMinor] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
+
+  const [statusTab, setStatusTab] = useState<"all" | "approved" | "pending" | "blocked">("all");
   const [countryFilter, setCountryFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [kycFilter, setKycFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const [photoUrls, setPhotoUrls] = useState<Record<string, string | null>>({});
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  // Edición rápida de límites en el panel derecho
+  const [editingLimits, setEditingLimits] = useState(false);
+  const [limitPerColInput, setLimitPerColInput] = useState("");
+  const [limitDailyInput, setLimitDailyInput] = useState("");
 
   const load = useCallback(async () => {
     try {
       const [cc, cols, hist] = await Promise.all([
         empresasApi.companyCode(),
         empresasApi.collectors(),
-        empresasApi.collections({ country: countryFilter, status: statusFilter }),
+        empresasApi.collections(),
       ]);
       setCompanyCode(cc.companyCode);
       setCollectors(cols.collectors);
       setCollections(hist.collections);
       setTotalCopMinor(hist.totalCopMinor);
       setPendingCount(hist.pendingSettlementCount);
+      setSelectedId((prev) => {
+        if (prev && cols.collectors.some((c) => c.userId === prev)) return prev;
+        return cols.collectors[0]?.userId ?? null;
+      });
       setErr(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Error cargando recaudadores");
     }
-  }, [countryFilter, statusFilter]);
+  }, []);
 
   useEffect(() => {
     queueMicrotask(() => {
       void load();
     });
   }, [load]);
+
+  // Carga autenticada de fotos selfie / prueba de vida desde Sumsub
+  useEffect(() => {
+    let cancelled = false;
+    const toFetch = collectors.filter((c) => !(c.userId in photoUrls));
+    if (toFetch.length === 0) return;
+
+    void (async () => {
+      const entries = await Promise.all(
+        toFetch.map(async (c) => {
+          const url = await empresasApi.collectorPhotoBlobUrl(c.userId);
+          return [c.userId, url] as const;
+        }),
+      );
+      if (cancelled) {
+        for (const [, url] of entries) {
+          if (url) URL.revokeObjectURL(url);
+        }
+        return;
+      }
+      setPhotoUrls((prev) => {
+        const next = { ...prev };
+        for (const [id, url] of entries) next[id] = url;
+        return next;
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [collectors, photoUrls]);
+
+  // Estadísticas por recaudador
+  const statsByCollector = useMemo(() => {
+    const map = new Map<string, { count: number; copMinor: number; items: BusinessCollectionItem[] }>();
+    for (const col of collections) {
+      const key = col.collectorUserId || col.collectorName;
+      const cur = map.get(key) ?? { count: 0, copMinor: 0, items: [] };
+      cur.count += 1;
+      if (col.status === "paid") cur.copMinor += col.copAmountMinor;
+      cur.items.push(col);
+      map.set(key, cur);
+    }
+    return map;
+  }, [collections]);
+
+  const getCollectorStats = useCallback(
+    (c: BusinessCollectorItem) => {
+      const byId = statsByCollector.get(c.userId);
+      if (byId) return byId;
+      const fullName = `${c.firstName} ${c.lastName}`.trim();
+      return statsByCollector.get(fullName) ?? { count: 0, copMinor: 0, items: [] };
+    },
+    [statsByCollector],
+  );
+
+  const counts = useMemo(() => {
+    let approved = 0;
+    let pending = 0;
+    let blocked = 0;
+    for (const c of collectors) {
+      if (c.linkStatus === "approved") approved += 1;
+      else if (c.linkStatus === "blocked") blocked += 1;
+      else pending += 1;
+    }
+    return { all: collectors.length, approved, pending, blocked };
+  }, [collectors]);
+
+  const uniqueCountries = useMemo(() => {
+    const set = new Set(collectors.map((c) => c.country));
+    return set.size;
+  }, [collectors]);
+
+  const filteredCollectors = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return collectors.filter((c) => {
+      if (statusTab === "approved" && c.linkStatus !== "approved") return false;
+      if (statusTab === "blocked" && c.linkStatus !== "blocked") return false;
+      if (statusTab === "pending" && (c.linkStatus === "approved" || c.linkStatus === "blocked")) return false;
+      if (countryFilter !== "all" && c.country !== countryFilter) return false;
+      if (kycFilter !== "all" && c.kycStatus !== kycFilter) return false;
+      if (q) {
+        const hay = `${c.firstName} ${c.lastName} ${c.email} ${c.companyLegalName ?? ""} ${shortCollectorId(c.userId)} ${countryName(c.country)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [collectors, statusTab, countryFilter, kycFilter, query]);
+
+  const selected = useMemo(
+    () => collectors.find((c) => c.userId === selectedId) ?? null,
+    [collectors, selectedId],
+  );
+
+  const selectedStats = selected ? getCollectorStats(selected) : { count: 0, copMinor: 0, items: [] };
+
+  const openLimitsEditor = (c: BusinessCollectorItem) => {
+    setLimitPerColInput(c.limitPerCollectionMinor != null ? String(Math.round(c.limitPerCollectionMinor / 100)) : "");
+    setLimitDailyInput(c.limitDailyMinor != null ? String(Math.round(c.limitDailyMinor / 100)) : "");
+    setEditingLimits(true);
+  };
+
+  const saveLimits = async (c: BusinessCollectorItem) => {
+    setBusyId(c.userId);
+    try {
+      const perColNum = limitPerColInput.trim() ? Math.round(Number(limitPerColInput.replace(/\D/g, "")) * 100) : null;
+      const dailyNum = limitDailyInput.trim() ? Math.round(Number(limitDailyInput.replace(/\D/g, "")) * 100) : null;
+      await empresasApi.updateCollectorLimits(c.userId, {
+        limitPerCollectionMinor: perColNum && perColNum > 0 ? perColNum : null,
+        limitDailyMinor: dailyNum && dailyNum > 0 ? dailyNum : null,
+      });
+      setEditingLimits(false);
+      await load();
+      onChanged();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "No se pudieron actualizar los límites");
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const regenerateCode = async () => {
     if (!confirm("¿Regenerar el código de empresa? El código anterior dejará de servir para nuevos recaudadores.")) return;
@@ -140,159 +383,675 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
     <div style={{ display: "grid", gap: 18 }}>
       {err ? <div className={s.errBox}>{err}</div> : null}
 
-      {/* Código de Empresa + KPIs */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 16 }}>
-        <div className={s.card}>
-          <div style={{ fontSize: 12, color: "#64748b", fontWeight: 600 }}>Código de Empresa (1 recaudador = 1 empresa)</div>
-          <div style={{ fontSize: 28, fontWeight: 800, fontFamily: "monospace", color: "#1d4ed8", margin: "8px 0" }}>
-            {companyCode || "—"}
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      {/* Header superior estilo limpio Neo */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 14 }}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: 28, fontWeight: 800, color: "#0f172a", letterSpacing: "-0.025em" }}>
+            Recaudadores
+          </h2>
+          <p style={{ margin: "4px 0 0", fontSize: 14, color: "#64748b" }}>
+            {collectors.length} recaudadores vinculados en {uniqueCountries || 0} {uniqueCountries === 1 ? "país" : "países"} ·{" "}
+            <strong style={{ color: "#0033A0" }}>{formatCop(totalCopMinor)}</strong> acreditados en COP
+            {pendingCount > 0 ? (
+              <span style={{ color: "#d97706", fontWeight: 600 }}> · {pendingCount} pend. liquidación</span>
+            ) : null}
+          </p>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {/* Pila de fotos Sumsub de recaudadores activos */}
+          {collectors.length > 0 ? (
+            <div style={{ display: "flex", alignItems: "center", marginRight: 4 }}>
+              {collectors.slice(0, 3).map((c, idx) => (
+                <div key={c.userId} style={{ marginLeft: idx === 0 ? 0 : -10, zIndex: 3 - idx }}>
+                  <CollectorAvatar photoUrl={photoUrls[c.userId]} firstName={c.firstName} lastName={c.lastName} size={32} ring />
+                </div>
+              ))}
+              {collectors.length > 3 ? (
+                <span style={{ marginLeft: 8, fontSize: 12, fontWeight: 700, color: "#475569" }}>
+                  +{collectors.length - 3}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={downloadCsv}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              padding: "9px 15px",
+              borderRadius: 12,
+              border: "1px solid #e2e8f0",
+              background: "#ffffff",
+              color: "#0f172a",
+              fontWeight: 600,
+              fontSize: 13,
+              cursor: "pointer",
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            Exportar
+          </button>
+
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              borderRadius: 12,
+              background: "#0033A0",
+              color: "#ffffff",
+              overflow: "hidden",
+              boxShadow: "0 4px 12px rgba(0, 51, 160, 0.22)",
+            }}
+          >
             <button
               type="button"
-              className={s.btnPrimary}
               onClick={() => {
+                if (!companyCode) return;
                 void navigator.clipboard.writeText(companyCode);
                 setCopied(true);
+                setTimeout(() => setCopied(false), 2200);
+              }}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "9px 14px",
+                border: "none",
+                background: "transparent",
+                color: "#ffffff",
+                fontWeight: 700,
+                fontSize: 13,
+                cursor: "pointer",
+              }}
+              title="Copiar código de empresa para vincular recaudadores"
+            >
+              <span style={{ opacity: 0.85, fontWeight: 500 }}>{copied ? "¡Copiado!" : "Código:"}</span>
+              <span style={{ fontFamily: "monospace", letterSpacing: "0.04em" }}>{companyCode || "—"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={regenerateCode}
+              title="Regenerar código de empresa"
+              style={{
+                padding: "9px 10px",
+                border: "none",
+                borderLeft: "1px solid rgba(255,255,255,0.18)",
+                background: "rgba(0,0,0,0.12)",
+                color: "#ffffff",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
               }}
             >
-              {copied ? "¡Copiado!" : "Copiar código"}
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="23 4 23 10 17 10" />
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+              </svg>
             </button>
-            <button type="button" className={s.btnGhost} onClick={regenerateCode}>
-              Regenerar
-            </button>
-          </div>
-        </div>
-
-        <div className={s.card}>
-          <div style={{ fontSize: 12, color: "#64748b", fontWeight: 600 }}>Total recaudado acreditado en COP</div>
-          <div style={{ fontSize: 28, fontWeight: 800, color: "#0f766e", margin: "8px 0" }}>{formatCop(totalCopMinor)}</div>
-          <div style={{ fontSize: 13, color: "#64748b" }}>
-            {collectors.filter((c) => c.linkStatus === "approved").length} recaudadores activos ·{" "}
-            {pendingCount > 0 ? <strong style={{ color: "#d97706" }}>{pendingCount} pend. liquidación</strong> : "Sin fallos pendientes"}
           </div>
         </div>
       </div>
 
-      {/* Lista de Recaudadores */}
-      <div className={s.card}>
-        <h3 style={{ margin: "0 0 12px", fontSize: 16 }}>Recaudadores vinculados ({collectors.length})</h3>
-        {collectors.length === 0 ? (
-          <p style={{ color: "#64748b", margin: 0, fontSize: 14 }}>
-            Comparte tu Código de Empresa para que tus recaudadores en Brasil o Perú se vinculen desde la app iOS.
-          </p>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
-              <thead>
-                <tr style={{ textAlign: "left", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: 12 }}>
-                  <th style={{ padding: "8px 6px" }}>Recaudador</th>
-                  <th style={{ padding: "8px 6px" }}>País</th>
-                  <th style={{ padding: "8px 6px" }}>KYC Foxbit</th>
-                  <th style={{ padding: "8px 6px" }}>Estado</th>
-                  <th style={{ padding: "8px 6px" }}>Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {collectors.map((c) => (
-                  <tr key={c.userId} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                    <td style={{ padding: "10px 6px" }}>
-                      <strong>
-                        {c.firstName} {c.lastName}
-                      </strong>
-                      <div style={{ fontSize: 12, color: "#64748b" }}>{c.email}</div>
-                    </td>
-                    <td style={{ padding: "10px 6px" }}>
-                      {flag(c.country)} {c.country}
-                    </td>
-                    <td style={{ padding: "10px 6px" }}>{c.kycStatus}</td>
-                    <td style={{ padding: "10px 6px" }}>{c.linkStatus}</td>
-                    <td style={{ padding: "10px 6px", display: "flex", gap: 8 }}>
-                      {c.linkStatus !== "approved" ? (
-                        <button type="button" className={s.btnPrimary} disabled={busyId === c.userId} onClick={() => approve(c)}>
-                          Aprobar
-                        </button>
-                      ) : null}
-                      {c.linkStatus !== "blocked" ? (
-                        <button type="button" className={s.btnGhost} disabled={busyId === c.userId} onClick={() => block(c)}>
-                          Bloquear
-                        </button>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+      {/* Pestañas de estado con contadores */}
+      <div style={{ display: "flex", gap: 22, borderBottom: "1px solid #e2e8f0", overflowX: "auto" }}>
+        {(
+          [
+            { id: "all", label: "Todos", count: counts.all },
+            { id: "approved", label: "Activos", count: counts.approved },
+            { id: "pending", label: "Pendientes", count: counts.pending },
+            { id: "blocked", label: "Bloqueados", count: counts.blocked },
+          ] as const
+        ).map((tab) => {
+          const active = statusTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setStatusTab(tab.id)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
+                padding: "10px 2px 12px",
+                border: "none",
+                borderBottom: active ? "2px solid #0033A0" : "2px solid transparent",
+                background: "transparent",
+                color: active ? "#0f172a" : "#64748b",
+                fontWeight: active ? 700 : 500,
+                fontSize: 13.5,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <span>{tab.label}</span>
+              <span
+                style={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: active ? "#0033A0" : "#94a3b8",
+                }}
+              >
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Tabla de cobros recibidos + Exportar CSV */}
-      <div className={s.card}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
-          <h3 style={{ margin: 0, fontSize: 16 }}>Cobros de recaudadores ({collections.length})</h3>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <select value={countryFilter} onChange={(e) => setCountryFilter(e.target.value)} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1" }}>
-              <option value="all">Todos los países</option>
-              <option value="BR">🇧🇷 Brasil</option>
-              <option value="PE">🇵🇪 Perú</option>
-              <option value="CL">🇨🇱 Chile</option>
-              <option value="MX">🇲🇽 México</option>
-            </select>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1" }}>
-              <option value="all">Todos los estados</option>
-              <option value="paid">Pagados</option>
-              <option value="pending_settlement">Pendiente liquidación</option>
-              <option value="pending">Pendientes</option>
-              <option value="expired">Vencidos</option>
-            </select>
-            <button type="button" className={s.btnGhost} onClick={downloadCsv}>
-              Descargar CSV
-            </button>
+      {/* Barra de búsqueda y filtros */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", flex: "1 1 420px" }}>
+          <div className={s.searchBox} style={{ flex: "1 1 240px", maxWidth: 320 }}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input
+              type="text"
+              placeholder="Buscar por nombre, correo o ID..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
           </div>
+
+          <select
+            value={countryFilter}
+            onChange={(e) => setCountryFilter(e.target.value)}
+            className={s.input}
+            style={{ width: "auto", minWidth: 145, padding: "9px 12px", fontSize: 13, borderRadius: 12 }}
+          >
+            <option value="all">País: Todos</option>
+            <option value="BR">🇧🇷 Brasil</option>
+            <option value="PE">🇵🇪 Perú</option>
+            <option value="CL">🇨🇱 Chile</option>
+            <option value="MX">🇲🇽 México</option>
+          </select>
+
+          <select
+            value={kycFilter}
+            onChange={(e) => setKycFilter(e.target.value)}
+            className={s.input}
+            style={{ width: "auto", minWidth: 150, padding: "9px 12px", fontSize: 13, borderRadius: 12 }}
+          >
+            <option value="all">KYC: Todos</option>
+            <option value="approved">KYC Verificado</option>
+            <option value="pending">KYC en revisión</option>
+            <option value="not_started">KYC sin iniciar</option>
+          </select>
         </div>
 
-        {collections.length === 0 ? (
-          <p style={{ color: "#64748b", margin: 0, fontSize: 14 }}>No hay cobros para los filtros seleccionados.</p>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-              <thead>
-                <tr style={{ textAlign: "left", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: 12 }}>
-                  <th style={{ padding: "8px 6px" }}>Fecha</th>
-                  <th style={{ padding: "8px 6px" }}>Recaudador</th>
-                  <th style={{ padding: "8px 6px" }}>Origen</th>
-                  <th style={{ padding: "8px 6px" }}>Tasa</th>
-                  <th style={{ padding: "8px 6px" }}>COP Acreditado</th>
-                  <th style={{ padding: "8px 6px" }}>Estado / Ref</th>
-                </tr>
-              </thead>
-              <tbody>
-                {collections.map((c) => (
-                  <tr key={c.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                    <td style={{ padding: "10px 6px" }}>{new Date(c.createdAt).toLocaleString("es-CO")}</td>
-                    <td style={{ padding: "10px 6px" }}>
-                      {flag(c.country)} {c.collectorName}
-                    </td>
-                    <td style={{ padding: "10px 6px" }}>{formatOrig(c.originalAmountMinor, c.originalCurrency)}</td>
-                    <td style={{ padding: "10px 6px" }}>{c.appliedRate.toFixed(2)}</td>
-                    <td style={{ padding: "10px 6px", fontWeight: 700, color: "#0f766e" }}>{formatCop(c.copAmountMinor)}</td>
-                    <td style={{ padding: "10px 6px" }}>
-                      <div>{c.status}</div>
-                      {c.endToEndId ? <div style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace" }}>{c.endToEndId}</div> : null}
-                      {c.failureReason ? <div style={{ fontSize: 11, color: "#dc2626" }}>{c.failureReason}</div> : null}
-                      {c.status === "pending_settlement" ? (
-                        <button type="button" className={s.btnPrimary} style={{ marginTop: 4 }} disabled={busyId === c.id} onClick={() => retryCol(c.id)}>
-                          Reintentar
-                        </button>
-                      ) : null}
-                    </td>
+        <div style={{ fontSize: 12.5, color: "#64748b", fontWeight: 500 }}>
+          Mostrando {filteredCollectors.length} de {collectors.length}
+        </div>
+      </div>
+
+      {/* Split Master-Detail: Tabla a la izquierda + Drawer de detalle a la derecha */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: selected ? "minmax(0, 1fr) minmax(320px, 375px)" : "minmax(0, 1fr)",
+          gap: 18,
+          alignItems: "start",
+        }}
+      >
+        {/* Tabla principal */}
+        <div
+          style={{
+            background: "#ffffff",
+            borderRadius: 18,
+            border: "1px solid #e2e8f0",
+            boxShadow: "0 2px 10px rgba(15, 23, 42, 0.03)",
+            overflow: "hidden",
+          }}
+        >
+          {filteredCollectors.length === 0 ? (
+            <div style={{ padding: "44px 24px", textAlign: "center" }}>
+              <div style={{ fontSize: 15, fontWeight: 700, color: "#0f172a", marginBottom: 6 }}>
+                {collectors.length === 0 ? "Aún no tienes recaudadores vinculados" : "Sin coincidencias para estos filtros"}
+              </div>
+              <p style={{ margin: 0, fontSize: 13.5, color: "#64748b" }}>
+                {collectors.length === 0
+                  ? `Comparte tu código ${companyCode || ""} para que tus recaudadores en Brasil o Perú se vinculen desde la app Neo iOS.`
+                  : "Prueba limpiando el buscador o cambiando los filtros de país y estado."}
+              </p>
+            </div>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #f1f5f9", color: "#64748b", fontSize: 12, fontWeight: 600 }}>
+                    <th style={{ padding: "14px 16px" }}>ID</th>
+                    <th style={{ padding: "14px 12px" }}>Recaudador</th>
+                    <th style={{ padding: "14px 12px" }}>País</th>
+                    <th style={{ padding: "14px 12px", textAlign: "center" }}>Cobros</th>
+                    <th style={{ padding: "14px 12px", textAlign: "right" }}>Total COP</th>
+                    <th style={{ padding: "14px 16px" }}>Estado</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                </thead>
+                <tbody>
+                  {filteredCollectors.map((c) => {
+                    const isSelected = selected?.userId === c.userId;
+                    const st = statusPillStyle(c.linkStatus);
+                    const stats = getCollectorStats(c);
+                    return (
+                      <tr
+                        key={c.userId}
+                        onClick={() => {
+                          setSelectedId(c.userId);
+                          setEditingLimits(false);
+                        }}
+                        style={{
+                          borderBottom: "1px solid #f1f5f9",
+                          background: isSelected ? "#F0F5FF" : "#ffffff",
+                          cursor: "pointer",
+                          transition: "background 120ms ease",
+                        }}
+                      >
+                        <td style={{ padding: "13px 16px", fontFamily: "monospace", fontSize: 12.5, color: "#64748b", whiteSpace: "nowrap" }}>
+                          {shortCollectorId(c.userId)}
+                        </td>
+                        <td style={{ padding: "13px 12px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
+                            <CollectorAvatar
+                              photoUrl={photoUrls[c.userId]}
+                              firstName={c.firstName}
+                              lastName={c.lastName}
+                              size={36}
+                            />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                {c.firstName} {c.lastName}
+                              </div>
+                              <div style={{ fontSize: 12, color: "#64748b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 210 }}>
+                                {c.entityType === "company" && c.companyLegalName ? c.companyLegalName : c.email}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td style={{ padding: "13px 12px", whiteSpace: "nowrap", color: "#334155", fontWeight: 500 }}>
+                          {flag(c.country)} {countryName(c.country)}
+                        </td>
+                        <td style={{ padding: "13px 12px", textAlign: "center", fontWeight: 600, color: "#334155" }}>
+                          {stats.count}
+                        </td>
+                        <td style={{ padding: "13px 12px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
+                          {formatCop(stats.copMinor)}
+                        </td>
+                        <td style={{ padding: "13px 16px", whiteSpace: "nowrap" }}>
+                          <span
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              padding: "4px 10px",
+                              borderRadius: 999,
+                              fontSize: 12,
+                              fontWeight: 600,
+                              background: st.bg,
+                              color: st.fg,
+                            }}
+                          >
+                            {st.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* Panel derecho de detalle del recaudador seleccionado */}
+        {selected ? (
+          <aside
+            style={{
+              background: "#ffffff",
+              borderRadius: 20,
+              border: "1px solid #e2e8f0",
+              boxShadow: "0 4px 20px rgba(15, 23, 42, 0.05)",
+              padding: 20,
+              display: "grid",
+              gap: 18,
+            }}
+          >
+            {/* Cabecera del panel */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700, fontFamily: "monospace", color: "#0f172a" }}>
+                  {shortCollectorId(selected.userId)}
+                </div>
+                <div style={{ fontSize: 12.5, color: "#64748b", marginTop: 2 }}>
+                  {flag(selected.country)} {countryName(selected.country)} · {countryRail(selected.country)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedId(null)}
+                aria-label="Cerrar detalle"
+                style={{
+                  border: "none",
+                  background: "#f8fafc",
+                  color: "#64748b",
+                  width: 28,
+                  height: 28,
+                  borderRadius: 8,
+                  cursor: "pointer",
+                  fontSize: 16,
+                  lineHeight: 1,
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            {/* Pills de estado */}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {(() => {
+                const st = statusPillStyle(selected.linkStatus);
+                const kyc = kycPillStyle(selected.kycStatus);
+                return (
+                  <>
+                    <span style={{ padding: "4px 10px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: st.bg, color: st.fg }}>
+                      {st.label}
+                    </span>
+                    <span style={{ padding: "4px 10px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: kyc.bg, color: kyc.fg }}>
+                      {kyc.label}
+                    </span>
+                  </>
+                );
+              })()}
+            </div>
+
+            {/* Timeline vertical de verificación y vinculación */}
+            <div style={{ display: "grid", gap: 0, paddingLeft: 2 }}>
+              {[
+                {
+                  label: "Cuenta creada en Neo",
+                  done: true,
+                  time: formatShortDate(selected.createdAt),
+                },
+                {
+                  label: "Prueba de vida y KYC (Sumsub)",
+                  done: selected.kycStatus === "approved" || selected.sumsubStatus === "approved",
+                  time: selected.kycStatus === "approved" ? "Verificado" : "Pendiente",
+                },
+                {
+                  label: "Vinculado con código empresa",
+                  done: true,
+                  time: formatShortDate(selected.linkedAt ?? selected.createdAt),
+                },
+                {
+                  label: selected.linkStatus === "blocked" ? "Bloqueado por empresa" : "Habilitado para cobrar",
+                  done: selected.linkStatus === "approved",
+                  time:
+                    selected.linkStatus === "approved"
+                      ? formatShortDate(selected.approvedAt)
+                      : selected.linkStatus === "blocked"
+                        ? formatShortDate(selected.blockedAt)
+                        : "Por aprobar",
+                },
+              ].map((step, idx, arr) => (
+                <div key={step.label} style={{ display: "flex", alignItems: "flex-start", gap: 12, position: "relative", paddingBottom: idx < arr.length - 1 ? 14 : 0 }}>
+                  {idx < arr.length - 1 ? (
+                    <div
+                      style={{
+                        position: "absolute",
+                        left: 4.5,
+                        top: 12,
+                        bottom: 0,
+                        width: 1.5,
+                        background: step.done ? "#0033A0" : "#e2e8f0",
+                      }}
+                    />
+                  ) : null}
+                  <div
+                    style={{
+                      width: 10,
+                      height: 10,
+                      borderRadius: "50%",
+                      marginTop: 4,
+                      background: step.done ? "#0033A0" : "#ffffff",
+                      border: step.done ? "2px solid #0033A0" : "2px solid #cbd5e1",
+                      flexShrink: 0,
+                      zIndex: 1,
+                    }}
+                  />
+                  <div style={{ flex: 1, display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5 }}>
+                    <span style={{ fontWeight: step.done ? 600 : 500, color: step.done ? "#0f172a" : "#94a3b8" }}>
+                      {step.label}
+                    </span>
+                    <span style={{ color: "#94a3b8", fontSize: 11.5, whiteSpace: "nowrap" }}>{step.time}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Cobros recientes de este recaudador */}
+            <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: 14, display: "grid", gap: 10 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.06em", color: "#94a3b8", textTransform: "uppercase" }}>
+                COBROS · {selectedStats.count}
+              </div>
+              {selectedStats.items.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: "#94a3b8" }}>Sin cobros registrados todavía.</div>
+              ) : (
+                <div style={{ display: "grid", gap: 10, maxHeight: 200, overflowY: "auto" }}>
+                  {selectedStats.items.slice(0, 6).map((item) => (
+                    <div key={item.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                        <div
+                          style={{
+                            width: 34,
+                            height: 34,
+                            borderRadius: 10,
+                            background: "#f1f5f9",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            fontSize: 16,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {flag(item.country)}
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: "#0f172a" }}>
+                            {formatOrig(item.originalAmountMinor, item.originalCurrency)}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: "#64748b" }}>
+                            Tasa {item.appliedRate.toFixed(2)} · {item.status}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ textAlign: "right" }}>
+                        <div style={{ fontSize: 13, fontWeight: 700, color: "#0f172a" }}>{formatCop(item.copAmountMinor)}</div>
+                        {item.status === "pending_settlement" ? (
+                          <button
+                            type="button"
+                            disabled={busyId === item.id}
+                            onClick={() => retryCol(item.id)}
+                            style={{
+                              marginTop: 2,
+                              border: "none",
+                              background: "transparent",
+                              color: "#0033A0",
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              padding: 0,
+                            }}
+                          >
+                            Reintentar
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Resumen financiero y límites */}
+            <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: 14, display: "grid", gap: 7, fontSize: 13 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", color: "#64748b" }}>
+                <span>Límite por cobro</span>
+                <span style={{ color: "#0f172a", fontWeight: 600 }}>
+                  {selected.limitPerCollectionMinor != null ? formatCop(selected.limitPerCollectionMinor) : "Sin límite"}
+                </span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", color: "#64748b" }}>
+                <span>Límite diario</span>
+                <span style={{ color: "#0f172a", fontWeight: 600 }}>
+                  {selected.limitDailyMinor != null ? formatCop(selected.limitDailyMinor) : "Sin límite"}
+                </span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", paddingTop: 6, borderTop: "1px dashed #e2e8f0", fontWeight: 800, fontSize: 14, color: "#0f172a" }}>
+                <span>Total acreditado</span>
+                <span style={{ color: "#0033A0" }}>{formatCop(selectedStats.copMinor)}</span>
+              </div>
+
+              {editingLimits ? (
+                <div style={{ marginTop: 8, padding: 12, borderRadius: 12, background: "#f8fafc", border: "1px solid #e2e8f0", display: "grid", gap: 8 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: "#0f172a" }}>Configurar límites (COP)</div>
+                  <input
+                    className={s.input}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="Límite por cobro (vacío = sin límite)"
+                    value={limitPerColInput}
+                    onChange={(e) => setLimitPerColInput(e.target.value)}
+                    style={{ fontSize: 12.5, padding: "8px 10px" }}
+                  />
+                  <input
+                    className={s.input}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="Límite diario (vacío = sin límite)"
+                    value={limitDailyInput}
+                    onChange={(e) => setLimitDailyInput(e.target.value)}
+                    style={{ fontSize: 12.5, padding: "8px 10px" }}
+                  />
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      type="button"
+                      className={s.btnGhost}
+                      style={{ flex: 1, fontSize: 12.5, padding: "8px 10px" }}
+                      onClick={() => setEditingLimits(false)}
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      className={s.btnPrimary}
+                      disabled={busyId === selected.userId}
+                      style={{ flex: 1, fontSize: 12.5, padding: "8px 10px" }}
+                      onClick={() => saveLimits(selected)}
+                    >
+                      Guardar
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {/* Tarjeta de identidad con foto de prueba de vida Sumsub */}
+            <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: 14, display: "grid", gap: 10 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.06em", color: "#94a3b8", textTransform: "uppercase" }}>
+                IDENTIDAD VERIFICADA · SUMSUB
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <CollectorAvatar
+                  photoUrl={photoUrls[selected.userId]}
+                  firstName={selected.firstName}
+                  lastName={selected.lastName}
+                  size={44}
+                />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: "#0f172a" }}>
+                    {selected.firstName} {selected.lastName}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#64748b", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {selected.email}
+                  </div>
+                  {selected.phone ? (
+                    <div style={{ fontSize: 11.5, color: "#94a3b8" }}>{selected.phone}</div>
+                  ) : null}
+                </div>
+              </div>
+              {selected.blockReason ? (
+                <div style={{ fontSize: 12, color: "#b91c1c", background: "#fef2f2", padding: "8px 10px", borderRadius: 10 }}>
+                  Motivo bloqueo: {selected.blockReason}
+                </div>
+              ) : null}
+            </div>
+
+            {/* Botones de acción inferiores (par estilo referencia en colores Neo) */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, paddingTop: 4 }}>
+              <button
+                type="button"
+                onClick={() => openLimitsEditor(selected)}
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 12,
+                  border: "1px solid #e2e8f0",
+                  background: "#ffffff",
+                  color: "#0f172a",
+                  fontWeight: 600,
+                  fontSize: 13,
+                  cursor: "pointer",
+                }}
+              >
+                Límites
+              </button>
+
+              {selected.linkStatus !== "approved" ? (
+                <button
+                  type="button"
+                  disabled={busyId === selected.userId}
+                  onClick={() => approve(selected)}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 12,
+                    border: "none",
+                    background: "#0033A0",
+                    color: "#ffffff",
+                    fontWeight: 700,
+                    fontSize: 13,
+                    cursor: "pointer",
+                  }}
+                >
+                  Aprobar
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyId === selected.userId}
+                  onClick={() => block(selected)}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 12,
+                    border: "none",
+                    background: "#0f172a",
+                    color: "#ffffff",
+                    fontWeight: 700,
+                    fontSize: 13,
+                    cursor: "pointer",
+                  }}
+                >
+                  Bloquear
+                </button>
+              )}
+            </div>
+          </aside>
+        ) : null}
       </div>
     </div>
   );

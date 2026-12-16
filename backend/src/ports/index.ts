@@ -236,6 +236,11 @@ export interface KycProvider {
    * `pending` = aún no la completa o Sumsub sigue procesando.
    */
   getActionResult?(input: { applicantId: string; externalActionId: string }): Promise<KycActionResult>;
+  /** Descarga la foto de selfie / prueba de vida (liveness) verificada en Sumsub. */
+  getApplicantSelfiePhoto?(input: {
+    applicantId?: string | null;
+    externalUserId: string;
+  }): Promise<{ buffer: Buffer; contentType: string } | null>;
   /** true en el proveedor simulado (protege operaciones masivas en producción). */
   readonly isMock?: boolean;
   healthCheck?(): Promise<void>;

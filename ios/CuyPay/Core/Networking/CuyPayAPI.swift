@@ -171,6 +171,7 @@ protocol CuyPayAPI: Sendable {
     func businessCompanyCode() async throws -> BusinessCompanyCodeResponse
     func regenerateBusinessCompanyCode() async throws -> BusinessCompanyCodeResponse
     func businessCollectors() async throws -> BusinessCollectorsResponse
+    func businessCollectorPhotoData(id: String) async -> Data?
     func approveBusinessCollector(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse
     func blockBusinessCollector(id: String, reason: String?) async throws -> CollectorMeResponse
     func updateBusinessCollectorLimits(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse
@@ -238,6 +239,7 @@ extension CuyPayAPI {
     func businessCompanyCode() async throws -> BusinessCompanyCodeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func regenerateBusinessCompanyCode() async throws -> BusinessCompanyCodeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func businessCollectors() async throws -> BusinessCollectorsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessCollectorPhotoData(id: String) async -> Data? { nil }
     func approveBusinessCollector(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func blockBusinessCollector(id: String, reason: String?) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func updateBusinessCollectorLimits(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }

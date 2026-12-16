@@ -54,6 +54,7 @@ interface SumsubApplicantInfoPayload {
 
 interface SumsubApplicantResponse {
   id?: string;
+  inspectionId?: string;
   externalUserId?: string;
   email?: string;
   phone?: string;
@@ -402,6 +403,104 @@ export class LiveSumsubProvider implements KycProvider {
       hasIdDocument: docs.some((d) => ['ID_CARD', 'RESIDENCE_PERMIT', 'PASSPORT', 'DRIVERS'].includes(String(d.idDocType ?? '').toUpperCase())),
     };
   }
+
+  /**
+   * Descarga la foto de selfie / prueba de vida (liveness) verificada en Sumsub.
+   * 1) Obtiene applicantId + inspectionId.
+   * 2) Busca el imageId de SELFIE en requiredIdDocsStatus o metadata/resources.
+   * 3) Descarga el binario desde /resources/inspections/{inspectionId}/resources/{imageId}.
+   */
+  async getApplicantSelfiePhoto(input: {
+    applicantId?: string | null;
+    externalUserId: string;
+  }): Promise<{ buffer: Buffer; contentType: string } | null> {
+    let applicant: SumsubApplicantResponse | null = null;
+    if (input.applicantId && !input.applicantId.startsWith('mock_applicant_')) {
+      const byId = await this.request<SumsubApplicantResponse>(
+        'GET',
+        `/resources/applicants/${encodeURIComponent(input.applicantId)}/one`,
+      );
+      if (byId.status < 300 && byId.json?.id) applicant = byId.json;
+    }
+    if (!applicant) {
+      const byExt = await this.request<SumsubApplicantResponse>(
+        'GET',
+        `/resources/applicants/-;externalUserId=${encodeURIComponent(input.externalUserId)}/one`,
+      );
+      if (byExt.status < 300 && byExt.json?.id) applicant = byExt.json;
+    }
+    if (!applicant?.id || !applicant.inspectionId) return null;
+
+    let imageId: string | null = null;
+    try {
+      const stepsRes = await this.request<Record<string, { imageIds?: Array<string | number>; reviewResult?: { reviewAnswer?: string } }>>(
+        'GET',
+        `/resources/applicants/${encodeURIComponent(applicant.id)}/requiredIdDocsStatus`,
+      );
+      if (stepsRes.status < 300 && stepsRes.json && typeof stepsRes.json === 'object') {
+        const selfieIds = stepsRes.json.SELFIE?.imageIds ?? stepsRes.json.SELFIE2?.imageIds ?? [];
+        if (selfieIds.length > 0) {
+          imageId = String(selfieIds[selfieIds.length - 1]);
+        }
+      }
+    } catch {
+      // Fallback a metadata/resources
+    }
+
+    if (!imageId) {
+      try {
+        const metaRes = await this.request<{
+          items?: Array<{
+            id?: string | number;
+            deactivated?: boolean;
+            idDocDef?: { idDocType?: string; idDocSubType?: string };
+            fileMetadata?: { contentType?: string };
+          }>;
+        }>('GET', `/resources/applicants/${encodeURIComponent(applicant.id)}/metadata/resources`);
+        if (metaRes.status < 300 && Array.isArray(metaRes.json?.items)) {
+          const activeImages = metaRes.json.items.filter(
+            (item) => !item.deactivated && item.id != null && (item.fileMetadata?.contentType ?? 'image/').startsWith('image/'),
+          );
+          const selfieItem =
+            activeImages.find((item) => {
+              const t = String(item.idDocDef?.idDocType ?? '').toUpperCase();
+              const st = String(item.idDocDef?.idDocSubType ?? '').toUpperCase();
+              return t.includes('SELFIE') || t.includes('LIVENESS') || st.includes('SELFIE') || st.includes('LIVENESS');
+            }) ?? null;
+          if (selfieItem?.id != null) imageId = String(selfieItem.id);
+        }
+      } catch {
+        // Sin metadatos accesibles
+      }
+    }
+
+    if (!imageId) return null;
+
+    const pathWithQuery = `/resources/inspections/${encodeURIComponent(applicant.inspectionId)}/resources/${encodeURIComponent(imageId)}`;
+    const ts = Math.floor(Date.now() / 1000);
+    const headers: Record<string, string> = {
+      Accept: 'image/*',
+      'X-App-Token': this.opts.appToken,
+      'X-App-Access-Ts': String(ts),
+      'X-App-Access-Sig': signSumsubRequest(this.opts.secretKey, ts, 'GET', pathWithQuery, ''),
+    };
+    try {
+      const res = await this.fetchImpl(this.opts.baseUrl.replace(/\/$/, '') + pathWithQuery, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return null;
+      const contentType = res.headers.get('content-type') || 'image/jpeg';
+      if (!contentType.startsWith('image/')) return null;
+      const arr = await res.arrayBuffer();
+      if (arr.byteLength === 0) return null;
+      return { buffer: Buffer.from(arr), contentType };
+    } catch (err) {
+      this.opts.logger.warn({ err: (err as Error).message, applicantId: applicant.id }, 'sumsub selfie fetch failed');
+      return null;
+    }
+  }
 }
 
 /** Sumsub simulado: tokens opacos; la aprobación llega por webhook firmado (o /v1/dev/kyc/approve). */
@@ -409,6 +508,8 @@ export class MockSumsubProvider implements KycProvider {
   readonly isMock = true;
   /** Perfiles verificados simulados por externalUserId (tests / dev). */
   readonly profiles = new Map<string, KycVerifiedProfile | null>();
+  /** Fotos selfie simuladas por externalUserId (tests / dev). */
+  readonly selfiePhotos = new Map<string, { buffer: Buffer; contentType: string }>();
   /** Resultado simulado de applicant actions por externalActionId (por defecto GREEN). */
   readonly actionResults = new Map<string, KycActionResult['status']>();
   defaultActionResult: KycActionResult['status'] = 'green';
@@ -428,5 +529,8 @@ export class MockSumsubProvider implements KycProvider {
   async getActionResult(input: { applicantId: string; externalActionId: string }): Promise<KycActionResult> {
     const status = this.actionResults.get(input.externalActionId) ?? this.defaultActionResult;
     return { status, actionId: `mock_action_${input.externalActionId}` };
+  }
+  async getApplicantSelfiePhoto(input: { externalUserId: string }): Promise<{ buffer: Buffer; contentType: string } | null> {
+    return this.selfiePhotos.get(input.externalUserId) ?? null;
   }
 }
