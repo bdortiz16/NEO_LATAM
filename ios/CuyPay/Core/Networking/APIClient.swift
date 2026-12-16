@@ -650,6 +650,70 @@ actor APIClient: CuyPayAPI {
     func collectorCollection(id: String) async throws -> CollectorCollectionItem {
         try await send(.get("/collectors/collections/\(id)"))
     }
+
+    // MARK: - Neo Empresas en iOS (Fase 3)
+
+    func businessSignup(_ request: BusinessSignupRequest) async throws -> BusinessOtpChallengeResponse {
+        try await send(try .post("/business/signup", body: request, auth: false))
+    }
+
+    func businessSignupVerify(otpId: String, code: String) async throws -> AuthSession {
+        let session: AuthSession = try await send(try .post("/business/signup/verify", body: BusinessVerifyCodeRequest(otpId: otpId, code: code), auth: false))
+        try await tokens.store(session)
+        return session
+    }
+
+    func businessLogin(email: String, password: String) async throws -> BusinessOtpChallengeResponse {
+        try await send(try .post("/business/login", body: BusinessLoginRequest(email: email, password: password), auth: false))
+    }
+
+    func businessLoginVerify(otpId: String, code: String) async throws -> AuthSession {
+        let session: AuthSession = try await send(try .post("/business/login/verify", body: BusinessVerifyCodeRequest(otpId: otpId, code: code), auth: false))
+        try await tokens.store(session)
+        return session
+    }
+
+    func businessOverview() async throws -> BusinessOverviewResponse {
+        try await send(.get("/business/me"))
+    }
+
+    func businessCompanyCode() async throws -> BusinessCompanyCodeResponse {
+        try await send(.get("/business/company-code"))
+    }
+
+    func regenerateBusinessCompanyCode() async throws -> BusinessCompanyCodeResponse {
+        try await send(.post("/business/company-code/regenerate"))
+    }
+
+    func businessCollectors() async throws -> BusinessCollectorsResponse {
+        try await send(.get("/business/collectors"))
+    }
+
+    func approveBusinessCollector(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse {
+        let body = BusinessCollectorLimitsRequest(limitPerCollectionMinor: limitPerCollectionMinor, limitDailyMinor: limitDailyMinor)
+        return try await send(try .post("/business/collectors/\(id)/approve", body: body))
+    }
+
+    func blockBusinessCollector(id: String, reason: String?) async throws -> CollectorMeResponse {
+        try await send(try .post("/business/collectors/\(id)/block", body: BusinessCollectorBlockRequest(reason: reason)))
+    }
+
+    func updateBusinessCollectorLimits(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse {
+        let body = BusinessCollectorLimitsRequest(limitPerCollectionMinor: limitPerCollectionMinor, limitDailyMinor: limitDailyMinor)
+        return try await send(try .put("/business/collectors/\(id)/limits", body: body))
+    }
+
+    func businessCollections(collectorId: String? = nil, country: String? = nil, status: String? = nil) async throws -> BusinessCollectionsResponse {
+        var query: [QueryItem] = []
+        if let collectorId, !collectorId.isEmpty { query.append(QueryItem(name: "collectorId", value: collectorId)) }
+        if let country, !country.isEmpty { query.append(QueryItem(name: "country", value: country)) }
+        if let status, !status.isEmpty { query.append(QueryItem(name: "status", value: status)) }
+        return try await send(.get("/business/collections", query: query))
+    }
+
+    func retryBusinessCollection(id: String) async throws -> CollectorCollectionItem {
+        try await send(.post("/business/collections/\(id)/retry"))
+    }
 }
 
 private struct EmptyPixRequest: Encodable {}

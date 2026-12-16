@@ -126,6 +126,10 @@ export class BusinessService {
     legalName: string;
     nit: string;
     representativeName: string;
+    representativeDocType?: 'CC' | 'CE' | 'PA' | 'NIT';
+    representativeDocNumber?: string;
+    address?: string;
+    city?: string;
     email: string;
     phone: string;
     password: string;
@@ -173,9 +177,19 @@ export class BusinessService {
         updatedAt: now,
       } as User;
     }
+    user.accountType = 'business';
     user.phone = phone;
     user.passwordHash = this.auth.passwordHashFor(user.id, input.password);
-    user.business = { legalName, nit, representativeName, status: 'email_pending' };
+    user.business = {
+      legalName,
+      nit,
+      representativeName,
+      representativeDocType: input.representativeDocType,
+      representativeDocNumber: input.representativeDocNumber?.trim(),
+      address: input.address?.trim(),
+      city: input.city?.trim(),
+      status: 'email_pending',
+    };
     user.updatedAt = now;
     if (byEmail) await this.d.repos.users.update(user);
     else await this.d.repos.users.create(user);
@@ -261,6 +275,7 @@ export class BusinessService {
       email: user.email,
       phone: user.phone,
       status: b.status,
+      companyCode: b.companyCode ?? null,
       features: this.effectiveFeatures(user),
       documents: {
         hasFront: Boolean(b.documents?.idFront),

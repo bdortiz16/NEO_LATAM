@@ -1549,3 +1549,88 @@ struct CollectorCollectionsResponse: Codable, Hashable, Sendable {
     var summary: CollectorCollectionsSummary
     var collections: [CollectorCollectionItem]
 }
+
+// MARK: - Neo Empresas en iOS (Fase 3)
+
+struct BusinessSignupRequest: Encodable, Sendable {
+    var legalName: String
+    var nit: String
+    var representativeName: String
+    var representativeDocType: String?
+    var representativeDocNumber: String?
+    var address: String?
+    var city: String?
+    var email: String
+    var phone: String
+    var password: String
+}
+
+struct BusinessLoginRequest: Encodable, Sendable {
+    var email: String
+    var password: String
+}
+
+struct BusinessOtpChallengeResponse: Codable, Hashable, Sendable {
+    var otpId: String
+    var maskedEmail: String
+    var expiresAt: Date
+}
+
+struct BusinessVerifyCodeRequest: Encodable, Sendable {
+    var otpId: String
+    var code: String
+}
+
+struct BusinessProfileDTO: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var legalName: String
+    var nit: String
+    var representativeName: String
+    var representativeDocType: String?
+    var representativeDocNumber: String?
+    var address: String?
+    var city: String?
+    var email: String
+    var phone: String
+    var status: String
+    var companyCode: String?
+    var reviewNote: String?
+}
+
+struct BusinessBalanceDTO: Codable, Hashable, Sendable {
+    var currency: String
+    var availableMinor: String
+    var heldMinor: String
+
+    var availableInt64: Int64 { Int64(availableMinor) ?? 0 }
+    var heldInt64: Int64 { Int64(heldMinor) ?? 0 }
+}
+
+struct BusinessOverviewResponse: Codable, Hashable, Sendable {
+    var business: BusinessProfileDTO
+    var balance: BusinessBalanceDTO
+}
+
+struct BusinessCompanyCodeResponse: Codable, Hashable, Sendable {
+    var companyCode: String
+    var updatedAt: Date
+}
+
+struct BusinessCollectorsResponse: Codable, Hashable, Sendable {
+    var collectors: [CollectorMeResponse]
+}
+
+struct BusinessCollectorLimitsRequest: Encodable, Sendable {
+    var limitPerCollectionMinor: Int64?
+    var limitDailyMinor: Int64?
+}
+
+struct BusinessCollectorBlockRequest: Encodable, Sendable {
+    var reason: String?
+}
+
+struct BusinessCollectionsResponse: Codable, Hashable, Sendable {
+    var totalCopMinor: Int64
+    var pendingSettlementCount: Int
+    var collections: [CollectorCollectionItem]
+}

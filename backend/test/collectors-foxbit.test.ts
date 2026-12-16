@@ -425,4 +425,57 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     const companyWalletAfter = await container.services.ledger.wallet(biz.user.id, 'COP');
     expect(companyWalletAfter.balanceMinor).toBe(BigInt(col.copAmountMinor) + BigInt(pix2.copAmountMinor));
   });
+
+  it('Fase 3: registro Empresa con campos completos devuelve AuthSession iOS (accountType=business) y companyCode en /business/me', async () => {
+    const env = await makeEnv();
+    const { app } = env;
+
+    const signupRes = await app.inject({
+      method: 'POST',
+      url: '/v1/business/signup',
+      payload: {
+        legalName: 'Logística Suramericana SAS',
+        nit: '901555666',
+        representativeName: 'Carlos Mendoza',
+        representativeDocType: 'CC',
+        representativeDocNumber: '1020304050',
+        address: 'Calle 100 # 15-20',
+        city: 'Bogotá',
+        email: 'carlos@logisticasur.co',
+        phone: '+573151112233',
+        password: 'EmpresaPassword123',
+      },
+    });
+    expect(signupRes.statusCode).toBe(200);
+    const { otpId } = signupRes.json();
+
+    const verifyRes = await app.inject({
+      method: 'POST',
+      url: '/v1/business/signup/verify',
+      payload: { otpId, code: '123456' },
+    });
+    expect(verifyRes.statusCode).toBe(200);
+    const session = verifyRes.json();
+    expect(session.accessToken).toBeTruthy();
+    expect(session.deviceId).toBeTruthy();
+    expect(session.user.accountType).toBe('business');
+
+    const codeRes = await app.inject({
+      method: 'GET',
+      url: '/v1/business/company-code',
+      headers: { authorization: `Bearer ${session.accessToken}` },
+    });
+    expect(codeRes.statusCode).toBe(200);
+    const { companyCode } = codeRes.json();
+
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/v1/business/me',
+      headers: { authorization: `Bearer ${session.accessToken}` },
+    });
+    expect(meRes.statusCode).toBe(200);
+    expect(meRes.json().business.companyCode).toBe(companyCode);
+    expect(meRes.json().business.city).toBe('Bogotá');
+    expect(meRes.json().business.address).toBe('Calle 100 # 15-20');
+  });
 });

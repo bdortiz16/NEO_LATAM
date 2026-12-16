@@ -75,6 +75,9 @@ struct RootView: View {
                 if app.user?.isCollector == true {
                     CollectorHomeView()
                         .transition(.opacity)
+                } else if app.user?.isBusiness == true {
+                    BusinessHomeView()
+                        .transition(.opacity)
                 } else {
                     HomeView()
                         .transition(.opacity)

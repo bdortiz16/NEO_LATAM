@@ -10,10 +10,16 @@ import { parse, type RouteHelpers } from '../app.js';
  * panel con saldo, llave Bre-B de recaudo (Mono collections) y pagos recibidos.
  * Las sesiones web no tienen llave de dispositivo: no pueden usar endpoints con firma (🔐).
  */
+import { presentUser } from '../../domain/presenters.js';
+
 const SignupBody = z.object({
   legalName: z.string().trim().min(3).max(120),
   nit: z.string().trim().min(6).max(20),
   representativeName: z.string().trim().min(5).max(120),
+  representativeDocType: z.enum(['CC', 'CE', 'PA', 'NIT']).optional(),
+  representativeDocNumber: z.string().trim().min(4).max(30).optional(),
+  address: z.string().trim().min(3).max(160).optional(),
+  city: z.string().trim().min(2).max(80).optional(),
   email: z.string().trim().email().max(254),
   phone: z.string().trim().min(10).max(20),
   password: z.string().min(8).max(200),
@@ -23,7 +29,13 @@ const LoginBody = z.object({ email: z.string().trim().email().max(254), password
 const KeyBody = z.object({ kind: z.enum(['name', 'document', 'number']), value: z.string().trim().min(1).max(120) });
 
 function presentWebSession(s: AuthSessionResult) {
-  return { accessToken: s.accessToken, refreshToken: s.refreshToken, expiresIn: s.expiresIn };
+  return {
+    accessToken: s.accessToken,
+    refreshToken: s.refreshToken,
+    expiresIn: s.expiresIn,
+    deviceId: s.deviceId,
+    user: presentUser(s.user),
+  };
 }
 
 export function registerBusinessRoutes(app: FastifyInstance, { services }: Container, h: RouteHelpers) {

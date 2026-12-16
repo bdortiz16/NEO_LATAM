@@ -156,6 +156,11 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
     const body = parse(LimitsBody, req.body);
     return services.collectors.updateCollectorLimits(await h.currentUser(req), id, body);
   });
+  app.put('/business/collectors/:id/limits', businessOnly, async (req) => {
+    const { id } = parse(IdParam, req.params);
+    const body = parse(LimitsBody, req.body);
+    return services.collectors.updateCollectorLimits(await h.currentUser(req), id, body);
+  });
 
   app.get('/business/collections', businessOnly, async (req) => {
     const q = parse(

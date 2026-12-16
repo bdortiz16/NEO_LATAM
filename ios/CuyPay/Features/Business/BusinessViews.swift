@@ -1,0 +1,929 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Registro e Inicio de Sesión de Empresa (iOS Nativo · Fase 3)
+
+struct BusinessAuthView: View {
+    @Environment(AppModel.self) private var app
+    let onAuthenticated: (User) -> Void
+
+    enum Mode: String, CaseIterable {
+        case signup = "Registrar empresa"
+        case login = "Iniciar sesión"
+    }
+
+    @State private var mode: Mode = .signup
+
+    // Campos de registro (mismos campos que Neo Empresas web)
+    @State private var legalName = ""
+    @State private var nit = ""
+    @State private var city = ""
+    @State private var address = ""
+    @State private var representativeName = ""
+    @State private var representativeDocType = "CC"
+    @State private var representativeDocNumber = ""
+    @State private var email = ""
+    @State private var phone = "+57"
+    @State private var password = ""
+
+    // Paso OTP
+    @State private var otpChallenge: BusinessOtpChallengeResponse?
+    @State private var otpCode = ""
+    @State private var isSubmitting = false
+    @State private var errorMessage: String?
+
+    private var canSubmitSignup: Bool {
+        legalName.trimmingCharacters(in: .whitespaces).count >= 3
+            && nit.filter(\.isASCIIDigit).count >= 6
+            && representativeName.trimmingCharacters(in: .whitespaces).split(separator: " ").count >= 2
+            && email.contains("@")
+            && phone.filter(\.isASCIIDigit).count >= 10
+            && password.count >= 8
+    }
+
+    private var canSubmitLogin: Bool {
+        email.contains("@") && !password.isEmpty
+    }
+
+    var body: some View {
+        ZStack {
+            BrandBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let challenge = otpChallenge {
+                        otpSection(challenge)
+                    } else {
+                        Picker("Modo", selection: $mode) {
+                            ForEach(Mode.allCases, id: \.self) { m in
+                                Text(m.rawValue).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(mode == .signup ? "Registra tu empresa" : "Ingreso Neo Empresas")
+                                .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
+                                .foregroundStyle(Theme.ink)
+                            Text(
+                                mode == .signup
+                                    ? "Recibe cobros de tus recaudadores automáticamente en COP y gestiona límites y aprobaciones."
+                                    : "Ingresa con el correo y contraseña de tu cuenta empresarial."
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        }
+
+                        if mode == .signup {
+                            signupFields
+                        } else {
+                            loginFields
+                        }
+
+                        if let errorMessage {
+                            ErrorBanner(message: errorMessage)
+                        }
+
+                        PrimaryButton(
+                            title: LocalizedStringKey(mode == .signup ? "Continuar y verificar correo" : "Enviar código al correo"),
+                            systemImage: "envelope.badge.shield.half.filled",
+                            isLoading: isSubmitting,
+                            isEnabled: mode == .signup ? canSubmitSignup : canSubmitLogin
+                        ) {
+                            Task { await submitCredentials() }
+                        }
+                    }
+                }
+                .padding(20)
+            }
+        }
+        .navigationTitle("Neo Empresas")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var signupFields: some View {
+        VStack(spacing: 12) {
+            field("Razón social", text: $legalName)
+            field("NIT (sin dígito de verificación)", text: $nit, keyboard: .numberPad, autocap: .never)
+            field("Ciudad", text: $city)
+            field("Dirección", text: $address)
+            field("Nombre completo del representante legal", text: $representativeName)
+
+            HStack(spacing: 10) {
+                Picker("Tipo doc", selection: $representativeDocType) {
+                    Text("CC").tag("CC")
+                    Text("CE").tag("CE")
+                    Text("PA").tag("PA")
+                    Text("NIT").tag("NIT")
+                }
+                .pickerStyle(.menu)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 10)
+                .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+
+                field("Número de documento", text: $representativeDocNumber, keyboard: .numberPad, autocap: .never)
+            }
+
+            field("Correo corporativo", text: $email, keyboard: .emailAddress, autocap: .never)
+            field("Celular (+57...)", text: $phone, keyboard: .phonePad, autocap: .never)
+
+            SecureField("Contraseña (mín. 8 caracteres)", text: $password)
+                .padding(14)
+                .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+        }
+    }
+
+    private var loginFields: some View {
+        VStack(spacing: 12) {
+            field("Correo corporativo", text: $email, keyboard: .emailAddress, autocap: .never)
+            SecureField("Contraseña", text: $password)
+                .padding(14)
+                .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+        }
+    }
+
+    private func otpSection(_ challenge: BusinessOtpChallengeResponse) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Verifica tu correo")
+                .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
+                .foregroundStyle(Theme.ink)
+            Text("Enviamos un código de 6 dígitos a \(challenge.maskedEmail).")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            TextField("000000", text: $otpCode)
+                .keyboardType(.numberPad)
+                .font(.title2.weight(.bold).monospacedDigit())
+                .multilineTextAlignment(.center)
+                .padding(16)
+                .background(Color.white.opacity(0.9), in: .rect(cornerRadius: 16))
+                .onChange(of: otpCode) { _, val in
+                    let digits = String(val.filter(\.isASCIIDigit).prefix(6))
+                    if digits != val { otpCode = digits }
+                }
+
+            if let errorMessage {
+                ErrorBanner(message: errorMessage)
+            }
+
+            PrimaryButton(
+                title: "Confirmar e ingresar",
+                systemImage: "checkmark.shield.fill",
+                isLoading: isSubmitting,
+                isEnabled: otpCode.count == 6
+            ) {
+                Task { await verifyOtp(challenge.otpId) }
+            }
+
+            Button("Volver") {
+                otpChallenge = nil
+                otpCode = ""
+                errorMessage = nil
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func field(
+        _ placeholder: String,
+        text: Binding<String>,
+        keyboard: UIKeyboardType = .default,
+        autocap: TextInputAutocapitalization = .words
+    ) -> some View {
+        TextField(placeholder, text: text)
+            .keyboardType(keyboard)
+            .textInputAutocapitalization(autocap)
+            .autocorrectionDisabled()
+            .padding(14)
+            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+    }
+
+    private func submitCredentials() async {
+        isSubmitting = true
+        errorMessage = nil
+        defer { isSubmitting = false }
+
+        do {
+            if mode == .signup {
+                let req = BusinessSignupRequest(
+                    legalName: legalName.trimmingCharacters(in: .whitespacesAndNewlines),
+                    nit: nit.filter(\.isASCIIDigit),
+                    representativeName: representativeName.trimmingCharacters(in: .whitespacesAndNewlines),
+                    representativeDocType: representativeDocType,
+                    representativeDocNumber: representativeDocNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? nil
+                        : representativeDocNumber.trimmingCharacters(in: .whitespacesAndNewlines),
+                    address: address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : address.trimmingCharacters(in: .whitespacesAndNewlines),
+                    city: city.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : city.trimmingCharacters(in: .whitespacesAndNewlines),
+                    email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                    phone: phone.trimmingCharacters(in: .whitespacesAndNewlines),
+                    password: password
+                )
+                otpChallenge = try await app.api.businessSignup(req)
+            } else {
+                otpChallenge = try await app.api.businessLogin(
+                    email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                    password: password
+                )
+            }
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func verifyOtp(_ otpId: String) async {
+        isSubmitting = true
+        errorMessage = nil
+        defer { isSubmitting = false }
+
+        do {
+            let session: AuthSession
+            if mode == .signup {
+                session = try await app.api.businessSignupVerify(otpId: otpId, code: otpCode)
+            } else {
+                session = try await app.api.businessLoginVerify(otpId: otpId, code: otpCode)
+            }
+            onAuthenticated(session.user)
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+}
+
+// MARK: - Home de Empresa en iOS (Fase 3 · Saldos COP, Código de Empresa, Recaudadores y Cobros)
+
+struct BusinessHomeView: View {
+    @Environment(AppModel.self) private var app
+
+    @State private var selectedTab = 0
+    @State private var overview: BusinessOverviewResponse?
+    @State private var companyCode: String = ""
+    @State private var collectors: [CollectorMeResponse] = []
+    @State private var collectionsResponse: BusinessCollectionsResponse?
+
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+    @State private var copiedCode = false
+    @State private var showRegenerateAlert = false
+
+    // Filtros
+    @State private var collectorStatusFilter = "all"
+    @State private var countryFilter = "all"
+    @State private var collectionStatusFilter = "all"
+
+    // Sheets de gestión de recaudador
+    @State private var editingCollector: CollectorMeResponse?
+    @State private var isApprovingMode = false
+    @State private var limitPerCollectionInput = ""
+    @State private var limitDailyInput = ""
+    @State private var blockingCollector: CollectorMeResponse?
+    @State private var blockReasonInput = ""
+
+    var body: some View {
+        TabView(selection: $selectedTab) {
+            homeTab
+                .tabItem { Label("Inicio", systemImage: "house.fill") }
+                .tag(0)
+
+            collectorsTab
+                .tabItem { Label("Recaudadores", systemImage: "person.3.fill") }
+                .tag(1)
+
+            collectionsTab
+                .tabItem { Label("Cobros", systemImage: "list.bullet.rectangle.portrait.fill") }
+                .tag(2)
+        }
+        .tint(Theme.blueSolid)
+        .task { await loadAll() }
+        .alert("¿Regenerar código de empresa?", isPresented: $showRegenerateAlert) {
+            Button("Cancelar", role: .cancel) {}
+            Button("Regenerar", role: .destructive) {
+                Task { await regenerateCode() }
+            }
+        } message: {
+            Text("El código anterior dejará de funcionar para nuevos recaudadores. Los recaudadores ya vinculados seguirán operando normal.")
+        }
+        .sheet(item: $editingCollector) { col in
+            limitsSheet(col)
+        }
+        .sheet(item: $blockingCollector) { col in
+            blockSheet(col)
+        }
+    }
+
+    // MARK: Tab 1 — Inicio (Saldo COP + Código de Empresa + Últimos cobros)
+
+    private var homeTab: some View {
+        NavigationStack {
+            ZStack {
+                BrandBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        businessHeader
+
+                        if let errorMessage {
+                            ErrorBanner(message: errorMessage)
+                        }
+
+                        if isLoading && overview == nil {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 40)
+                        } else {
+                            balanceCard
+                            companyCodeCard
+                            recentCollectionsCard
+                        }
+                    }
+                    .padding(20)
+                }
+                .refreshable { await loadAll() }
+            }
+            .navigationBarHidden(true)
+        }
+    }
+
+    private var businessHeader: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                NeoLogo(size: 24)
+                Text(overview?.business.legalName ?? "Neo Empresas")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let st = overview?.business.status {
+                pill(
+                    text: st == "approved" ? "Activa" : "En revisión",
+                    color: st == "approved" ? Theme.spruce : .orange
+                )
+            }
+            Button {
+                Task { await app.logout() }
+            } label: {
+                Image(systemName: "rectangle.portrait.and.arrow.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                    .background(Color.white.opacity(0.8), in: .circle)
+            }
+        }
+    }
+
+    private var balanceCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Saldo disponible en COP")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(formatCop(overview?.balance.availableInt64 ?? 0))
+                .font(Theme.font(32, weight: .extrabold, relativeTo: .largeTitle))
+                .foregroundStyle(Theme.ink)
+                .monospacedDigit()
+            HStack(spacing: 14) {
+                Label("\(collectors.filter { $0.linkStatus == "approved" }.count) recaudadores activos", systemImage: "person.2.fill")
+                if let pending = collectionsResponse?.pendingSettlementCount, pending > 0 {
+                    Label("\(pending) pendientes", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: 24)
+    }
+
+    private var companyCodeCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Código de Empresa", systemImage: "number.square.fill")
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Button("Regenerar") {
+                    showRegenerateAlert = true
+                }
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Theme.coral)
+            }
+
+            Text("Comparte este código con tus recaudadores para que soliciten vincularse a tu empresa.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            Text(companyCode.isEmpty ? "—" : companyCode)
+                .font(.system(size: 26, weight: .heavy, design: .monospaced))
+                .foregroundStyle(Theme.blueSolid)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Theme.blueSolid.opacity(0.08), in: .rect(cornerRadius: 14))
+
+            if !companyCode.isEmpty {
+                HStack(spacing: 10) {
+                    Button {
+                        UIPasteboard.general.string = companyCode
+                        copiedCode = true
+                    } label: {
+                        Label(copiedCode ? "¡Copiado!" : "Copiar código", systemImage: copiedCode ? "checkmark" : "doc.on.doc")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Theme.blueSolid, in: .rect(cornerRadius: 12))
+                    }
+
+                    ShareLink(item: "Código de empresa Neo: \(companyCode)") {
+                        Label("Compartir", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.blueSolid)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 12))
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: 22)
+    }
+
+    private var recentCollectionsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Últimos cobros recibidos")
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Button("Ver todos") { selectedTab = 2 }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Theme.blueSolid)
+            }
+
+            let items = collectionsResponse?.collections ?? []
+            if items.isEmpty {
+                Text("Aún no has recibido cobros de tus recaudadores.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                ForEach(items.prefix(5)) { col in
+                    collectionRow(col)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: 22)
+    }
+
+    // MARK: Tab 2 — Gestión de Recaudadores
+
+    private var filteredCollectors: [CollectorMeResponse] {
+        if collectorStatusFilter == "all" { return collectors }
+        return collectors.filter { $0.linkStatus == collectorStatusFilter }
+    }
+
+    private var collectorsTab: some View {
+        NavigationStack {
+            ZStack {
+                BrandBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Picker("Estado", selection: $collectorStatusFilter) {
+                            Text("Todos").tag("all")
+                            Text("Pendientes").tag("pending_approval")
+                            Text("Aprobados").tag("approved")
+                            Text("Bloqueados").tag("blocked")
+                        }
+                        .pickerStyle(.segmented)
+
+                        if filteredCollectors.isEmpty {
+                            Text("No hay recaudadores en esta categoría.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 32)
+                        } else {
+                            ForEach(filteredCollectors, id: \.userId) { col in
+                                collectorCard(col)
+                            }
+                        }
+                    }
+                    .padding(20)
+                }
+                .refreshable { await loadAll() }
+            }
+            .navigationTitle("Recaudadores")
+        }
+    }
+
+    private func collectorCard(_ col: CollectorMeResponse) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(flag(col.country)) \(col.firstName) \(col.lastName)")
+                        .font(.headline)
+                        .foregroundStyle(Theme.ink)
+                    Text(col.email)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                pill(text: linkLabel(col.linkStatus), color: linkColor(col.linkStatus))
+            }
+
+            HStack(spacing: 12) {
+                Text("KYC Foxbit: \(col.kycStatus == .approved ? "Aprobado" : "Pendiente")")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(col.kycStatus == .approved ? Theme.spruce : .orange)
+                if let perCol = col.limitPerCollectionMinor {
+                    Text("Máx cobro: \(formatOriginal(perCol, col.countryConfig?.currency ?? "BRL"))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let daily = col.limitDailyMinor {
+                    Text("Diario: \(formatOriginal(daily, col.countryConfig?.currency ?? "BRL"))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 10) {
+                if col.linkStatus != "approved" {
+                    Button {
+                        openLimitsSheet(col, approving: true)
+                    } label: {
+                        Label("Aprobar", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Theme.spruce, in: .rect(cornerRadius: 10))
+                    }
+                }
+
+                Button {
+                    openLimitsSheet(col, approving: false)
+                } label: {
+                    Label("Límites", systemImage: "slider.horizontal.3")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Theme.blueSolid)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 10))
+                }
+
+                if col.linkStatus != "blocked" {
+                    Button {
+                        blockReasonInput = ""
+                        blockingCollector = col
+                    } label: {
+                        Label("Bloquear", systemImage: "hand.raised.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.red.opacity(0.10), in: .rect(cornerRadius: 10))
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: 20)
+    }
+
+    // MARK: Tab 3 — Cobros (con filtros por país y estado + reintento de tramo fallido)
+
+    private var filteredCollections: [CollectorCollectionItem] {
+        (collectionsResponse?.collections ?? []).filter { item in
+            let countryOk = countryFilter == "all" || item.country == countryFilter
+            let statusOk = collectionStatusFilter == "all" || item.status == collectionStatusFilter
+            return countryOk && statusOk
+        }
+    }
+
+    private var collectionsTab: some View {
+        NavigationStack {
+            ZStack {
+                BrandBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Total acreditado en COP")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(formatCop(collectionsResponse?.totalCopMinor ?? 0))
+                                    .font(.title2.weight(.extrabold))
+                                    .foregroundStyle(Theme.spruce)
+                            }
+                            Spacer()
+                        }
+                        .padding(16)
+                        .neoSurface(cornerRadius: 18)
+
+                        HStack(spacing: 10) {
+                            Picker("País", selection: $countryFilter) {
+                                Text("Todos los países").tag("all")
+                                Text("🇧🇷 Brasil").tag("BR")
+                                Text("🇵🇪 Perú").tag("PE")
+                                Text("🇨🇱 Chile").tag("CL")
+                                Text("🇲🇽 México").tag("MX")
+                            }
+                            .pickerStyle(.menu)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 12))
+
+                            Picker("Estado", selection: $collectionStatusFilter) {
+                                Text("Todos").tag("all")
+                                Text("Pagados").tag("paid")
+                                Text("Pend. liquidación").tag("pending_settlement")
+                                Text("Pendientes").tag("pending")
+                                Text("Vencidos").tag("expired")
+                            }
+                            .pickerStyle(.menu)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 12))
+                        }
+
+                        if filteredCollections.isEmpty {
+                            Text("No hay cobros para los filtros seleccionados.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 32)
+                        } else {
+                            ForEach(filteredCollections) { col in
+                                collectionRow(col)
+                            }
+                        }
+                    }
+                    .padding(20)
+                }
+                .refreshable { await loadAll() }
+            }
+            .navigationTitle("Cobros recibidos")
+        }
+    }
+
+    private func collectionRow(_ col: CollectorCollectionItem) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(flag(col.country)) \(col.collectorName)")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(Theme.ink)
+                    Text(col.createdAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(formatCop(col.copAmountMinor))
+                        .font(.subheadline.weight(.extrabold))
+                        .foregroundStyle(col.status == "paid" ? Theme.spruce : Theme.ink)
+                    Text("\(formatOriginal(col.originalAmountMinor, col.originalCurrency)) · Tasa \(String(format: "%.2f", col.appliedRate))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack {
+                pill(text: statusLabel(col.status), color: statusColor(col.status))
+                if let ref = col.endToEndId ?? col.depositSn {
+                    Text("Ref: \(ref)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if col.status == "pending_settlement" {
+                    Button("Reintentar") {
+                        Task { await retryCollection(col.id) }
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.orange, in: .capsule)
+                }
+            }
+
+            if let reason = col.failureReason, !reason.isEmpty {
+                Text("Motivo: \(reason)")
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.75), in: .rect(cornerRadius: 14))
+    }
+
+    // MARK: Sheets (Límites / Aprobación y Bloqueo)
+
+    private func openLimitsSheet(_ col: CollectorMeResponse, approving: Bool) {
+        isApprovingMode = approving
+        limitPerCollectionInput = col.limitPerCollectionMinor.map { String(format: "%.2f", Double($0) / 100.0) } ?? ""
+        limitDailyInput = col.limitDailyMinor.map { String(format: "%.2f", Double($0) / 100.0) } ?? ""
+        editingCollector = col
+    }
+
+    private func limitsSheet(_ col: CollectorMeResponse) -> some View {
+        NavigationStack {
+            Form {
+                Section(isApprovingMode ? "Aprobar recaudador" : "Límites de cobro") {
+                    Text("\(col.firstName) \(col.lastName) (\(col.country))")
+                        .font(.headline)
+                    TextField("Límite por cobro (ej. 500.00, opcional)", text: $limitPerCollectionInput)
+                        .keyboardType(.decimalPad)
+                    TextField("Límite diario (ej. 2000.00, opcional)", text: $limitDailyInput)
+                        .keyboardType(.decimalPad)
+                }
+            }
+            .navigationTitle(isApprovingMode ? "Aprobar" : "Configurar límites")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { editingCollector = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isApprovingMode ? "Aprobar" : "Guardar") {
+                        Task {
+                            await saveCollectorLimits(col)
+                            editingCollector = nil
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func blockSheet(_ col: CollectorMeResponse) -> some View {
+        NavigationStack {
+            Form {
+                Section("Bloquear a \(col.firstName) \(col.lastName)") {
+                    TextField("Motivo del bloqueo (opcional)", text: $blockReasonInput)
+                }
+            }
+            .navigationTitle("Bloquear recaudador")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { blockingCollector = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Bloquear", role: .destructive) {
+                        Task {
+                            await confirmBlock(col)
+                            blockingCollector = nil
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Acciones de API y Formateo
+
+    private func loadAll() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            async let ov = app.api.businessOverview()
+            async let cc = app.api.businessCompanyCode()
+            async let cols = app.api.businessCollectors()
+            async let hist = app.api.businessCollections()
+            overview = try await ov
+            companyCode = try await cc.companyCode
+            collectors = try await cols.collectors
+            collectionsResponse = try await hist
+            errorMessage = nil
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func regenerateCode() async {
+        do {
+            let res = try await app.api.regenerateBusinessCompanyCode()
+            companyCode = res.companyCode
+            copiedCode = false
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func parseOptionalMinor(_ raw: String) -> Int64? {
+        let clean = raw.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let v = Double(clean), v > 0 else { return nil }
+        return Int64((v * 100.0).rounded())
+    }
+
+    private func saveCollectorLimits(_ col: CollectorMeResponse) async {
+        let perCol = parseOptionalMinor(limitPerCollectionInput)
+        let daily = parseOptionalMinor(limitDailyInput)
+        do {
+            if isApprovingMode {
+                _ = try await app.api.approveBusinessCollector(id: col.userId, limitPerCollectionMinor: perCol, limitDailyMinor: daily)
+            } else {
+                _ = try await app.api.updateBusinessCollectorLimits(id: col.userId, limitPerCollectionMinor: perCol, limitDailyMinor: daily)
+            }
+            await loadAll()
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func confirmBlock(_ col: CollectorMeResponse) async {
+        do {
+            _ = try await app.api.blockBusinessCollector(id: col.userId, reason: blockReasonInput.isEmpty ? nil : blockReasonInput)
+            await loadAll()
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func retryCollection(_ id: String) async {
+        do {
+            _ = try await app.api.retryBusinessCollection(id: id)
+            await loadAll()
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func pill(text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.12), in: .capsule)
+    }
+
+    private func flag(_ code: String) -> String {
+        switch code {
+        case "BR": return "🇧🇷"
+        case "PE": return "🇵🇪"
+        case "CL": return "🇨🇱"
+        case "MX": return "🇲🇽"
+        default: return "🇨🇴"
+        }
+    }
+
+    private func formatCop(_ minor: Int64) -> String {
+        let value = Double(minor) / 100.0
+        return String(format: "$ %.2f COP", value)
+    }
+
+    private func formatOriginal(_ minor: Int64, _ currency: String) -> String {
+        let sym = currency == "BRL" ? "R$" : (currency == "PEN" ? "S/" : currency)
+        return String(format: "%@ %.2f", sym, Double(minor) / 100.0)
+    }
+
+    private func linkLabel(_ status: String) -> String {
+        switch status {
+        case "approved": return "Aprobado"
+        case "pending_approval": return "Pendiente"
+        case "blocked": return "Bloqueado"
+        default: return "Sin vínculo"
+        }
+    }
+
+    private func linkColor(_ status: String) -> Color {
+        switch status {
+        case "approved": return Theme.spruce
+        case "pending_approval": return .orange
+        case "blocked": return .red
+        default: return .secondary
+        }
+    }
+
+    private func statusLabel(_ status: String) -> String {
+        switch status {
+        case "paid": return "Acreditado"
+        case "pending_settlement": return "Pend. liquidación"
+        case "expired": return "Vencido"
+        case "returned": return "Devuelto"
+        default: return "Pendiente"
+        }
+    }
+
+    private func statusColor(_ status: String) -> Color {
+        switch status {
+        case "paid": return Theme.spruce
+        case "pending_settlement": return .orange
+        case "expired", "returned": return .red
+        default: return .secondary
+        }
+    }
+}
+
+extension CollectorMeResponse: Identifiable {
+    var id: String { userId }
+}

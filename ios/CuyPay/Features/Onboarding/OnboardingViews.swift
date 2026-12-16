@@ -23,7 +23,11 @@ struct OnboardingFlowView: View {
                             app.didAuthenticate(user)
                         }
                     case .businessInfo:
-                        BusinessOnboardingInfoView()
+                        BusinessAuthView { user in
+                            app.user = user
+                            app.rememberProfileHint(user)
+                            app.didAuthenticate(user)
+                        }
                     case .phone:
                         PhoneEntryView(model: model)
                     case .otp:
