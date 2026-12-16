@@ -379,7 +379,6 @@ struct CollectorRegistrationView: View {
         defer { isSubmitting = false }
 
         do {
-            let publicKey = try? await app.deviceKeys.createKey()
             let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
             let addr: CollectorAddressInput? =
                 !zipCode.isEmpty && !street.isEmpty && !city.isEmpty
@@ -411,7 +410,7 @@ struct CollectorRegistrationView: View {
                 companyTradeName: isCompany && !companyTradeName.isEmpty ? companyTradeName.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
                 address: addr,
                 deviceName: UIDevice.current.name,
-                devicePublicKey: publicKey
+                devicePublicKey: nil
             )
             let response = try await app.api.registerCollector(request)
             onRegistered(response.user)

@@ -53,7 +53,10 @@ actor TokenStore {
         accessToken = session.accessToken
         accessTokenExpiry = Date().addingTimeInterval(TimeInterval(session.expiresIn))
         try keychain.set(session.refreshToken, for: KeychainAccount.refreshToken)
-        try keychain.set(session.deviceId, for: KeychainAccount.deviceId)
+        let role = session.user.accountType ?? "person"
+        if role == "person" {
+            try keychain.set(session.deviceId, for: KeychainAccount.deviceId)
+        }
         upsertSavedAccount(from: session)
     }
 
@@ -69,7 +72,9 @@ actor TokenStore {
         accessToken = nil
         accessTokenExpiry = nil
         try keychain.set(account.refreshToken, for: KeychainAccount.refreshToken)
-        try keychain.set(account.deviceId, for: KeychainAccount.deviceId)
+        if account.accountType == "person" {
+            try keychain.set(account.deviceId, for: KeychainAccount.deviceId)
+        }
     }
 
     func removeSavedAccount(id: String) {

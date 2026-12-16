@@ -213,12 +213,11 @@ struct CollectorLoginView: View {
         defer { isSubmitting = false }
 
         do {
-            let publicKey = try? await app.deviceKeys.createKey()
             let req = LoginCollectorRequest(
                 identifier: identifier.trimmingCharacters(in: .whitespacesAndNewlines),
                 password: password,
                 deviceName: UIDevice.current.name,
-                devicePublicKey: publicKey
+                devicePublicKey: nil
             )
             let res = try await app.api.loginCollector(req)
             onAuthenticated(res.user)
