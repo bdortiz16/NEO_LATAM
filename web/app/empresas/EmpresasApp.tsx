@@ -20,6 +20,7 @@ import {
   type Overview,
   type Payment,
 } from "@/lib/empresas/api";
+import { EmpresasHomeDashboard } from "./EmpresasHomeDashboard";
 import { BeneficiariosPanel, DispersionesCopPanel, RecaudadoresPanel, SendPocketPickerModal } from "./EmpresasRecaudoTabs";
 import s from "./empresas.module.css";
 
@@ -304,8 +305,6 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const feat = b.features ?? { receiveBreb: true, sendBreb: true, issueCards: true };
   const activeAccounts = accounts.filter((a) => a.state !== "disabled");
   const activeCards = cards.filter((c) => c.status !== "canceled");
-  const totalIn = payments.filter((p) => p.direction !== "out").reduce((acc, p) => acc + Number(p.amountMinor), 0);
-  const totalCardBalance = activeCards.reduce((acc, c) => acc + Number(c.allocatedMinor), 0);
 
   return (
     <div className={s.appShell}>
@@ -457,111 +456,17 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
 
           {tab === "home" ? (
             <>
-              {/* Dos bolsillos independientes: Tarjeta Blanca (Cuenta Bre-B · Mono) y Tarjeta Azul (Recaudo LATAM · Swaps) */}
-              <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 16, marginBottom: 18 }}>
-                <div
-                  style={{
-                    background: "#ffffff",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: 22,
-                    padding: 22,
-                    boxShadow: "0 8px 24px rgba(15, 23, 42, 0.05)",
-                    display: "flex",
-                    flexDirection: "column",
-                    justifyContent: "space-between",
-                    gap: 14,
-                  }}
-                >
-                  <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <span className={s.eyebrow} style={{ margin: 0 }}>Cuenta Bre-B · COP</span>
-                      <span style={{ fontSize: 11, fontWeight: 700, color: "#1d4ed8", background: "#eff6ff", padding: "3px 9px", borderRadius: 999 }}>
-                        Operativa · Mono
-                      </span>
-                    </div>
-                    <div className={s.balance} style={{ marginTop: 8 }}>{formatCop(data.balance.availableMinor)}</div>
-                    <div className={s.muted} style={{ fontSize: 12.5 }}>
-                      Llaves Bre-B, cuentas locales y tarjetas corporativas
-                      {Number(data.balance.heldMinor) > 0 ? ` · En proceso: ${formatCop(data.balance.heldMinor)}` : ""}
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                    <button type="button" className={s.btnGhost} onClick={() => setShowKey(true)}>
-                      {data.key ? "Ver llave" : "Crear llave"}
-                    </button>
-                    <button type="button" className={s.btn} onClick={() => setShowSendPicker(true)}>
-                      Enviar
-                    </button>
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    background: "linear-gradient(135deg, #2554f5 0%, #143086 100%)",
-                    borderRadius: 22,
-                    padding: 22,
-                    color: "#ffffff",
-                    boxShadow: "0 12px 28px rgba(37, 84, 245, 0.24)",
-                    display: "flex",
-                    flexDirection: "column",
-                    justifyContent: "space-between",
-                    gap: 14,
-                  }}
-                >
-                  <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.85)" }}>
-                        Recaudo LATAM · COP
-                      </span>
-                      <span style={{ fontSize: 11, fontWeight: 700, color: "#ffffff", background: "rgba(255,255,255,0.18)", padding: "3px 9px", borderRadius: 999 }}>
-                        Swaps · Dispersor
-                      </span>
-                    </div>
-                    <div className={s.balance} style={{ color: "#ffffff", marginTop: 8 }}>
-                      {formatCop(data.recaudoBalance?.availableMinor ?? "0")}
-                    </div>
-                    <div style={{ fontSize: 12.5, color: "rgba(255,255,255,0.85)" }}>
-                      Fondos convertidos automáticamente de tus recaudadores en LATAM
-                      {Number(data.recaudoBalance?.heldMinor ?? 0) > 0 ? ` · En proceso: ${formatCop(data.recaudoBalance?.heldMinor ?? "0")}` : ""}
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      onClick={() => setShowSendPicker(true)}
-                      style={{
-                        padding: "9px 16px",
-                        borderRadius: 12,
-                        border: "none",
-                        background: "#ffffff",
-                        color: "#143086",
-                        fontWeight: 700,
-                        fontSize: 13.5,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Enviar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTab("collectors")}
-                      style={{
-                        padding: "9px 14px",
-                        borderRadius: 12,
-                        border: "1px solid rgba(255,255,255,0.28)",
-                        background: "rgba(255,255,255,0.10)",
-                        color: "#ffffff",
-                        fontWeight: 600,
-                        fontSize: 13.5,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Ver recaudadores
-                    </button>
-                  </div>
-                </div>
-              </section>
-
+              <EmpresasHomeDashboard
+                data={data}
+                payments={payments}
+                activeAccountsCount={activeAccounts.length}
+                activeCardsCount={activeCards.length}
+                onOpenKey={() => setShowKey(true)}
+                onOpenSendPicker={() => setShowSendPicker(true)}
+                onGoCollectors={() => setTab("collectors")}
+                onGoBeneficiaries={() => setTab("beneficiaries")}
+                onRefresh={() => void load()}
+              />
               {showKey ? (
                 <KeyModal
                   k={data.key}
@@ -573,71 +478,6 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
                   onChanged={load}
                 />
               ) : null}
-
-              <div className={s.kpiRow}>
-                <div className={s.kpiCard}>
-                  <div className={s.kpiLabel}>Recaudado reciente</div>
-                  <div className={s.kpiVal}>{formatCop(totalIn)}</div>
-                  <div className={s.kpiSub}>Ingresos recibidos en tu cuenta</div>
-                </div>
-                <div className={s.kpiCard}>
-                  <div className={s.kpiLabel}>Cuentas Bre-B</div>
-                  <div className={s.kpiVal}>{activeAccounts.length}</div>
-                  <div className={s.kpiSub}>Temporales y permanentes</div>
-                </div>
-                <div className={s.kpiCard}>
-                  <div className={s.kpiLabel}>Tarjetas de colaboradores</div>
-                  <div className={s.kpiVal}>{activeCards.length}</div>
-                  <div className={s.kpiSub}>Saldo asignado: {formatCop(totalCardBalance)}</div>
-                </div>
-                <div className={s.kpiCard}>
-                  <div className={s.kpiLabel}>Movimientos</div>
-                  <div className={s.kpiVal}>{payments.length}</div>
-                  <div className={s.kpiSub}>Entradas y salidas COP</div>
-                </div>
-              </div>
-
-              <section className={s.card}>
-                <div className={s.spread} style={{ marginBottom: 10 }}>
-                  <div>
-                    <h2>Movimientos recientes</h2>
-                    <div className={s.muted}>Fondos recibidos en tu llave principal, cuentas Bre-B, envíos y tarjetas</div>
-                  </div>
-                </div>
-                {payments.length === 0 ? (
-                  <div style={{ padding: "28px 12px", textAlign: "center" }} className={s.muted}>
-                    Aún no tienes movimientos. Haz clic en <strong>Ver llave</strong> para compartir tu llave principal fija y recibir fondos.
-                  </div>
-                ) : (
-                  <table className={s.table}>
-                    <thead>
-                      <tr>
-                        <th>Fecha</th>
-                        <th>Detalle</th>
-                        <th className={s.right}>Valor</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {payments.map((p) => {
-                        const isOut = p.direction === "out";
-                        return (
-                          <tr key={p.id}>
-                            <td className={s.muted}>{new Date(p.createdAt).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })}</td>
-                            <td>
-                              <strong style={{ fontSize: 13.5 }}>{p.payerName}</strong>
-                              {p.subtitle ? <div className={s.muted} style={{ fontSize: 12 }}>{p.subtitle}</div> : null}
-                            </td>
-                            <td className={s.right} style={{ color: isOut ? "#be123c" : "#0f7a3d", fontWeight: 700 }}>
-                              {isOut ? "−" : "+"}
-                              {formatCop(p.amountMinor)}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                )}
-              </section>
             </>
           ) : tab === "collectors" ? (
             <RecaudadoresPanel onChanged={load} />
