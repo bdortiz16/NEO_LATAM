@@ -59,11 +59,13 @@ export function registerAccountRoutes(app: FastifyInstance, { deps, services }: 
 
   app.get('/me', auth, async (req) => {
     let user = await h.currentUser(req);
-    if (process.env.AUTO_APPROVE_KYC === 'true' && user.kycStatus !== 'approved') {
-      await services.kyc.applyStatus(user, 'approved', { applicantId: null, reviewAnswer: 'GREEN', rejectLabels: [], rejectType: null });
-    } else if (user.kycStatus !== 'approved') {
-      await services.kyc.reconcileFromProvider(user);
-      user = (await deps.repos.users.byId(user.id)) ?? user;
+    if (user.accountType !== 'collector') {
+      if (process.env.AUTO_APPROVE_KYC === 'true' && user.kycStatus !== 'approved') {
+        await services.kyc.applyStatus(user, 'approved', { applicantId: null, reviewAnswer: 'GREEN', rejectLabels: [], rejectType: null });
+      } else if (user.kycStatus !== 'approved') {
+        await services.kyc.reconcileFromProvider(user);
+        user = (await deps.repos.users.byId(user.id)) ?? user;
+      }
     }
     const kyc = await deps.repos.kyc.byUser(user.id);
     return presentUser(user, kyc);

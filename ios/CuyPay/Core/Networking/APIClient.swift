@@ -605,6 +605,38 @@ actor APIClient: CuyPayAPI {
         let body = PayLoanRequest(amountMinor: String(amountMinor))
         return try await send(.post("/loans/\(id)/pay", body: body, signReason: SignReason.payLoan))
     }
+
+    // MARK: - Recaudadores (Fase 1 · Foxbit + Código de Empresa)
+
+    func collectorCountries() async throws -> CollectorCountriesResponse {
+        try await send(.get("/providers/countries", auth: false))
+    }
+
+    func registerCollector(_ request: RegisterCollectorRequest) async throws -> RegisterCollectorResponse {
+        let response: RegisterCollectorResponse = try await send(try .post("/collectors/register", body: request, auth: false))
+        try await tokens.store(response.authSession)
+        return response
+    }
+
+    func collectorMe() async throws -> CollectorMeResponse {
+        try await send(.get("/collectors/me"))
+    }
+
+    func refreshCollectorKycLink() async throws -> CollectorMeResponse {
+        try await send(.post("/collectors/kyc/link"))
+    }
+
+    func lookupCompanyCode(_ code: String) async throws -> CompanyCodeLookupResponse {
+        try await send(try .post("/collectors/company/lookup", body: CompanyCodeLookupRequest(companyCode: code)))
+    }
+
+    func linkCollectorToCompany(_ code: String) async throws -> CollectorMeResponse {
+        try await send(try .post("/collectors/company/link", body: CompanyCodeLookupRequest(companyCode: code)))
+    }
+
+    func updateCollectorLanguage(_ language: String) async throws -> CollectorMeResponse {
+        try await send(try .put("/collectors/language", body: CollectorLanguageRequest(language: language)))
+    }
 }
 
 private struct EmptyPixRequest: Encodable {}

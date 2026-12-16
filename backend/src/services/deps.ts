@@ -12,6 +12,8 @@ import type {
 } from '../ports/index.js';
 import type { Ia2PayGateway } from '../adapters/ia2pay/index.js';
 import type { CulqiGateway } from '../adapters/culqi/index.js';
+import type { FoxbitGateway } from '../adapters/foxbit/index.js';
+import type { CopDispersorProvider } from '../providers/types.js';
 import type { Repositories } from '../repositories/types.js';
 import type { EventBus } from './events.js';
 
@@ -25,6 +27,8 @@ export interface ServiceDeps {
   mono?: MonoGateway | null;
   ia2pay?: Ia2PayGateway | null;
   culqi?: CulqiGateway | null;
+  foxbit: FoxbitGateway;
+  copDispersor: CopDispersorProvider;
   kyc: KycProvider;
   aml: AmlProvider;
   brl: BrlLiquidityProvider;

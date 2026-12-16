@@ -1,10 +1,55 @@
 /** Entidades de dominio (persistencia: ver db/schema.sql). Montos en unidades menores (bigint). */
 
+import type { AccountType, SupportedCountryCode } from '../providers/types.js';
+
 export type Currency = 'COP' | 'BRL';
 export const CURRENCIES: readonly Currency[] = ['COP', 'BRL'];
 
 export type KycStatus = 'not_started' | 'pending' | 'approved' | 'rejected' | 'retry';
 export type Tier = 'basic' | 'full';
+
+export type CollectorLanguage = 'es' | 'pt';
+export type CollectorLinkStatus = 'unlinked' | 'pending_approval' | 'approved' | 'blocked';
+
+export interface CollectorAddress {
+  zipCode: string;
+  street: string;
+  number: string;
+  complement?: string;
+  neighborhood: string;
+  city: string;
+  state: string;
+  country: string;
+}
+
+/** Perfil exclusivo de usuarios Recaudadores (vinculados 1:1 a una Empresa). */
+export interface CollectorProfile {
+  country: Exclude<SupportedCountryCode, 'CO'>;
+  language: CollectorLanguage;
+  /** CPF (Brasil) o documento local del recaudador (solo dígitos). */
+  taxIdNumber: string;
+  /** YYYY-MM-DD */
+  birthDate: string;
+  address?: CollectorAddress | null;
+  /** Identificador de sub-member en Foxbit Partners API v3. */
+  foxbitSubMemberSn?: string | null;
+  /** Nivel KYC reportado por Foxbit (UNVERIFIED / PENDING / VERIFIED_SIMPLE_ACCOUNT / VERIFIED_FULL_ACCOUNT / REJECTED). */
+  foxbitKycLevel?: string | null;
+  foxbitVerificationUrl?: string | null;
+  /** ID del usuario Empresa al que está vinculado (estrictamente 1:1). */
+  companyId?: string | null;
+  companyName?: string | null;
+  linkStatus: CollectorLinkStatus;
+  linkedAt?: Date | null;
+  approvedAt?: Date | null;
+  approvedBy?: string | null;
+  blockedAt?: Date | null;
+  blockedBy?: string | null;
+  blockReason?: string | null;
+  /** Límites configurables por la empresa (unidades menores de la moneda de cobro del país). */
+  limitPerCollectionMinor?: bigint | null;
+  limitDailyMinor?: bigint | null;
+}
 
 export interface User {
   id: string;
@@ -12,14 +57,18 @@ export interface User {
   email: string;
   firstName: string;
   lastName: string;
-  country: 'CO';
+  country: SupportedCountryCode;
+  /** Tipo de cuenta: 'person' por defecto para total retrocompatibilidad con usuarios actuales. */
+  accountType?: AccountType;
   kycStatus: KycStatus;
   tier: Tier;
   passwordHash?: string;
   phoneVerifiedAt?: Date | null;
   emailVerifiedAt?: Date | null;
-  /** Solo cuentas de empresa creadas desde la web (Neo Empresas). */
+  /** Solo cuentas de empresa creadas desde la web o app (Neo Empresas). */
   business?: BusinessProfile;
+  /** Solo cuentas de recaudadores (Fase 1+). */
+  collector?: CollectorProfile;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -61,6 +110,11 @@ export interface BusinessProfile {
   address?: string;
   city?: string;
   status: BusinessStatus;
+  /** Código único compartible de la empresa para vincular recaudadores (regenerable). */
+  companyCode?: string | null;
+  companyCodeUpdatedAt?: Date | null;
+  /** Sub-member o cuenta asociada en Foxbit (cuando aplique). */
+  foxbitSubMemberSn?: string | null;
   features?: BusinessFeatures;
   documents?: {
     idFront?: BusinessDocumentRef | null;

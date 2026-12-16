@@ -11,6 +11,8 @@ import { MockMonoGateway } from './adapters/mono/mock.js';
 import { LiveMonoGateway } from './adapters/mono/live.js';
 import { LiveIa2PayGateway, MockIa2PayGateway, type Ia2PayGateway } from './adapters/ia2pay/index.js';
 import { LiveCulqiGateway, MockCulqiGateway, type CulqiGateway } from './adapters/culqi/index.js';
+import { LiveFoxbitGateway, MockFoxbitGateway, type FoxbitGateway } from './adapters/foxbit/index.js';
+import { UnconfiguredCopDispersorProvider, type CopDispersorProvider } from './providers/types.js';
 import { LiveSumsubProvider, MockSumsubProvider } from './adapters/sumsub/provider.js';
 import { LiveSartblockProvider, MockAmlProvider } from './adapters/sartblock/provider.js';
 import { LiveBrlLiquidityProvider, MockBrlLiquidityProvider } from './adapters/brl/provider.js';
@@ -31,6 +33,7 @@ import { BeneficiaryService } from './services/beneficiaries.js';
 import { TransferService } from './services/transfers.js';
 import { FxService } from './services/fx.js';
 import { BusinessService } from './services/business.js';
+import { CollectorService } from './services/collectors.js';
 import { DepositService } from './services/deposits.js';
 import { DeviceService, TransactionService } from './services/feed.js';
 import { EventBus } from './services/events.js';
@@ -94,6 +97,8 @@ export interface ContainerOverrides {
   mono?: MonoGateway | null;
   ia2pay?: Ia2PayGateway | null;
   culqi?: CulqiGateway | null;
+  foxbit?: FoxbitGateway;
+  copDispersor?: CopDispersorProvider;
   kyc?: KycProvider;
   aml?: AmlProvider;
   brl?: BrlLiquidityProvider;
@@ -214,9 +219,43 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
           ? null
           : new MockCulqiGateway();
 
+  const hasFoxbitCreds = Boolean(config.FOXBIT_API_KEY && config.FOXBIT_API_SECRET);
+  const foxbit: FoxbitGateway =
+    o.foxbit !== undefined
+      ? o.foxbit
+      : hasFoxbitCreds
+        ? new LiveFoxbitGateway({
+            baseUrl: config.FOXBIT_BASE_URL,
+            apiKey: config.FOXBIT_API_KEY!,
+            apiSecret: config.FOXBIT_API_SECRET!,
+            webhookSecret: config.FOXBIT_WEBHOOK_SECRET,
+            environment: config.FOXBIT_ENVIRONMENT,
+            logger,
+          })
+        : new MockFoxbitGateway(clock, config.FOXBIT_WEBHOOK_SECRET ?? 'foxbit-mock-webhook-secret');
+
+  const copDispersor: CopDispersorProvider = o.copDispersor ?? new UnconfiguredCopDispersorProvider();
+
   const repos = o.repos ?? createMemoryRepositories();
   const events = o.events ?? new EventBus(logger);
-  const deps: ServiceDeps = { config, repos, clock, logger, coinsenda, mono, ia2pay, culqi, kyc, aml, brl, otp, emailOtp, events };
+  const deps: ServiceDeps = {
+    config,
+    repos,
+    clock,
+    logger,
+    coinsenda,
+    mono,
+    ia2pay,
+    culqi,
+    foxbit,
+    copDispersor,
+    kyc,
+    aml,
+    brl,
+    otp,
+    emailOtp,
+    events,
+  };
   const mutex = new KeyedMutex();
   const ledger = new LedgerService(deps);
   const limits = new LimitsService(deps);
@@ -261,6 +300,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
   const deposits = new DepositService(deps, ledger, limits, mutex);
   const authService = new AuthService(deps);
   const business = new BusinessService(deps, authService, ledger, deposits, audit);
+  const collectors = new CollectorService(deps, authService, audit);
   const transfers = new TransferService(deps, ledger, limits, beneficiaries, idempotency, mutex);
   transfers.onCollectionEvent = (evt) => business.handleCollectionWebhook(evt);
 
@@ -283,6 +323,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
     fx: new FxService(deps, ledger, limits, idempotency, mutex),
     deposits,
     business,
+    collectors,
     transactions: new TransactionService(deps),
     devices,
     push,

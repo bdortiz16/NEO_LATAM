@@ -104,6 +104,14 @@ const EnvSchema = z
     CULQI_PUBLIC_KEY: z.string().optional(),
     CULQI_SECRET_KEY: z.string().optional(),
     CULQI_PAYMENT_PAGE_BASE_URL: z.string().url().default('https://www.neolatam.com'),
+
+    // Foxbit Partners API v3 (Empresas y Recaudadores · Brasil PIX + Sub-members KYC; llaves solo en backend)
+    FOXBIT_BASE_URL: z.string().url().default('https://api.foxbit.com.br/rest/v3'),
+    FOXBIT_API_KEY: z.string().optional(),
+    FOXBIT_API_SECRET: z.string().optional(),
+    FOXBIT_WEBHOOK_SECRET: z.string().optional(),
+    FOXBIT_ENVIRONMENT: z.enum(['sandbox', 'production']).default('sandbox'),
+
     MONO_SCOPE: z.string().default('collections outgoing_transfers target_resolutions tenant_accounts'),
 
     // Sumsub

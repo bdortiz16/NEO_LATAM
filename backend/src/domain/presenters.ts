@@ -18,9 +18,10 @@ export const presentUser = (u: User, kyc?: KycApplicant | null) => ({
   phoneVerified: Boolean(u.phoneVerifiedAt ?? true),
   emailVerified: Boolean(u.emailVerifiedAt),
   country: u.country,
+  accountType: u.accountType ?? (u.collector ? 'collector' : u.business ? 'business' : 'person'),
   kycStatus: u.kycStatus,
   tier: u.tier,
-  /** Nombre verificado con el documento (KYC aprobado en Sumsub): la app no permite editarlo. */
+  /** Nombre verificado con el documento (KYC aprobado en Sumsub/Foxbit): la app no permite editarlo. */
   identityLocked: u.kycStatus === 'approved',
   documentType: kyc?.documentType ?? null,
   documentNumberMasked: kyc?.documentNumber ? `•••• ${kyc.documentNumber.slice(-4)}` : null,

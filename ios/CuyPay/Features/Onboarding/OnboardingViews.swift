@@ -10,6 +10,20 @@ struct OnboardingFlowView: View {
             WelcomeView(model: model)
                 .navigationDestination(for: OnboardingModel.Step.self) { step in
                     switch step {
+                    case .accountType:
+                        AccountTypeSelectionView(
+                            onSelectCollector: { model.path.append(.collectorRegistration) },
+                            onSelectBusiness: { model.path.append(.businessInfo) },
+                            onSelectPerson: { model.path.append(.phone) }
+                        )
+                    case .collectorRegistration:
+                        CollectorRegistrationView { user in
+                            app.user = user
+                            app.rememberProfileHint(user)
+                            app.didAuthenticate(user)
+                        }
+                    case .businessInfo:
+                        BusinessOnboardingInfoView()
                     case .phone:
                         PhoneEntryView(model: model)
                     case .otp:
@@ -111,7 +125,7 @@ struct WelcomeView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 10) {
                 PrimaryButton(title: "Crear cuenta", systemImage: "person.badge.plus") {
-                    model.path.append(.phone)
+                    model.path.append(.accountType)
                 }
                 SecondaryButton(title: "Ya tengo cuenta · Iniciar sesión", systemImage: "person.crop.circle.badge.checkmark") {
                     showPasswordLogin = true

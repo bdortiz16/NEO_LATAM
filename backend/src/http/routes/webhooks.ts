@@ -73,4 +73,19 @@ export function registerWebhookRoutes(app: FastifyInstance, { services, deps }: 
     const result = await services.culqi.handleWebhook(req.body);
     return { ok: true, received: true, ...result };
   });
+
+  /**
+   * Webhooks de Foxbit Partners API v3 (SUB_MEMBER_KYC, SUB_MEMBER_DEPOSIT, SUB_MEMBER_WITHDRAW).
+   * Valida la firma V2 en el header `X-FB-SIGNATURE` sobre el rawBody exacto recibido.
+   */
+  app.get('/webhooks/foxbit', async () => ({ ok: true, service: 'neo-foxbit-webhook' }));
+  app.post('/webhooks/foxbit', async (req) => {
+    const header = (name: string) => {
+      const v = req.headers[name];
+      return typeof v === 'string' ? v : Array.isArray(v) ? v[0] : undefined;
+    };
+    const sig = header('x-fb-signature');
+    const raw = (req as { rawBody?: Buffer }).rawBody;
+    return services.collectors.handleFoxbitWebhook(raw, sig, req.body);
+  });
 }

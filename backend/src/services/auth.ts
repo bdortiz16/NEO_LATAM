@@ -1433,6 +1433,22 @@ export class AuthService {
     return this.issueSession(user, device, newId('sfm', now));
   }
 
+  /** Abre una sesión móvil ligada a un dispositivo iOS/Android con llave P-256. */
+  async issueDeviceSession(user: User, deviceName: string, devicePublicKey: string): Promise<AuthSessionResult> {
+    const now = this.d.clock.now();
+    const device: Device = {
+      id: newId('dev', now),
+      userId: user.id,
+      name: deviceName,
+      publicKey: devicePublicKey,
+      createdAt: now,
+      lastUsedAt: now,
+      revokedAt: null,
+    };
+    await this.d.repos.devices.create(device);
+    return this.issueSession(user, device, newId('sfm', now));
+  }
+
   /** Verifica el Bearer token y que el dispositivo siga activo. */
   async authenticate(token: string): Promise<AccessClaims> {
     let payload;

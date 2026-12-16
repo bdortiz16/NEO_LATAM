@@ -70,8 +70,9 @@ const QuoteReq = z.object({ fromCurrency: z.enum(['COP', 'BRL']), toCurrency: z.
 const ConvertReq = z.object({ quoteId: Id, idempotencyKey: IdemKey });
 
 export function registerMoneyRoutes(app: FastifyInstance, { deps, services }: Container, h: RouteHelpers) {
-  const auth = { preHandler: [h.authenticate] };
-  const signed = { preHandler: [h.authenticate, h.requireSignature] };
+  const nonCollector = h.requireAccountType(['person', 'business']);
+  const auth = { preHandler: [h.authenticate, nonCollector] };
+  const signed = { preHandler: [h.authenticate, nonCollector, h.requireSignature] };
 
   // ── Llave Bre-B propia (Mono con alias personalizado XT + 1..12 caracteres) ──
   app.get('/breb/key', auth, async (req) => presentBrebKey(await services.breb.get(req.auth!.userId)));

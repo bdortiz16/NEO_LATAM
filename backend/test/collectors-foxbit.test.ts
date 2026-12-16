@@ -1,0 +1,230 @@
+import { createHmac } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { makeEnv, registerUser } from './helpers.js';
+import { resolveProvidersForAccount } from '../src/providers/router.js';
+import { newId } from '../src/lib/clock.js';
+import type { User } from '../src/domain/types.js';
+
+async function createApprovedBusiness(
+  env: Awaited<ReturnType<typeof makeEnv>>,
+  opts: { legalName: string; nit: string; email?: string; phone?: string },
+) {
+  const now = env.container.deps.clock.now();
+  const id = newId('usr', now);
+  const user: User = {
+    id,
+    phone: opts.phone ?? `+57300${Math.floor(1000000 + Math.random() * 8999999)}`,
+    email: opts.email ?? `empresa-${opts.nit}@neolatam.com`,
+    firstName: opts.legalName,
+    lastName: '',
+    country: 'CO',
+    accountType: 'business',
+    kycStatus: 'approved',
+    tier: 'full',
+    phoneVerifiedAt: now,
+    emailVerifiedAt: now,
+    business: {
+      legalName: opts.legalName,
+      nit: opts.nit,
+      representativeName: 'Representante Legal',
+      city: 'Bogotá',
+      status: 'approved',
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+  await env.container.deps.repos.users.create(user);
+  const session = await env.container.services.auth.issueWebSession(user);
+  return { user, accessToken: session.accessToken };
+}
+
+describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Empresa (1:1)', () => {
+  it('mantiene aislamiento estricto de proveedores entre Personas y Empresas/Recaudadores', () => {
+    const person = resolveProvidersForAccount('person');
+    expect(person.kycProvider).toBe('sumsub');
+    expect(person.brlCollectionProvider).toBe('ia2pay');
+    expect(person.copPayoutProvider).toBe('mono');
+
+    const collector = resolveProvidersForAccount('collector');
+    expect(collector.kycProvider).toBe('foxbit');
+    expect(collector.brlCollectionProvider).toBe('foxbit');
+    expect(collector.penCollectionProvider).toBe('culqi');
+    expect(collector.copPayoutProvider).not.toBe('mono');
+
+    const business = resolveProvidersForAccount('business');
+    expect(business.copPayoutProvider).toBe('unconfigured');
+  });
+
+  it('expone el registro de países (BR Foxbit PIX, PE Culqi, CL y MX preparados)', async () => {
+    const env = await makeEnv();
+    const res = await env.app.inject({ method: 'GET', url: '/v1/providers/countries' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    const byCode = Object.fromEntries(body.countries.map((c: { countryCode: string }) => [c.countryCode, c]));
+    expect(byCode.BR.enabled).toBe(true);
+    expect(byCode.BR.collectionProvider).toBe('foxbit');
+    expect(byCode.BR.collectionMethod).toBe('pix');
+    expect(byCode.BR.requiresSameTitularPayer).toBe(true);
+    expect(byCode.PE.enabled).toBe(true);
+    expect(byCode.PE.collectionProvider).toBe('culqi');
+    expect(byCode.CL.enabled).toBe(false);
+    expect(byCode.MX.enabled).toBe(false);
+  });
+
+  it('flujo completo Fase 1: registro Recaudador Foxbit, KYC webhook X-FB-SIGNATURE idempotente, código de empresa 1:1, aprobación, bloqueo y permisos', async () => {
+    const env = await makeEnv();
+    const { app } = env;
+
+    // 1) Crear una empresa aprobada y generar su código de empresa
+    const biz = await createApprovedBusiness(env, { legalName: 'Comercializadora Andina SAS', nit: '901234567' });
+    const codeRes = await app.inject({
+      method: 'GET',
+      url: '/v1/business/company-code',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+    });
+    expect(codeRes.statusCode).toBe(200);
+    const { companyCode } = codeRes.json();
+    expect(companyCode).toMatch(/^NEO-[A-Z0-9]{6}$/);
+
+    // 2) Registrar un recaudador en Brasil (crea sub-member en Foxbit + enlace KYC)
+    const regRes = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/register',
+      payload: {
+        phone: '+5511999990001',
+        email: 'joao.recaudador@neolatam.com',
+        firstName: 'Joao',
+        lastName: 'Silva',
+        password: 'Password123',
+        country: 'BR',
+        language: 'pt',
+        taxIdNumber: '12345678901',
+        birthDate: '1992-05-14',
+      },
+    });
+    expect(regRes.statusCode).toBe(200);
+    const reg = regRes.json();
+    expect(reg.user.accountType).toBe('collector');
+    expect(reg.collector.foxbitSubMemberSn).toMatch(/^FBM/);
+    expect(reg.collector.foxbitVerificationUrl).toContain('foxbit');
+    expect(reg.collector.kycStatus).toBe('pending');
+    expect(reg.collector.permissions).toEqual({ canCollect: false, canTransfer: false, canWithdraw: false });
+
+    const collectorToken = reg.accessToken as string;
+    const collectorId = reg.user.id as string;
+    const subMemberSn = reg.collector.foxbitSubMemberSn as string;
+
+    // 3) Permisos en backend: Recaudador NO puede acceder a rutas de Persona (Bre-B / transferencias)
+    const forbiddenRes = await app.inject({
+      method: 'GET',
+      url: '/v1/breb/key',
+      headers: { authorization: `Bearer ${collectorToken}` },
+    });
+    expect(forbiddenRes.statusCode).toBe(403);
+
+    // 4) Webhook de Foxbit: rechaza firma inválida y acepta X-FB-SIGNATURE válida + idempotencia
+    const kycPayload = JSON.stringify({
+      event_id: 'evt-foxbit-kyc-001',
+      webhook_type: 'SUB_MEMBER_KYC',
+      data: {
+        sub_member_sn: subMemberSn,
+        kyc_level: 'VERIFIED_FULL_ACCOUNT',
+      },
+    });
+    const badSigRes = await app.inject({
+      method: 'POST',
+      url: '/v1/webhooks/foxbit',
+      headers: { 'content-type': 'application/json', 'x-fb-signature': '0000bad' },
+      payload: kycPayload,
+    });
+    expect(badSigRes.statusCode).toBe(401);
+
+    const validSig = createHmac('sha256', 'foxbit-mock-webhook-secret').update(kycPayload).digest('hex');
+    const goodSigRes = await app.inject({
+      method: 'POST',
+      url: '/v1/webhooks/foxbit',
+      headers: { 'content-type': 'application/json', 'x-fb-signature': validSig },
+      payload: kycPayload,
+    });
+    expect(goodSigRes.statusCode).toBe(200);
+    expect(goodSigRes.json()).toEqual({ ok: true, processed: 'SUB_MEMBER_KYC' });
+
+    // Reintento duplicado del mismo event_id no vuelve a procesar
+    const dupRes = await app.inject({
+      method: 'POST',
+      url: '/v1/webhooks/foxbit',
+      headers: { 'content-type': 'application/json', 'x-fb-signature': validSig },
+      payload: kycPayload,
+    });
+    expect(dupRes.statusCode).toBe(200);
+    expect(dupRes.json()).toEqual({ ok: true, duplicate: true });
+
+    // 5) Recaudador consulta Código de Empresa y confirma vinculación 1:1
+    const lookupRes = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/company/lookup',
+      headers: { authorization: `Bearer ${collectorToken}` },
+      payload: { companyCode },
+    });
+    expect(lookupRes.statusCode).toBe(200);
+    expect(lookupRes.json().legalName).toBe('Comercializadora Andina SAS');
+
+    const linkRes = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/company/link',
+      headers: { authorization: `Bearer ${collectorToken}` },
+      payload: { companyCode },
+    });
+    expect(linkRes.statusCode).toBe(200);
+    expect(linkRes.json().linkStatus).toBe('pending_approval');
+    expect(linkRes.json().permissions.canCollect).toBe(false);
+
+    // Regla 1:1: no puede vincularse a una segunda empresa
+    const biz2 = await createApprovedBusiness(env, { legalName: 'Otra Empresa SAS', nit: '909876543', email: 'otra@empresa.co' });
+    const code2Res = await app.inject({
+      method: 'GET',
+      url: '/v1/business/company-code',
+      headers: { authorization: `Bearer ${biz2.accessToken}` },
+    });
+    const link2Res = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/company/link',
+      headers: { authorization: `Bearer ${collectorToken}` },
+      payload: { companyCode: code2Res.json().companyCode },
+    });
+    expect(link2Res.statusCode).toBe(409);
+
+    // 6) Empresa aprueba al recaudador con límites configurados → ahora canCollect = true
+    const approveRes = await app.inject({
+      method: 'POST',
+      url: `/v1/business/collectors/${collectorId}/approve`,
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+      payload: { limitPerCollectionMinor: 500_000, limitDailyMinor: 2_000_000 },
+    });
+    expect(approveRes.statusCode).toBe(200);
+    expect(approveRes.json().linkStatus).toBe('approved');
+    expect(approveRes.json().permissions.canCollect).toBe(true);
+    expect(approveRes.json().limitPerCollectionMinor).toBe(500_000);
+
+    // 7) Empresa bloquea al recaudador → canCollect vuelve a false
+    const blockRes = await app.inject({
+      method: 'POST',
+      url: `/v1/business/collectors/${collectorId}/block`,
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+      payload: { reason: 'Revisión interna' },
+    });
+    expect(blockRes.statusCode).toBe(200);
+    expect(blockRes.json().linkStatus).toBe('blocked');
+    expect(blockRes.json().permissions.canCollect).toBe(false);
+
+    // 8) Verificar que un usuario Persona sigue funcionando intacto
+    const person = await registerUser(env);
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/v1/me',
+      headers: { authorization: `Bearer ${person.session.accessToken}` },
+    });
+    expect(meRes.statusCode).toBe(200);
+    expect(meRes.json().accountType).toBe('person');
+  });
+});

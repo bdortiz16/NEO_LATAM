@@ -1,0 +1,137 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { Container } from '../../container.js';
+import { presentSession } from '../../domain/presenters.js';
+import { parse, type RouteHelpers } from '../app.js';
+
+const Phone = z.string().regex(/^\+[1-9]\d{7,14}$/, 'Teléfono en formato E.164');
+
+const CollectorAddressSchema = z.object({
+  zipCode: z.string().trim().min(4).max(16),
+  street: z.string().trim().min(2).max(120),
+  number: z.string().trim().min(1).max(20),
+  complement: z.string().trim().max(80).optional(),
+  neighborhood: z.string().trim().min(1).max(80),
+  city: z.string().trim().min(2).max(80),
+  state: z.string().trim().min(2).max(10),
+  country: z.string().trim().min(2).max(4).default('BR'),
+});
+
+const RegisterCollectorBody = z.object({
+  phone: Phone,
+  email: z.string().trim().email().max(254),
+  firstName: z.string().trim().min(2).max(80),
+  lastName: z.string().trim().min(2).max(80),
+  password: z.string().min(6).max(64),
+  country: z.enum(['BR', 'PE', 'CL', 'MX']),
+  language: z.enum(['es', 'pt']).optional(),
+  taxIdNumber: z.string().trim().min(6).max(20),
+  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de nacimiento YYYY-MM-DD'),
+  address: CollectorAddressSchema.optional(),
+  deviceName: z.string().trim().min(1).max(100).optional(),
+  devicePublicKey: z.string().min(80).max(120).optional(),
+});
+
+const CompanyCodeBody = z.object({
+  companyCode: z.string().trim().min(4).max(32),
+});
+
+const LanguageBody = z.object({
+  language: z.enum(['es', 'pt']),
+});
+
+const LimitsBody = z.object({
+  limitPerCollectionMinor: z.number().int().positive().nullable().optional(),
+  limitDailyMinor: z.number().int().positive().nullable().optional(),
+});
+
+const BlockBody = z.object({
+  reason: z.string().trim().max(200).optional(),
+});
+
+const IdParam = z.object({ id: z.string().min(1).max(64) });
+
+export function registerCollectorRoutes(app: FastifyInstance, { services }: Container, h: RouteHelpers) {
+  const rl = { config: h.authRateLimit };
+  const auth = { preHandler: [h.authenticate] };
+  const collectorOnly = { preHandler: [h.authenticate, h.requireAccountType(['collector'])] };
+  const businessOnly = { preHandler: [h.authenticate, h.requireAccountType(['business'])] };
+
+  /** Catálogo de países, monedas y proveedores configurados para Recaudadores. */
+  app.get('/providers/countries', async () => services.collectors.listCountries());
+
+  /** Registro de nuevo Recaudador + creación de sub-member en Foxbit + enlace KYC. */
+  app.post('/collectors/register', rl, async (req) => {
+    const body = parse(RegisterCollectorBody, req.body);
+    const { session, collector } = await services.collectors.registerCollector(body);
+    return {
+      ...presentSession(session),
+      collector,
+    };
+  });
+
+  /** Estado actual del recaudador (KYC Foxbit, empresa vinculada, límites, permisos). */
+  app.get('/collectors/me', collectorOnly, async (req) => {
+    return services.collectors.getCollectorMe(await h.currentUser(req));
+  });
+
+  /** Refresca el enlace KYC de Foxbit y sincroniza el estado actual del sub-member. */
+  app.post('/collectors/kyc/link', collectorOnly, async (req) => {
+    return services.collectors.refreshKycUrl(await h.currentUser(req));
+  });
+
+  /** Cambia el idioma del recaudador (Español / Portugués). */
+  app.patch('/collectors/language', collectorOnly, async (req) => {
+    const { language } = parse(LanguageBody, req.body);
+    return services.collectors.updateLanguage(await h.currentUser(req), language);
+  });
+  app.put('/collectors/language', collectorOnly, async (req) => {
+    const { language } = parse(LanguageBody, req.body);
+    return services.collectors.updateLanguage(await h.currentUser(req), language);
+  });
+
+  /** Valida un Código de Empresa y devuelve el nombre para confirmación antes de vincularse. */
+  app.post('/collectors/company/lookup', auth, async (req) => {
+    const { companyCode } = parse(CompanyCodeBody, req.body);
+    return services.collectors.lookupCompanyByCode(companyCode);
+  });
+
+  /** Vincula al recaudador a una sola empresa (queda pendiente de aprobación de la empresa). */
+  app.post('/collectors/company/link', collectorOnly, async (req) => {
+    const { companyCode } = parse(CompanyCodeBody, req.body);
+    return services.collectors.linkToCompany(await h.currentUser(req), companyCode);
+  });
+
+  // ── Gestión de Código de Empresa y Recaudadores (exclusivo Empresa) ──
+
+  app.get('/business/company-code', businessOnly, async (req) => {
+    return services.collectors.getOrCreateCompanyCode(await h.currentUser(req));
+  });
+
+  app.post('/business/company-code/regenerate', businessOnly, async (req) => {
+    return services.collectors.regenerateCompanyCode(await h.currentUser(req));
+  });
+
+  app.get('/business/collectors', businessOnly, async (req) => {
+    const collectors = await services.collectors.listCompanyCollectors(await h.currentUser(req));
+    return { collectors };
+  });
+
+  app.post('/business/collectors/:id/approve', businessOnly, async (req) => {
+    const { id } = parse(IdParam, req.params);
+    const body = parse(LimitsBody, req.body ?? {});
+    return services.collectors.approveCollector(await h.currentUser(req), id, body);
+  });
+
+  app.post('/business/collectors/:id/block', businessOnly, async (req) => {
+    const { id } = parse(IdParam, req.params);
+    const body = parse(BlockBody, req.body ?? {});
+    return services.collectors.blockCollector(await h.currentUser(req), id, body.reason);
+  });
+
+  app.patch('/business/collectors/:id/limits', businessOnly, async (req) => {
+    const { id } = parse(IdParam, req.params);
+    const body = parse(LimitsBody, req.body);
+    return services.collectors.updateCollectorLimits(await h.currentUser(req), id, body);
+  });
+}

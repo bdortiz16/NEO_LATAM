@@ -72,8 +72,13 @@ struct RootView: View {
                 LoginView()
                     .transition(.opacity)
             case .main:
-                HomeView()
-                    .transition(.opacity)
+                if app.user?.isCollector == true {
+                    CollectorHomeView()
+                        .transition(.opacity)
+                } else {
+                    HomeView()
+                        .transition(.opacity)
+                }
             }
 
             if app.isLocked && app.route == .main {

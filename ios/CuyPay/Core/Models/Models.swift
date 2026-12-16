@@ -15,14 +15,18 @@ struct User: Codable, Hashable, Sendable, Identifiable {
     var phoneVerified: Bool? = nil
     var emailVerified: Bool? = nil
     var country: String
+    var accountType: String? = nil
     var kycStatus: KYCStatus
     var tier: UserTier
     var createdAt: Date
-    /// Nombre verificado con el documento (Sumsub): no se puede editar en la app.
+    /// Nombre verificado con el documento (Sumsub/Foxbit): no se puede editar en la app.
     var identityLocked: Bool? = nil
     /// Metadatos enmascarados del documento verificado en Sumsub (solo lectura).
     var documentType: String? = nil
     var documentNumberMasked: String? = nil
+
+    var isCollector: Bool { accountType == "collector" }
+    var isBusiness: Bool { accountType == "business" }
 
     var fullName: String { "\(firstName) \(lastName)" }
 
@@ -1384,4 +1388,103 @@ struct PayLoanResponse: Codable, Hashable, Sendable {
     var pazYSalvoIssued: Bool
 
     var paidAmount: Money { Money(minorUnits: Int64(paidAmountMinor) ?? 0, currency: loan.currency) }
+}
+
+// MARK: - Recaudadores (Fase 1 · Foxbit + Código de Empresa)
+
+struct CollectorCountryConfig: Codable, Hashable, Sendable, Identifiable {
+    var countryCode: String
+    var nameEs: String
+    var namePt: String
+    var currency: String
+    var enabled: Bool
+    var collectionProvider: String
+    var collectionMethod: String
+    var swapPair: String
+    var requiresSameTitularPayer: Bool
+
+    var id: String { countryCode }
+}
+
+struct CollectorCountriesResponse: Codable, Hashable, Sendable {
+    var countries: [CollectorCountryConfig]
+    var foxbitEnvironment: String?
+}
+
+struct CollectorPermissions: Codable, Hashable, Sendable {
+    var canCollect: Bool
+    var canTransfer: Bool
+    var canWithdraw: Bool
+}
+
+struct CollectorMeResponse: Codable, Hashable, Sendable {
+    var userId: String
+    var firstName: String
+    var lastName: String
+    var email: String
+    var phone: String
+    var accountType: String
+    var country: String
+    var countryConfig: CollectorCountryConfig?
+    var language: String
+    var kycStatus: KYCStatus
+    var foxbitSubMemberSn: String?
+    var foxbitKycLevel: String?
+    var foxbitVerificationUrl: String?
+    var foxbitEnvironment: String?
+    var companyId: String?
+    var companyName: String?
+    var linkStatus: String
+    var blockReason: String?
+    var limitPerCollectionMinor: Int64?
+    var limitDailyMinor: Int64?
+    var permissions: CollectorPermissions
+}
+
+struct RegisterCollectorRequest: Encodable, Sendable {
+    var phone: String
+    var email: String
+    var firstName: String
+    var lastName: String
+    var password: String
+    var country: String
+    var language: String
+    var taxIdNumber: String
+    var birthDate: String
+    var deviceName: String?
+    var devicePublicKey: String?
+}
+
+struct RegisterCollectorResponse: Codable, Sendable {
+    var accessToken: String
+    var refreshToken: String
+    var expiresIn: Int
+    var deviceId: String
+    var user: User
+    var collector: CollectorMeResponse
+
+    var authSession: AuthSession {
+        AuthSession(
+            accessToken: accessToken,
+            refreshToken: refreshToken,
+            expiresIn: expiresIn,
+            deviceId: deviceId,
+            user: user
+        )
+    }
+}
+
+struct CompanyCodeLookupRequest: Encodable, Sendable {
+    var companyCode: String
+}
+
+struct CompanyCodeLookupResponse: Codable, Hashable, Sendable {
+    var companyId: String
+    var legalName: String
+    var city: String?
+    var companyCode: String
+}
+
+struct CollectorLanguageRequest: Encodable, Sendable {
+    var language: String
 }

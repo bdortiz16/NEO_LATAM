@@ -12,11 +12,13 @@ import { registerAccountRoutes } from './routes/account.js';
 import { registerKycRoutes } from './routes/kyc.js';
 import { registerMoneyRoutes } from './routes/money.js';
 import { registerBusinessRoutes } from './routes/business.js';
+import { registerCollectorRoutes } from './routes/collectors.js';
 import { registerSavingsRoutes } from './routes/savings.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 import { registerLoanRoutes } from './routes/loans.js';
 import { registerDevRoutes } from './routes/dev.js';
 import { registerAdminRoutes } from './routes/admin.js';
+import type { AccountType } from '../providers/types.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -43,6 +45,8 @@ export interface RouteHelpers {
   authenticate: (req: FastifyRequest) => Promise<void>;
   /** preHandler: exige firma de dispositivo (🔐). Debe ir después de `authenticate`. */
   requireSignature: (req: FastifyRequest) => Promise<void>;
+  /** preHandler: exige que el usuario autenticado tenga uno de los roles permitidos. */
+  requireAccountType: (allowed: readonly AccountType[]) => (req: FastifyRequest) => Promise<void>;
   /** Usuario de la sesión. */
   currentUser: (req: FastifyRequest) => Promise<User>;
   /** Config de rate limit para rutas de auth. */
@@ -157,6 +161,20 @@ export async function buildApp(container: Container): Promise<FastifyInstance> {
         req.auth,
       );
     },
+    requireAccountType: (allowed) => async (req) => {
+      if (!req.auth) throw new AppError('UNAUTHORIZED', 'Falta el token de acceso');
+      const u = await deps.repos.users.byId(req.auth.userId);
+      if (!u) throw new AppError('UNAUTHORIZED', 'Usuario inexistente');
+      const role: AccountType = u.accountType ?? (u.collector ? 'collector' : u.business ? 'business' : 'person');
+      if (!allowed.includes(role)) {
+        throw new AppError(
+          'FORBIDDEN',
+          role === 'collector'
+            ? 'Tu cuenta de Recaudador solo puede generar cobros y consultar su historial'
+            : 'No tienes permisos para acceder a esta función',
+        );
+      }
+    },
     currentUser: async (req) => {
       if (!req.auth) throw new AppError('UNAUTHORIZED', 'Falta el token de acceso');
       const u = await deps.repos.users.byId(req.auth.userId);
@@ -186,6 +204,7 @@ export async function buildApp(container: Container): Promise<FastifyInstance> {
       registerKycRoutes(v1, container, helpers);
       registerMoneyRoutes(v1, container, helpers);
       registerBusinessRoutes(v1, container, helpers);
+      registerCollectorRoutes(v1, container, helpers);
       registerSavingsRoutes(v1, container, helpers);
       registerLoanRoutes(v1, container, helpers);
       registerWebhookRoutes(v1, container);

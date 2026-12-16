@@ -7,6 +7,9 @@ import UIKit
 @MainActor
 final class OnboardingModel {
     enum Step: Hashable {
+        case accountType
+        case collectorRegistration
+        case businessInfo
         case phone
         case otp
         case profile
