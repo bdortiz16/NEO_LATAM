@@ -97,11 +97,18 @@ export class MockFoxbitGateway implements FoxbitGateway {
     return req ? { ...req } : null;
   }
 
+  /** Toggle para tests: simula un fallo temporal en el barrido interno (sub-cuenta → empresa). */
+  failNextInternalTransfer = false;
+
   async internalCashOutToRoot(input: {
     subMemberSn: string;
     currencySymbol: string;
     amount: string;
   }): Promise<FoxbitInternalTransferResult> {
+    if (this.failNextInternalTransfer) {
+      this.failNextInternalTransfer = false;
+      throw new Error('Foxbit internal_cash_out temporary failure');
+    }
     return {
       transferId: `fbtr_${randomUUID().replace(/-/g, '').slice(0, 14)}`,
       status: 'COMPLETED',
@@ -115,6 +122,10 @@ export class MockFoxbitGateway implements FoxbitGateway {
     currencySymbol: string;
     amount: string;
   }): Promise<FoxbitInternalTransferResult> {
+    if (this.failNextInternalTransfer) {
+      this.failNextInternalTransfer = false;
+      throw new Error('Foxbit internal_transfers temporary failure');
+    }
     return {
       transferId: `fbtr_${randomUUID().replace(/-/g, '').slice(0, 14)}`,
       status: 'COMPLETED',
@@ -126,6 +137,16 @@ export class MockFoxbitGateway implements FoxbitGateway {
   setSubMemberKycLevel(subMemberSn: string, kycLevel: FoxbitKycLevel): void {
     const m = this.subMembers.get(subMemberSn);
     if (m) m.kycLevel = kycLevel;
+  }
+
+  /** Helper para tests: marca un deposit_request como pagado (COMPLETED). */
+  simulateDepositPaid(requestId: string, depositSn = `FBD_${randomUUID().slice(0, 8)}`, endToEndId = `E12345678${Date.now()}`): void {
+    const req = this.depositRequests.get(requestId);
+    if (req) {
+      req.status = 'COMPLETED';
+      req.depositSn = depositSn;
+      req.endToEndId = endToEndId;
+    }
   }
 
   async healthCheck(): Promise<void> {

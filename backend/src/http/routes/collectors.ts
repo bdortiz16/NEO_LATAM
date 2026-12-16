@@ -102,6 +102,28 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
     return services.collectors.linkToCompany(await h.currentUser(req), companyCode);
   });
 
+  // ── Cobros PIX del Recaudador (Fase 2 · Foxbit deposit_requests 1h + barrido automático a COP) ──
+
+  app.post('/collectors/collections/pix', collectorOnly, async (req) => {
+    const body = parse(
+      z.object({
+        amountBrlMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+        idempotencyKey: z.string().trim().min(6).max(128).optional(),
+      }),
+      req.body,
+    );
+    return services.collectors.createPixCollection(await h.currentUser(req), body);
+  });
+
+  app.get('/collectors/collections', collectorOnly, async (req) => {
+    return services.collectors.listCollectorCollections(await h.currentUser(req));
+  });
+
+  app.get('/collectors/collections/:id', collectorOnly, async (req) => {
+    const { id } = parse(IdParam, req.params);
+    return services.collectors.getCollectorCollection(await h.currentUser(req), id);
+  });
+
   // ── Gestión de Código de Empresa y Recaudadores (exclusivo Empresa) ──
 
   app.get('/business/company-code', businessOnly, async (req) => {
@@ -133,5 +155,24 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
     const { id } = parse(IdParam, req.params);
     const body = parse(LimitsBody, req.body);
     return services.collectors.updateCollectorLimits(await h.currentUser(req), id, body);
+  });
+
+  app.get('/business/collections', businessOnly, async (req) => {
+    const q = parse(
+      z.object({
+        collectorId: z.string().trim().min(1).max(64).optional(),
+        country: z.enum(['BR', 'PE', 'CL', 'MX']).optional(),
+        status: z.enum(['pending', 'paid', 'expired', 'returned', 'pending_settlement']).optional(),
+        from: z.string().trim().optional(),
+        to: z.string().trim().optional(),
+      }),
+      req.query ?? {},
+    );
+    return services.collectors.listBusinessCollections(await h.currentUser(req), q);
+  });
+
+  app.post('/business/collections/:id/retry', businessOnly, async (req) => {
+    const { id } = parse(IdParam, req.params);
+    return services.collectors.retryFailedCollection(await h.currentUser(req), id);
   });
 }

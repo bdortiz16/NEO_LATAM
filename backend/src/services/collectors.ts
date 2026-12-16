@@ -1,23 +1,30 @@
 import { randomBytes } from 'node:crypto';
 import type {
   CollectorAddress,
+  CollectorCollection,
+  CollectorCollectionStatus,
   CollectorLanguage,
   CollectorLinkStatus,
   CollectorProfile,
   KycStatus,
+  Transaction,
   User,
 } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
 import { AppError } from '../lib/errors.js';
+import { applySpread, convertMinor, parseRate, rateToNumber, toSafeNumber } from '../lib/money.js';
 import {
   getCollectorCountryConfig,
   listSupportedCountries,
   resolveProvidersForAccount,
 } from '../providers/router.js';
-import type { SupportedCountryCode } from '../providers/types.js';
+import type { OperationLegTrace, SupportedCountryCode } from '../providers/types.js';
 import type { AuthService, AuthSessionResult } from './auth.js';
 import type { AuditService } from './admin/audit.js';
-import type { ServiceDeps } from './deps.js';
+import type { KeyedMutex, ServiceDeps } from './deps.js';
+import type { LedgerService } from './ledger.js';
+import type { PushNotificationService } from './push.js';
+import { getFxSettings } from './runtime-config.js';
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -94,14 +101,62 @@ export interface CollectorMeView {
   providers: ReturnType<typeof resolveProvidersForAccount>;
 }
 
+export interface CollectorCollectionView {
+  id: string;
+  collectorUserId: string;
+  collectorName: string;
+  companyId: string;
+  companyName: string;
+  country: Exclude<SupportedCountryCode, 'CO'>;
+  originalCurrency: string;
+  originalAmountMinor: number;
+  appliedRate: number;
+  copAmountMinor: number;
+  feeMinor: number;
+  status: CollectorCollectionStatus;
+  provider: string;
+  providerRequestId: string;
+  qrCode: string | null;
+  copyPaste: string | null;
+  expiresAt: string;
+  remainingSeconds: number;
+  paidAt: string | null;
+  depositSn: string | null;
+  endToEndId: string | null;
+  sweepTransferId: string | null;
+  companyTransactionId: string | null;
+  rejectionReason: string | null;
+  failedLeg: string | null;
+  failureReason: string | null;
+  legs: Array<{
+    leg: string;
+    provider: string;
+    providerReference: string | null;
+    status: string;
+    failureReason: string | null;
+    updatedAt: string;
+  }>;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export class CollectorService {
   /** Deduplicación de webhooks de Foxbit por `event_id` (evita doble procesamiento ante reintentos). */
   private readonly processedWebhookEvents = new Set<string>();
+  /** Almacén de cobros de recaudadores (indexado por id). */
+  private readonly collections = new Map<string, CollectorCollection>();
+  /** Índice de idempotencia por `collectorUserId:idempotencyKey`. */
+  private readonly collectionByIdempotency = new Map<string, string>();
+  /** Índice por `providerRequestId` (Foxbit deposit_request id). */
+  private readonly collectionByProviderReq = new Map<string, string>();
 
   constructor(
     private readonly d: ServiceDeps,
     private readonly auth: AuthService,
     private readonly audit: AuditService,
+    private readonly ledger: LedgerService,
+    private readonly push: PushNotificationService,
+    private readonly mutex: KeyedMutex,
   ) {}
 
   private async recordUserAudit(
@@ -622,11 +677,565 @@ export class CollectorService {
 
   // ───────────────────────── Webhook de Foxbit (X-FB-SIGNATURE) ─────────────────────────
 
+  // ───────────────────────── Fase 2: Cobros PIX + Barrido Automático + Swap COP ─────────────────────────
+
+  private async quoteBrlToCop(amountBrlMinor: bigint) {
+    const fx = (await getFxSettings(this.d)).value;
+    const mid = await this.d.brl.getMidRate('BRL', 'COP');
+    const rateScaled =
+      fx.manualBrlToCopRate && fx.manualBrlToCopRate > 0
+        ? parseRate(fx.manualBrlToCopRate.toFixed(6))
+        : applySpread(mid.rateScaled, fx.spreadBps);
+    const copMinor = convertMinor(amountBrlMinor, 0n, rateScaled);
+    return {
+      copMinor,
+      rateScaled,
+      appliedRate: rateToNumber(rateScaled),
+    };
+  }
+
+  private isSameUtcDay(a: Date, b: Date): boolean {
+    return a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth() && a.getUTCDate() === b.getUTCDate();
+  }
+
+  private presentCollection(c: CollectorCollection): CollectorCollectionView {
+    const now = this.d.clock.now();
+    const remainingSeconds =
+      c.status === 'pending' ? Math.max(0, Math.floor((c.expiresAt.getTime() - now.getTime()) / 1000)) : 0;
+    return {
+      id: c.id,
+      collectorUserId: c.collectorUserId,
+      collectorName: c.collectorName,
+      companyId: c.companyId,
+      companyName: c.companyName,
+      country: c.country,
+      originalCurrency: c.originalCurrency,
+      originalAmountMinor: toSafeNumber(c.originalAmountMinor),
+      appliedRate: c.appliedRate,
+      copAmountMinor: toSafeNumber(c.copAmountMinor),
+      feeMinor: toSafeNumber(c.feeMinor),
+      status: c.status,
+      provider: c.provider,
+      providerRequestId: c.providerRequestId,
+      qrCode: c.status === 'pending' ? c.qrCode : null,
+      copyPaste: c.status === 'pending' ? c.copyPaste : null,
+      expiresAt: c.expiresAt.toISOString(),
+      remainingSeconds,
+      paidAt: c.paidAt ? c.paidAt.toISOString() : null,
+      depositSn: c.depositSn,
+      endToEndId: c.endToEndId,
+      sweepTransferId: c.sweepTransferId,
+      companyTransactionId: c.companyTransactionId,
+      rejectionReason: c.rejectionReason,
+      failedLeg: c.failedLeg,
+      failureReason: c.failureReason,
+      legs: c.legs.map((l) => ({
+        leg: l.leg,
+        provider: l.provider,
+        providerReference: l.providerReference,
+        status: l.status,
+        failureReason: l.failureReason ?? null,
+        updatedAt: l.updatedAt.toISOString(),
+      })),
+      createdAt: c.createdAt.toISOString(),
+      updatedAt: c.updatedAt.toISOString(),
+    };
+  }
+
+  private upsertLeg(col: CollectorCollection, leg: OperationLegTrace): void {
+    const idx = col.legs.findIndex((l) => l.leg === leg.leg);
+    if (idx >= 0) col.legs[idx] = leg;
+    else col.legs.push(leg);
+  }
+
+  /**
+   * Genera un cobro PIX por monto fijo (1 hora) vía Foxbit `deposit_requests` para un Recaudador.
+   * Exige KYC aprobado en Foxbit + empresa vinculada y aprobada + límites configurados.
+   */
+  async createPixCollection(
+    user: User,
+    input: { amountBrlMinor: number; idempotencyKey?: string },
+  ): Promise<CollectorCollectionView> {
+    this.requireCollector(user);
+    const c = user.collector;
+
+    if (c.country !== 'BR') {
+      throw new AppError('VALIDATION_ERROR', 'PIX solo está disponible para recaudadores en Brasil');
+    }
+    if (user.kycStatus !== 'approved') {
+      throw new AppError('FORBIDDEN', 'Debes completar y aprobar tu verificación KYC en Foxbit antes de generar cobros');
+    }
+    if (!c.companyId || c.linkStatus !== 'approved') {
+      throw new AppError('FORBIDDEN', 'Tu empresa debe aprobar tu vinculación antes de generar cobros PIX');
+    }
+    if (!c.foxbitSubMemberSn) {
+      throw new AppError('VALIDATION_ERROR', 'No encontramos tu sub-cuenta de Foxbit');
+    }
+
+    const amountBrlMinor = BigInt(input.amountBrlMinor);
+    if (amountBrlMinor < 100n) {
+      throw new AppError('VALIDATION_ERROR', 'El monto mínimo de cobro PIX es R$ 1,00');
+    }
+
+    const now = this.d.clock.now();
+    const idemKey = input.idempotencyKey?.trim() || `pix_${user.id}_${now.getTime()}_${randomBytes(4).toString('hex')}`;
+    const compositeIdem = `${user.id}:${idemKey}`;
+    const existingId = this.collectionByIdempotency.get(compositeIdem);
+    if (existingId) {
+      const existing = this.collections.get(existingId);
+      if (existing) return this.presentCollection(existing);
+    }
+
+    // Validar límites configurados por la empresa (por cobro y diario).
+    if (c.limitPerCollectionMinor != null && amountBrlMinor > c.limitPerCollectionMinor) {
+      throw new AppError('LIMIT_EXCEEDED', 'El monto supera el límite máximo por cobro configurado por tu empresa', {
+        limitPerCollectionMinor: Number(c.limitPerCollectionMinor),
+      });
+    }
+    if (c.limitDailyMinor != null) {
+      let todayUsed = 0n;
+      for (const col of this.collections.values()) {
+        if (col.collectorUserId !== user.id) continue;
+        if (!this.isSameUtcDay(col.createdAt, now)) continue;
+        if (col.status === 'pending' && now >= col.expiresAt) {
+          col.status = 'expired';
+          col.updatedAt = now;
+          continue;
+        }
+        if (col.status === 'paid' || col.status === 'pending_settlement' || col.status === 'pending') {
+          todayUsed += col.originalAmountMinor;
+        }
+      }
+      if (todayUsed + amountBrlMinor > c.limitDailyMinor) {
+        throw new AppError('LIMIT_EXCEEDED', 'Superaste el límite diario de cobros configurado por tu empresa', {
+          limitDailyMinor: Number(c.limitDailyMinor),
+          todayUsedMinor: Number(todayUsed),
+        });
+      }
+    }
+
+    const amountBrlStr = (Number(amountBrlMinor) / 100).toFixed(2);
+    const foxbitReq = await this.d.foxbit.createPixDepositRequest({
+      subMemberSn: c.foxbitSubMemberSn,
+      amountBrl: amountBrlStr,
+      idempotencyKey: idemKey,
+    });
+
+    const quote = await this.quoteBrlToCop(amountBrlMinor);
+    const expiresAt = foxbitReq.expiresAt ? new Date(foxbitReq.expiresAt) : new Date(now.getTime() + 60 * 60 * 1000);
+    const id = newId('col', now);
+    const collectorName = `${user.firstName} ${user.lastName}`.trim() || user.email;
+
+    const collection: CollectorCollection = {
+      id,
+      idempotencyKey: idemKey,
+      collectorUserId: user.id,
+      collectorName,
+      companyId: c.companyId,
+      companyName: c.companyName ?? 'Empresa',
+      country: 'BR',
+      originalCurrency: 'BRL',
+      originalAmountMinor: amountBrlMinor,
+      appliedRate: quote.appliedRate,
+      appliedRateScaled: quote.rateScaled,
+      copAmountMinor: quote.copMinor,
+      feeMinor: 0n,
+      status: 'pending',
+      provider: 'foxbit',
+      providerRequestId: foxbitReq.id,
+      qrCode: foxbitReq.qrCode ?? foxbitReq.copyPaste,
+      copyPaste: foxbitReq.copyPaste ?? foxbitReq.qrCode,
+      expiresAt,
+      paidAt: null,
+      depositSn: null,
+      endToEndId: null,
+      sweepTransferId: null,
+      companyTransactionId: null,
+      rejectionReason: null,
+      failedLeg: null,
+      failureReason: null,
+      legs: [
+        { leg: 'collection', provider: 'foxbit', providerReference: foxbitReq.id, status: 'pending', updatedAt: now },
+        { leg: 'internal_sweep', provider: 'foxbit', providerReference: null, status: 'pending', updatedAt: now },
+        { leg: 'swap', provider: 'foxbit', providerReference: null, status: 'pending', updatedAt: now },
+        {
+          leg: 'cop_dispersion',
+          provider: this.d.copDispersor.providerId,
+          providerReference: null,
+          status: 'pending',
+          updatedAt: now,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.collections.set(id, collection);
+    this.collectionByIdempotency.set(compositeIdem, id);
+    this.collectionByProviderReq.set(foxbitReq.id, id);
+
+    await this.recordUserAudit(
+      user,
+      'collector.collection_created',
+      'collector_collection',
+      id,
+      `Cobro PIX BRL ${amountBrlStr} para ${collection.companyName}`,
+      null,
+      {
+        providerRequestId: foxbitReq.id,
+        originalAmountMinor: Number(amountBrlMinor),
+        estimatedCopMinor: Number(quote.copMinor),
+        appliedRate: quote.appliedRate,
+      },
+    );
+
+    return this.presentCollection(collection);
+  }
+
+  /**
+   * Liquida automáticamente un cobro PIX confirmado:
+   * 1) Barre el BRL desde la sub-cuenta del recaudador a la cuenta de la empresa/root (nunca queda saldo al recaudador).
+   * 2) Calcula el swap BRL → COP con la tasa configurada.
+   * 3) Acredita COP de forma idempotente en la billetera de la Empresa y envía Push APNs.
+   * Si algún tramo falla, marca `pending_settlement` con motivo sin perder ni duplicar dinero.
+   */
+  private async settlePaidCollection(
+    col: CollectorCollection,
+    paymentInfo: { depositSn?: string | null; endToEndId?: string | null },
+  ): Promise<CollectorCollection> {
+    return this.mutex.run(`col:${col.id}`, async () => {
+      if (col.status === 'paid') return col;
+      const now = this.d.clock.now();
+
+      col.depositSn = paymentInfo.depositSn ?? col.depositSn;
+      col.endToEndId = paymentInfo.endToEndId ?? col.endToEndId;
+      this.upsertLeg(col, {
+        leg: 'collection',
+        provider: 'foxbit',
+        providerReference: col.depositSn ?? col.endToEndId ?? col.providerRequestId,
+        status: 'completed',
+        updatedAt: now,
+      });
+
+      const collectorUser = await this.d.repos.users.byId(col.collectorUserId);
+      const companyUser = await this.d.repos.users.byId(col.companyId);
+      const originSn = collectorUser?.collector?.foxbitSubMemberSn;
+
+      // Tramo 2: Barrido interno automático (sub-cuenta recaudador → empresa/root)
+      const sweepLeg = col.legs.find((l) => l.leg === 'internal_sweep');
+      if (sweepLeg?.status !== 'completed') {
+        if (!originSn) {
+          col.status = 'pending_settlement';
+          col.failedLeg = 'internal_sweep';
+          col.failureReason = 'Recaudador sin sub_member_sn en Foxbit';
+          col.updatedAt = now;
+          this.upsertLeg(col, {
+            leg: 'internal_sweep',
+            provider: 'foxbit',
+            providerReference: null,
+            status: 'failed',
+            failureReason: col.failureReason,
+            updatedAt: now,
+          });
+          return col;
+        }
+
+        const amountBrlStr = (Number(col.originalAmountMinor) / 100).toFixed(2);
+        try {
+          const targetCompanySn = companyUser?.business?.foxbitSubMemberSn;
+          const sweep = targetCompanySn
+            ? await this.d.foxbit.internalTransferBetweenSubMembers({
+                originSubMemberSn: originSn,
+                targetSubMemberSn: targetCompanySn,
+                currencySymbol: 'BRL',
+                amount: amountBrlStr,
+              })
+            : await this.d.foxbit.internalCashOutToRoot({
+                subMemberSn: originSn,
+                currencySymbol: 'BRL',
+                amount: amountBrlStr,
+              });
+          col.sweepTransferId = sweep.transferId;
+          this.upsertLeg(col, {
+            leg: 'internal_sweep',
+            provider: 'foxbit',
+            providerReference: sweep.transferId,
+            status: 'completed',
+            updatedAt: now,
+          });
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : 'Error en barrido interno Foxbit';
+          col.status = 'pending_settlement';
+          col.failedLeg = 'internal_sweep';
+          col.failureReason = reason;
+          col.updatedAt = now;
+          this.upsertLeg(col, {
+            leg: 'internal_sweep',
+            provider: 'foxbit',
+            providerReference: null,
+            status: 'failed',
+            failureReason: reason,
+            updatedAt: now,
+          });
+          if (collectorUser) {
+            await this.recordUserAudit(
+              collectorUser,
+              'collector.collection_leg_failed',
+              'collector_collection',
+              col.id,
+              reason,
+              null,
+              { failedLeg: 'internal_sweep', reason },
+            );
+          }
+          return col;
+        }
+      }
+
+      // Tramo 3: Swap automático BRL → COP
+      const quote = await this.quoteBrlToCop(col.originalAmountMinor);
+      col.appliedRate = quote.appliedRate;
+      col.appliedRateScaled = quote.rateScaled;
+      col.copAmountMinor = quote.copMinor;
+      this.upsertLeg(col, {
+        leg: 'swap',
+        provider: 'foxbit',
+        providerReference: col.sweepTransferId ?? col.depositSn ?? col.id,
+        status: 'completed',
+        updatedAt: now,
+      });
+
+      // Tramo 4: Acreditación automática e idempotente en COP a la cuenta de la Empresa
+      const providerRef = `foxbit_col:${col.id}`;
+      const txnId = newId('txn', now);
+      const fresh = await this.d.repos.processedDeposits.tryInsert({
+        providerDepositId: providerRef,
+        userId: col.companyId,
+        transactionId: txnId,
+        processedAt: now,
+        note: `collector_pix:${col.collectorUserId}`,
+      });
+
+      if (fresh) {
+        const brlText = `R$ ${(Number(col.originalAmountMinor) / 100).toFixed(2)}`;
+        const txn: Transaction = {
+          id: txnId,
+          userId: col.companyId,
+          type: 'deposit',
+          direction: 'in',
+          currency: 'COP',
+          amountMinor: col.copAmountMinor,
+          feeMinor: col.feeMinor,
+          status: 'completed',
+          title: `Recaudo · ${col.collectorName}`,
+          subtitle: `Brasil · PIX ${brlText} · Tasa ${col.appliedRate.toFixed(2)}`,
+          description: col.endToEndId ? `Ref Foxbit: ${col.endToEndId}` : `Cobro ${col.id}`,
+          conversion: {
+            fromCurrency: 'BRL',
+            fromAmountMinor: col.originalAmountMinor,
+            toCurrency: 'COP',
+            toAmountMinor: col.copAmountMinor,
+            rateScaled: col.appliedRateScaled,
+          },
+          beneficiaryId: null,
+          quoteId: null,
+          providerRef,
+          flagged: false,
+          failureReason: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        await this.d.repos.transactions.create(txn);
+        await this.ledger.credit(col.companyId, 'COP', col.copAmountMinor, txn.id, 'fx_clearing');
+        col.companyTransactionId = txn.id;
+
+        // Notificación Push APNs a la Empresa (best-effort)
+        void this.push.notifyIncomingDeposit(txn).catch((err) => {
+          this.d.logger.warn({ companyId: col.companyId, txnId: txn.id, err }, 'push notify collector deposit failed');
+        });
+      }
+
+      this.upsertLeg(col, {
+        leg: 'cop_dispersion',
+        provider: this.d.copDispersor.providerId,
+        providerReference: col.companyTransactionId ?? txnId,
+        status: 'completed',
+        updatedAt: now,
+      });
+
+      col.status = 'paid';
+      col.paidAt = now;
+      col.failedLeg = null;
+      col.failureReason = null;
+      col.updatedAt = now;
+
+      if (collectorUser) {
+        await this.recordUserAudit(
+          collectorUser,
+          'collector.collection_settled',
+          'collector_collection',
+          col.id,
+          `Acreditado automáticamente a ${col.companyName} en COP`,
+          null,
+          {
+            originalAmountMinor: Number(col.originalAmountMinor),
+            appliedRate: col.appliedRate,
+            copAmountMinor: Number(col.copAmountMinor),
+            sweepTransferId: col.sweepTransferId,
+            companyTransactionId: col.companyTransactionId,
+          },
+        );
+      }
+
+      return col;
+    });
+  }
+
+  async getCollectorCollection(user: User, collectionId: string): Promise<CollectorCollectionView> {
+    this.requireCollector(user);
+    const col = this.collections.get(collectionId);
+    if (!col || col.collectorUserId !== user.id) {
+      throw new AppError('NOT_FOUND', 'Cobro no encontrado');
+    }
+    const now = this.d.clock.now();
+    if (col.status === 'pending') {
+      const sn = user.collector.foxbitSubMemberSn;
+      if (sn) {
+        try {
+          const remote = await this.d.foxbit.getPixDepositRequest(sn, col.providerRequestId);
+          if (remote) {
+            const st = remote.status.toUpperCase();
+            if (st === 'COMPLETED' || st === 'ACCEPTED' || st === 'PAID') {
+              await this.settlePaidCollection(col, {
+                depositSn: remote.depositSn,
+                endToEndId: remote.endToEndId,
+              });
+            } else if (st === 'RETURNED' || st === 'REJECTED') {
+              col.status = 'returned';
+              col.rejectionReason = remote.rejectionReason ?? 'Pago devuelto por Foxbit (titular o monto distinto)';
+              col.updatedAt = now;
+            } else if (st === 'EXPIRED' || now >= col.expiresAt) {
+              col.status = 'expired';
+              col.updatedAt = now;
+            }
+          }
+        } catch (err) {
+          this.d.logger.warn({ collectionId, err }, 'foxbit poll deposit_request failed');
+        }
+      } else if (now >= col.expiresAt) {
+        col.status = 'expired';
+        col.updatedAt = now;
+      }
+    }
+    return this.presentCollection(col);
+  }
+
+  async listCollectorCollections(user: User): Promise<{
+    summary: {
+      currency: string;
+      todayPaidCount: number;
+      todayPaidMinor: number;
+      totalPaidCount: number;
+      totalPaidMinor: number;
+    };
+    collections: CollectorCollectionView[];
+  }> {
+    this.requireCollector(user);
+    const now = this.d.clock.now();
+    const list: CollectorCollection[] = [];
+    let todayPaidCount = 0;
+    let todayPaidMinor = 0n;
+    let totalPaidCount = 0;
+    let totalPaidMinor = 0n;
+
+    for (const col of this.collections.values()) {
+      if (col.collectorUserId !== user.id) continue;
+      if (col.status === 'pending' && now >= col.expiresAt) {
+        col.status = 'expired';
+        col.updatedAt = now;
+      }
+      if (col.status === 'paid') {
+        totalPaidCount += 1;
+        totalPaidMinor += col.originalAmountMinor;
+        if (this.isSameUtcDay(col.paidAt ?? col.createdAt, now)) {
+          todayPaidCount += 1;
+          todayPaidMinor += col.originalAmountMinor;
+        }
+      }
+      list.push(col);
+    }
+
+    list.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    const countryCfg = getCollectorCountryConfig(user.collector.country);
+    return {
+      summary: {
+        currency: countryCfg?.currency ?? 'BRL',
+        todayPaidCount,
+        todayPaidMinor: toSafeNumber(todayPaidMinor),
+        totalPaidCount,
+        totalPaidMinor: toSafeNumber(totalPaidMinor),
+      },
+      collections: list.map((c) => this.presentCollection(c)),
+    };
+  }
+
+  async listBusinessCollections(
+    businessUser: User,
+    filters: { collectorId?: string; country?: string; status?: string; from?: string; to?: string },
+  ): Promise<{
+    totalCopMinor: number;
+    pendingSettlementCount: number;
+    collections: CollectorCollectionView[];
+  }> {
+    this.requireBusiness(businessUser);
+    const fromDate = filters.from ? new Date(filters.from) : null;
+    const toDate = filters.to ? new Date(filters.to) : null;
+
+    const matched: CollectorCollection[] = [];
+    let totalCopMinor = 0n;
+    let pendingSettlementCount = 0;
+
+    for (const col of this.collections.values()) {
+      if (col.companyId !== businessUser.id) continue;
+      if (filters.collectorId && col.collectorUserId !== filters.collectorId) continue;
+      if (filters.country && col.country !== filters.country) continue;
+      if (filters.status && col.status !== filters.status) continue;
+      if (fromDate && !Number.isNaN(fromDate.getTime()) && col.createdAt < fromDate) continue;
+      if (toDate && !Number.isNaN(toDate.getTime()) && col.createdAt > toDate) continue;
+
+      if (col.status === 'paid') totalCopMinor += col.copAmountMinor;
+      if (col.status === 'pending_settlement') pendingSettlementCount += 1;
+      matched.push(col);
+    }
+
+    matched.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return {
+      totalCopMinor: toSafeNumber(totalCopMinor),
+      pendingSettlementCount,
+      collections: matched.map((c) => this.presentCollection(c)),
+    };
+  }
+
+  async retryFailedCollection(businessUser: User, collectionId: string): Promise<CollectorCollectionView> {
+    this.requireBusiness(businessUser);
+    const col = this.collections.get(collectionId);
+    if (!col || col.companyId !== businessUser.id) {
+      throw new AppError('NOT_FOUND', 'Cobro no encontrado');
+    }
+    if (col.status !== 'pending_settlement') {
+      throw new AppError('CONFLICT', 'Este cobro no tiene un tramo pendiente por reintentar');
+    }
+    await this.settlePaidCollection(col, { depositSn: col.depositSn, endToEndId: col.endToEndId });
+    return this.presentCollection(col);
+  }
+
+  // ───────────────────────── Webhook de Foxbit (X-FB-SIGNATURE) ─────────────────────────
+
   async handleFoxbitWebhook(
     rawBody: Buffer | undefined,
     signatureHeader: string | undefined,
     body: unknown,
-  ): Promise<{ ok: true; duplicate?: boolean; processed?: string }> {
+  ): Promise<{ ok: true; duplicate?: boolean; processed?: string; collectionId?: string | null }> {
     const raw = rawBody ?? Buffer.from(JSON.stringify(body ?? {}), 'utf8');
     if (!this.d.foxbit.verifyWebhookSignature(raw, signatureHeader)) {
       this.d.logger.warn({ hasSig: Boolean(signatureHeader) }, 'foxbit webhook invalid X-FB-SIGNATURE');
@@ -661,17 +1270,39 @@ export class CollectorService {
     }
 
     if (webhookType === 'SUB_MEMBER_DEPOSIT' || webhookType.includes('DEPOSIT')) {
-      this.d.logger.info(
-        {
-          eventId: eventId || null,
-          sn: data.sub_member_sn ?? data.sn ?? null,
-          state: data.state ?? data.status ?? null,
-          amount: data.amount ?? null,
-        },
-        'foxbit sub_member deposit webhook received (ready for Phase 2 sweep)',
-      );
+      const state = String(data.state ?? data.status ?? '').toUpperCase();
+      const sn = String(data.sub_member_sn ?? data.sn ?? '');
+      const reqId = String(data.deposit_request_id ?? data.request_id ?? '');
+      const depositSn = data.deposit_sn ? String(data.deposit_sn) : null;
+      const endToEndId = data.end_to_end_id ? String(data.end_to_end_id) : null;
+      const amountNum = data.amount !== undefined ? Number(data.amount) : NaN;
+      const amountMinor = Number.isFinite(amountNum) ? BigInt(Math.round(amountNum * 100)) : null;
+
+      let matched: CollectorCollection | null = null;
+      if (reqId) {
+        const colId = this.collectionByProviderReq.get(reqId);
+        if (colId) matched = this.collections.get(colId) ?? null;
+      }
+      if (!matched && sn) {
+        const users = await this.d.repos.users.listAll();
+        const collector = users.find((u) => u.collector?.foxbitSubMemberSn === sn);
+        if (collector) {
+          for (const col of this.collections.values()) {
+            if (col.collectorUserId !== collector.id) continue;
+            if (col.status !== 'pending' && col.status !== 'pending_settlement') continue;
+            if (amountMinor !== null && col.originalAmountMinor !== amountMinor) continue;
+            matched = col;
+            break;
+          }
+        }
+      }
+
+      if (matched && (state === 'ACCEPTED' || state === 'COMPLETED' || state === 'CONFIRMED')) {
+        await this.settlePaidCollection(matched, { depositSn, endToEndId });
+      }
+
       if (eventId) this.processedWebhookEvents.add(eventId);
-      return { ok: true, processed: 'SUB_MEMBER_DEPOSIT' };
+      return { ok: true, processed: 'SUB_MEMBER_DEPOSIT', collectionId: matched?.id ?? null };
     }
 
     if (eventId) this.processedWebhookEvents.add(eventId);

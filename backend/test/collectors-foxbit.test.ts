@@ -227,4 +227,202 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     expect(meRes.statusCode).toBe(200);
     expect(meRes.json().accountType).toBe('person');
   });
+
+  it('Fase 2: genera PIX 1h con límites, liquida por webhook SUB_MEMBER_DEPOSIT directo a COP de la Empresa sin duplicar, y recupera fallo de tramo', async () => {
+    const env = await makeEnv();
+    const { app, container } = env;
+
+    // 1) Empresa + código + recaudador aprobado (KYC + vínculo con límites R$ 500/cobro, R$ 700/día)
+    const biz = await createApprovedBusiness(env, { legalName: 'Importadora Pacífico SAS', nit: '900888777' });
+    const { companyCode } = (
+      await app.inject({
+        method: 'GET',
+        url: '/v1/business/company-code',
+        headers: { authorization: `Bearer ${biz.accessToken}` },
+      })
+    ).json();
+
+    const reg = (
+      await app.inject({
+        method: 'POST',
+        url: '/v1/collectors/register',
+        payload: {
+          phone: '+5511988880002',
+          email: 'maria.recaudadora@neolatam.com',
+          firstName: 'Maria',
+          lastName: 'Souza',
+          password: 'Password123',
+          country: 'BR',
+          language: 'pt',
+          taxIdNumber: '98765432100',
+          birthDate: '1990-08-20',
+        },
+      })
+    ).json();
+    const collectorToken = reg.accessToken as string;
+    const collectorId = reg.user.id as string;
+    const subMemberSn = reg.collector.foxbitSubMemberSn as string;
+
+    // Antes de aprobar KYC/Empresa → prohibido generar PIX
+    const deniedPix = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/collections/pix',
+      headers: { authorization: `Bearer ${collectorToken}` },
+      payload: { amountBrlMinor: 10_000 },
+    });
+    expect(deniedPix.statusCode).toBe(403);
+
+    // Aprobar KYC vía webhook Foxbit
+    const kycBody = JSON.stringify({
+      event_id: 'evt-f2-kyc-1',
+      webhook_type: 'SUB_MEMBER_KYC',
+      data: { sub_member_sn: subMemberSn, kyc_level: 'VERIFIED_FULL_ACCOUNT' },
+    });
+    const kycSig = createHmac('sha256', 'foxbit-mock-webhook-secret').update(kycBody).digest('hex');
+    await app.inject({
+      method: 'POST',
+      url: '/v1/webhooks/foxbit',
+      headers: { 'content-type': 'application/json', 'x-fb-signature': kycSig },
+      payload: kycBody,
+    });
+
+    // Vincular y aprobar con límite R$ 500 por cobro y R$ 700 diario
+    await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/company/link',
+      headers: { authorization: `Bearer ${collectorToken}` },
+      payload: { companyCode },
+    });
+    await app.inject({
+      method: 'POST',
+      url: `/v1/business/collectors/${collectorId}/approve`,
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+      payload: { limitPerCollectionMinor: 50_000, limitDailyMinor: 70_000 },
+    });
+
+    // Límite por cobro: R$ 600 (> R$ 500) rechazado
+    const overLimit = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/collections/pix',
+      headers: { authorization: `Bearer ${collectorToken}` },
+      payload: { amountBrlMinor: 60_000 },
+    });
+    expect(overLimit.statusCode).toBe(422);
+
+    // 2) Generar cobro PIX válido por R$ 200,00 (20_000 centavos)
+    const pixRes = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/collections/pix',
+      headers: { authorization: `Bearer ${collectorToken}` },
+      payload: { amountBrlMinor: 20_000, idempotencyKey: 'idem-pix-200-brl' },
+    });
+    expect(pixRes.statusCode).toBe(200);
+    const col = pixRes.json();
+    expect(col.status).toBe('pending');
+    expect(col.copyPaste).toContain('BR.GOV.BCB.PIX');
+    expect(col.remainingSeconds).toBeGreaterThan(3500);
+    expect(col.copAmountMinor).toBeGreaterThan(0);
+
+    // Idempotencia: misma clave devuelve exactamente el mismo cobro
+    const pixDup = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/collections/pix',
+      headers: { authorization: `Bearer ${collectorToken}` },
+      payload: { amountBrlMinor: 20_000, idempotencyKey: 'idem-pix-200-brl' },
+    });
+    expect(pixDup.json().id).toBe(col.id);
+
+    // 3) Confirmación de pago por webhook SUB_MEMBER_DEPOSIT → barre a empresa y acredita COP
+    const depBody = JSON.stringify({
+      event_id: 'evt-f2-dep-1',
+      webhook_type: 'SUB_MEMBER_DEPOSIT',
+      data: {
+        sub_member_sn: subMemberSn,
+        deposit_request_id: col.providerRequestId,
+        deposit_sn: 'FBD_999111',
+        end_to_end_id: 'E9999999920261216',
+        amount: '200.00',
+        state: 'ACCEPTED',
+      },
+    });
+    const depSig = createHmac('sha256', 'foxbit-mock-webhook-secret').update(depBody).digest('hex');
+    const depRes = await app.inject({
+      method: 'POST',
+      url: '/v1/webhooks/foxbit',
+      headers: { 'content-type': 'application/json', 'x-fb-signature': depSig },
+      payload: depBody,
+    });
+    expect(depRes.statusCode).toBe(200);
+    expect(depRes.json()).toEqual({ ok: true, processed: 'SUB_MEMBER_DEPOSIT', collectionId: col.id });
+
+    // Reintento del webhook NO duplica acreditación
+    const depRetry = await app.inject({
+      method: 'POST',
+      url: '/v1/webhooks/foxbit',
+      headers: { 'content-type': 'application/json', 'x-fb-signature': depSig },
+      payload: depBody,
+    });
+    expect(depRetry.json().duplicate).toBe(true);
+
+    // Verificar saldo COP de la empresa acreditado exactamente 1 vez y saldo del recaudador = 0
+    const companyWallet = await container.services.ledger.wallet(biz.user.id, 'COP');
+    expect(companyWallet.balanceMinor).toBe(BigInt(col.copAmountMinor));
+    const collectorWallet = await container.services.ledger.wallet(collectorId, 'COP');
+    expect(collectorWallet.balanceMinor).toBe(0n);
+
+    // Historial del recaudador muestra totales pagados
+    const histRes = await app.inject({
+      method: 'GET',
+      url: '/v1/collectors/collections',
+      headers: { authorization: `Bearer ${collectorToken}` },
+    });
+    expect(histRes.statusCode).toBe(200);
+    expect(histRes.json().summary.todayPaidMinor).toBe(20_000);
+    expect(histRes.json().collections[0].status).toBe('paid');
+
+    // 4) Prueba de fallo en tramo (internal_sweep) → queda `pending_settlement` y se recupera con retry sin duplicar
+    const pix2 = (
+      await app.inject({
+        method: 'POST',
+        url: '/v1/collectors/collections/pix',
+        headers: { authorization: `Bearer ${collectorToken}` },
+        payload: { amountBrlMinor: 15_000, idempotencyKey: 'idem-pix-150-brl' },
+      })
+    ).json();
+
+    const mockFoxbit = container.deps.foxbit as import('../src/adapters/foxbit/mock.js').MockFoxbitGateway;
+    mockFoxbit.failNextInternalTransfer = true;
+    mockFoxbit.simulateDepositPaid(pix2.providerRequestId, 'FBD_FAIL_1', 'E_FAIL_1');
+
+    // Poll detecta pago pero falla barrido → pending_settlement con motivo visible
+    const pollFail = await app.inject({
+      method: 'GET',
+      url: `/v1/collectors/collections/${pix2.id}`,
+      headers: { authorization: `Bearer ${collectorToken}` },
+    });
+    expect(pollFail.statusCode).toBe(200);
+    expect(pollFail.json().status).toBe('pending_settlement');
+    expect(pollFail.json().failedLeg).toBe('internal_sweep');
+    expect(pollFail.json().failureReason).toContain('temporary failure');
+
+    // Empresa ve el cobro en pending_settlement y ejecuta retry → ahora queda paid y acredita COP
+    const bizCols = await app.inject({
+      method: 'GET',
+      url: '/v1/business/collections?status=pending_settlement',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+    });
+    expect(bizCols.json().pendingSettlementCount).toBe(1);
+
+    const retryRes = await app.inject({
+      method: 'POST',
+      url: `/v1/business/collections/${pix2.id}/retry`,
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+    });
+    expect(retryRes.statusCode).toBe(200);
+    expect(retryRes.json().status).toBe('paid');
+    expect(retryRes.json().failedLeg).toBeNull();
+
+    const companyWalletAfter = await container.services.ledger.wallet(biz.user.id, 'COP');
+    expect(companyWalletAfter.balanceMinor).toBe(BigInt(col.copAmountMinor) + BigInt(pix2.copAmountMinor));
+  });
 });

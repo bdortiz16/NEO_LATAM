@@ -1,6 +1,6 @@
 /** Entidades de dominio (persistencia: ver db/schema.sql). Montos en unidades menores (bigint). */
 
-import type { AccountType, SupportedCountryCode } from '../providers/types.js';
+import type { AccountType, CollectionCurrency, OperationLegTrace, ProviderId, SupportedCountryCode } from '../providers/types.js';
 
 export type Currency = 'COP' | 'BRL';
 export const CURRENCIES: readonly Currency[] = ['COP', 'BRL'];
@@ -10,6 +10,41 @@ export type Tier = 'basic' | 'full';
 
 export type CollectorLanguage = 'es' | 'pt';
 export type CollectorLinkStatus = 'unlinked' | 'pending_approval' | 'approved' | 'blocked';
+export type CollectorCollectionStatus = 'pending' | 'paid' | 'expired' | 'returned' | 'pending_settlement';
+
+export interface CollectorCollection {
+  id: string;
+  idempotencyKey: string;
+  collectorUserId: string;
+  collectorName: string;
+  companyId: string;
+  companyName: string;
+  country: Exclude<SupportedCountryCode, 'CO'>;
+  originalCurrency: CollectionCurrency;
+  originalAmountMinor: bigint;
+  /** Tasa aplicada (COP por 1 unidad de moneda original). */
+  appliedRate: number;
+  appliedRateScaled: bigint;
+  copAmountMinor: bigint;
+  feeMinor: bigint;
+  status: CollectorCollectionStatus;
+  provider: ProviderId;
+  providerRequestId: string;
+  qrCode: string | null;
+  copyPaste: string | null;
+  expiresAt: Date;
+  paidAt: Date | null;
+  depositSn: string | null;
+  endToEndId: string | null;
+  sweepTransferId: string | null;
+  companyTransactionId: string | null;
+  rejectionReason: string | null;
+  failedLeg: OperationLegTrace['leg'] | null;
+  failureReason: string | null;
+  legs: OperationLegTrace[];
+  createdAt: Date;
+  updatedAt: Date;
+}
 
 export interface CollectorAddress {
   zipCode: string;

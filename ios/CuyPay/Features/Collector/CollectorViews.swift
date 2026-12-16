@@ -1,3 +1,5 @@
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 
@@ -335,6 +337,15 @@ struct CollectorHomeView: View {
     @State private var isLinking = false
     @State private var isSyncingKyc = false
 
+    // Fase 2: Cobros PIX (QR 1h + contador + estado en tiempo real + historial)
+    @State private var amountInput = ""
+    @State private var isGeneratingPix = false
+    @State private var activeCollection: CollectorCollectionItem?
+    @State private var collections: [CollectorCollectionItem] = []
+    @State private var summary: CollectorCollectionsSummary?
+    @State private var copiedPix = false
+    @State private var nowTick = Date()
+
     private var isPt: Bool { (collector?.language ?? "es") == "pt" }
 
     var body: some View {
@@ -354,9 +365,15 @@ struct CollectorHomeView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 40)
                         } else if let c = collector {
+                            if c.permissions.canCollect {
+                                pixGeneratorCard(c)
+                                collectorTotalsAndHistoryCard
+                            }
                             kycCard(c)
                             companyLinkCard(c)
-                            collectionStatusCard(c)
+                            if !c.permissions.canCollect {
+                                collectionStatusCard(c)
+                            }
                         }
                     }
                     .padding(20)
@@ -365,6 +382,9 @@ struct CollectorHomeView: View {
             }
             .navigationBarHidden(true)
             .task { await loadCollector() }
+            .task(id: activeCollection?.id) {
+                await pollActiveCollectionLoop()
+            }
         }
     }
 
@@ -568,36 +588,310 @@ struct CollectorHomeView: View {
         .neoSurface(cornerRadius: 22)
     }
 
-    private func collectionStatusCard(_ c: CollectorMeResponse) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(
-                isPt ? "Cobranças PIX" : "Cobros PIX",
-                systemImage: c.permissions.canCollect ? "qrcode" : "lock.fill"
-            )
-            .font(.headline)
-            .foregroundStyle(Theme.ink)
-
-            if c.permissions.canCollect {
-                Text(
-                    isPt
-                        ? "Sua conta está liberada! O gerador de PIX (QR de 1 hora + histórico de cobranças) será ativado na Fase 2."
-                        : "¡Tu cuenta está habilitada! El generador de PIX (QR de 1 hora + historial de cobros) se activará en Fase 2."
+    private func pixGeneratorCard(_ c: CollectorMeResponse) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label(
+                    isPt ? "Gerar PIX (Foxbit)" : "Generar PIX (Foxbit)",
+                    systemImage: "qrcode"
                 )
-                .font(.footnote)
-                .foregroundStyle(Theme.spruce)
+                .font(.headline)
+                .foregroundStyle(Theme.ink)
+                Spacer()
+                if let active = activeCollection {
+                    statusPill(text: collectionStatusLabel(active.status), color: collectionStatusColor(active.status))
+                }
+            }
+
+            if let active = activeCollection {
+                let remaining = max(0, Int(active.expiresAt.timeIntervalSince(nowTick)))
+                VStack(spacing: 14) {
+                    Text(formatBrl(active.originalAmountMinor))
+                        .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
+                        .foregroundStyle(Theme.ink)
+                        .monospacedDigit()
+
+                    if active.status == "pending" && remaining > 0 {
+                        if let payload = active.qrCode ?? active.copyPaste, let qrImage = renderQRCode(payload) {
+                            Image(uiImage: qrImage)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 210, height: 210)
+                                .padding(12)
+                                .background(Color.white, in: .rect(cornerRadius: 18))
+                        }
+
+                        HStack(spacing: 6) {
+                            Image(systemName: "timer")
+                                .foregroundStyle(.orange)
+                            Text(
+                                isPt
+                                    ? "Vence em \(formatCountdown(remaining))"
+                                    : "Vence en \(formatCountdown(remaining))"
+                            )
+                            .font(.subheadline.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(.orange)
+                        }
+
+                        if let copyPaste = active.copyPaste {
+                            VStack(spacing: 10) {
+                                Text(copyPaste)
+                                    .font(.caption.monospaced())
+                                    .lineLimit(2)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                                    .background(Color.white.opacity(0.8), in: .rect(cornerRadius: 12))
+
+                                HStack(spacing: 10) {
+                                    Button {
+                                        UIPasteboard.general.string = copyPaste
+                                        copiedPix = true
+                                    } label: {
+                                        Label(
+                                            copiedPix
+                                                ? (isPt ? "Copiado!" : "¡Copiado!")
+                                                : (isPt ? "Copiar código PIX" : "Copiar código PIX"),
+                                            systemImage: copiedPix ? "checkmark" : "doc.on.doc"
+                                        )
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                        .background(Theme.blueSolid, in: .rect(cornerRadius: 12))
+                                    }
+
+                                    ShareLink(item: copyPaste) {
+                                        Label(isPt ? "Compartilhar" : "Compartir", systemImage: "square.and.arrow.up")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Theme.blueSolid)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 11)
+                                            .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 12))
+                                    }
+                                }
+                            }
+                        }
+                    } else if active.status == "paid" {
+                        VStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 44))
+                                .foregroundStyle(Theme.spruce)
+                            Text(
+                                isPt
+                                    ? "Pagamento confirmado e enviado automaticamente para \(active.companyName)!"
+                                    : "¡Pago confirmado y enviado automáticamente a \(active.companyName)!"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.spruce)
+                            .multilineTextAlignment(.center)
+                        }
+                        .padding(.vertical, 8)
+                    } else {
+                        Text(
+                            active.rejectionReason
+                                ?? (isPt ? "QR PIX expirado. Gere um novo código." : "El QR PIX venció. Genera uno nuevo.")
+                        )
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                    }
+
+                    Button {
+                        activeCollection = nil
+                        copiedPix = false
+                    } label: {
+                        Label(
+                            isPt ? "Gerar novo PIX" : "Generar nuevo PIX",
+                            systemImage: "arrow.clockwise"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.blueSolid)
+                    }
+                    .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity)
             } else {
                 Text(
                     isPt
-                        ? "Conclua o KYC na Foxbit e aguarde a aprovação da empresa para gerar cobranças. Contas de arrecadador não podem transferir nem sacar."
-                        : "Completa el KYC en Foxbit y espera la aprobación de la empresa para generar cobros. Las cuentas de recaudador no pueden transferir ni retirar."
+                        ? "Digite o valor em reais (BRL). O pagamento deve ser feito da sua conta pessoal (mesmo CPF) e vai automaticamente para \(c.companyName ?? "sua empresa")."
+                        : "Ingresa el valor en reales (BRL). El pago debe salir de tu cuenta personal (mismo CPF) y pasa automáticamente a \(c.companyName ?? "tu empresa")."
                 )
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    Text("R$")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(Theme.ink)
+                    TextField("100.00", text: $amountInput)
+                        .keyboardType(.decimalPad)
+                        .font(.title3.weight(.bold))
+                        .monospacedDigit()
+                }
+                .padding(14)
+                .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+
+                PrimaryButton(
+                    title: LocalizedStringKey(isPt ? "Gerar QR PIX (1 hora)" : "Generar QR PIX (1 hora)"),
+                    systemImage: "qrcode",
+                    isLoading: isGeneratingPix,
+                    isEnabled: parsedAmountMinor >= 100
+                ) {
+                    Task { await generatePix() }
+                }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neoSurface(cornerRadius: 22)
+    }
+
+    private var collectorTotalsAndHistoryCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(isPt ? "Resumo de cobranças" : "Resumen de cobros")
+                .font(.headline)
+                .foregroundStyle(Theme.ink)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(isPt ? "Hoje" : "Hoy")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(formatBrl(summary?.todayPaidMinor ?? 0))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(Theme.ink)
+                    Text("\(summary?.todayPaidCount ?? 0) \(isPt ? "pagos" : "pagados")")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.white.opacity(0.7), in: .rect(cornerRadius: 14))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(isPt ? "Total arrecadado" : "Total recaudado")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(formatBrl(summary?.totalPaidMinor ?? 0))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(Theme.spruce)
+                    Text("\(summary?.totalPaidCount ?? 0) \(isPt ? "pagos" : "pagados")")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Theme.spruce.opacity(0.08), in: .rect(cornerRadius: 14))
+            }
+
+            if collections.isEmpty {
+                Text(isPt ? "Nenhuma cobrança gerada ainda." : "Aún no has generado cobros.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(collections.prefix(15)) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(formatBrl(item.originalAmountMinor))
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Theme.ink)
+                                Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            statusPill(
+                                text: collectionStatusLabel(item.status),
+                                color: collectionStatusColor(item.status)
+                            )
+                        }
+                        .padding(10)
+                        .background(Color.white.opacity(0.65), in: .rect(cornerRadius: 12))
+                        .onTapGesture {
+                            if item.status == "pending" {
+                                activeCollection = item
+                                copiedPix = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: 22)
+    }
+
+    private func collectionStatusCard(_ c: CollectorMeResponse) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(
+                isPt ? "Cobranças PIX" : "Cobros PIX",
+                systemImage: "lock.fill"
+            )
+            .font(.headline)
+            .foregroundStyle(Theme.ink)
+
+            Text(
+                isPt
+                    ? "Conclua o KYC na Foxbit e aguarde a aprovação da empresa para gerar cobranças. Contas de arrecadador não podem transferir nem sacar."
+                    : "Completa el KYC en Foxbit y espera la aprobación de la empresa para generar cobros. Las cuentas de recaudador no pueden transferir ni retirar."
+            )
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: 22)
+    }
+
+    private var parsedAmountMinor: Int64 {
+        let normalized = amountInput.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let val = Double(normalized), val > 0 else { return 0 }
+        return Int64((val * 100.0).rounded())
+    }
+
+    private func formatBrl(_ minor: Int64) -> String {
+        String(format: "R$ %.2f", Double(minor) / 100.0)
+    }
+
+    private func formatCountdown(_ totalSeconds: Int) -> String {
+        let m = totalSeconds / 60
+        let s = totalSeconds % 60
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    private func renderQRCode(_ text: String) -> UIImage? {
+        let context = CIContext()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
+    private func collectionStatusLabel(_ status: String) -> String {
+        switch status {
+        case "paid": return isPt ? "Pago" : "Pagado"
+        case "expired": return isPt ? "Expirado" : "Vencido"
+        case "returned": return isPt ? "Devolvido" : "Devuelto"
+        case "pending_settlement": return isPt ? "Em liquidação" : "En liquidación"
+        default: return isPt ? "Pendente" : "Pendiente"
+        }
+    }
+
+    private func collectionStatusColor(_ status: String) -> Color {
+        switch status {
+        case "paid": return Theme.spruce
+        case "expired", "returned": return .red
+        default: return .orange
+        }
     }
 
     private func statusPill(text: String, color: Color) -> some View {
@@ -639,10 +933,64 @@ struct CollectorHomeView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            collector = try await app.api.collectorMe()
+            let me = try await app.api.collectorMe()
+            collector = me
+            if me.permissions.canCollect {
+                let res = try await app.api.collectorCollections()
+                summary = res.summary
+                collections = res.collections
+                if activeCollection == nil, let pending = res.collections.first(where: { $0.status == "pending" }) {
+                    activeCollection = pending
+                }
+            }
             errorMessage = nil
         } catch {
             errorMessage = error.userMessage
+        }
+    }
+
+    private func generatePix() async {
+        let minor = parsedAmountMinor
+        guard minor >= 100 else { return }
+        isGeneratingPix = true
+        errorMessage = nil
+        copiedPix = false
+        defer { isGeneratingPix = false }
+        do {
+            let item = try await app.api.createCollectorPix(amountBrlMinor: minor)
+            activeCollection = item
+            amountInput = ""
+            let res = try await app.api.collectorCollections()
+            summary = res.summary
+            collections = res.collections
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func pollActiveCollectionLoop() async {
+        guard let activeId = activeCollection?.id else { return }
+        var ticks = 0
+        while !Task.isCancelled {
+            nowTick = Date()
+            if ticks > 0 && ticks % 4 == 0 {
+                if let current = activeCollection, current.id == activeId, current.status == "pending" {
+                    if let updated = try? await app.api.collectorCollection(id: activeId) {
+                        activeCollection = updated
+                        if updated.status != "pending" {
+                            if let res = try? await app.api.collectorCollections() {
+                                summary = res.summary
+                                collections = res.collections
+                            }
+                            break
+                        }
+                    }
+                } else {
+                    break
+                }
+            }
+            ticks += 1
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 

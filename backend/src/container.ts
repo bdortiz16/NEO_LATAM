@@ -300,7 +300,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
   const deposits = new DepositService(deps, ledger, limits, mutex);
   const authService = new AuthService(deps);
   const business = new BusinessService(deps, authService, ledger, deposits, audit);
-  const collectors = new CollectorService(deps, authService, audit);
+  const collectors = new CollectorService(deps, authService, audit, ledger, push, mutex);
   const transfers = new TransferService(deps, ledger, limits, beneficiaries, idempotency, mutex);
   transfers.onCollectionEvent = (evt) => business.handleCollectionWebhook(evt);
 

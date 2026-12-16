@@ -1488,3 +1488,64 @@ struct CompanyCodeLookupResponse: Codable, Hashable, Sendable {
 struct CollectorLanguageRequest: Encodable, Sendable {
     var language: String
 }
+
+// MARK: - Cobros PIX de Recaudadores (Fase 2)
+
+struct CreateCollectorPixRequest: Encodable, Sendable {
+    var amountBrlMinor: Int64
+    var idempotencyKey: String?
+}
+
+struct CollectorCollectionLeg: Codable, Hashable, Sendable {
+    var leg: String
+    var provider: String
+    var providerReference: String?
+    var status: String
+    var failureReason: String?
+    var updatedAt: Date
+}
+
+struct CollectorCollectionItem: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var collectorUserId: String
+    var collectorName: String
+    var companyId: String
+    var companyName: String
+    var country: String
+    var originalCurrency: String
+    var originalAmountMinor: Int64
+    var appliedRate: Double
+    var copAmountMinor: Int64
+    var feeMinor: Int64
+    var status: String
+    var provider: String
+    var providerRequestId: String
+    var qrCode: String?
+    var copyPaste: String?
+    var expiresAt: Date
+    var remainingSeconds: Int
+    var paidAt: Date?
+    var depositSn: String?
+    var endToEndId: String?
+    var sweepTransferId: String?
+    var companyTransactionId: String?
+    var rejectionReason: String?
+    var failedLeg: String?
+    var failureReason: String?
+    var legs: [CollectorCollectionLeg]
+    var createdAt: Date
+    var updatedAt: Date
+}
+
+struct CollectorCollectionsSummary: Codable, Hashable, Sendable {
+    var currency: String
+    var todayPaidCount: Int
+    var todayPaidMinor: Int64
+    var totalPaidCount: Int
+    var totalPaidMinor: Int64
+}
+
+struct CollectorCollectionsResponse: Codable, Hashable, Sendable {
+    var summary: CollectorCollectionsSummary
+    var collections: [CollectorCollectionItem]
+}

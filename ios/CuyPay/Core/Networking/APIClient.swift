@@ -637,6 +637,19 @@ actor APIClient: CuyPayAPI {
     func updateCollectorLanguage(_ language: String) async throws -> CollectorMeResponse {
         try await send(try .put("/collectors/language", body: CollectorLanguageRequest(language: language)))
     }
+
+    func createCollectorPix(amountBrlMinor: Int64, idempotencyKey: String? = nil) async throws -> CollectorCollectionItem {
+        let body = CreateCollectorPixRequest(amountBrlMinor: amountBrlMinor, idempotencyKey: idempotencyKey)
+        return try await send(try .post("/collectors/collections/pix", body: body))
+    }
+
+    func collectorCollections() async throws -> CollectorCollectionsResponse {
+        try await send(.get("/collectors/collections"))
+    }
+
+    func collectorCollection(id: String) async throws -> CollectorCollectionItem {
+        try await send(.get("/collectors/collections/\(id)"))
+    }
 }
 
 private struct EmptyPixRequest: Encodable {}
