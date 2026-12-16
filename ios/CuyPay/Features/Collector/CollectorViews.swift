@@ -240,8 +240,8 @@ struct CollectorRegistrationView: View {
                             .foregroundStyle(Theme.ink)
                         Text(
                             isPt
-                                ? "1) Escolha o país e se é Pessoa Física ou Empresa, 2) crie sua conta com e-mail Gmail e senha, 3) conclua a verificação Sumsub e o questionário de origem de fundos."
-                                : "1) Elige el país del recaudo y si eres Persona o Empresa, 2) crea tu cuenta con correo Gmail y contraseña, 3) completa Sumsub y el cuestionario de origen de fondos."
+                                ? "1) Escolha o país e se é Pessoa Física ou Empresa, 2) crie sua conta com e-mail e senha, 3) conclua a verificação Sumsub e o questionário de origem de fundos."
+                                : "1) Elige el país del recaudo y si eres Persona o Empresa, 2) crea tu cuenta con correo electrónico y contraseña, 3) completa Sumsub y el cuestionario de origen de fondos."
                         )
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -275,13 +275,13 @@ struct CollectorRegistrationView: View {
                         .pickerStyle(.segmented)
                     }
 
-                    // Paso 3: Cuenta por correo Gmail + contraseña
+                    // Paso 3: Cuenta por correo electrónico + contraseña
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(isPt ? "3. Conta de acesso (e-mail Gmail)" : "3. Cuenta de acceso (correo Gmail)")
+                        Text(isPt ? "3. Conta de acesso (e-mail)" : "3. Cuenta de acceso (correo electrónico)")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(Theme.ink)
 
-                        fieldRow("Correo Gmail (ej. nombre@gmail.com)", text: $email, keyboard: .emailAddress, autocap: .never)
+                        fieldRow(isPt ? "E-mail" : "Correo electrónico", text: $email, keyboard: .emailAddress, autocap: .never)
                         SecureField(isPt ? "Criar senha (mín. 6 caracteres)" : "Crear contraseña (mín. 6 caracteres)", text: $password)
                             .padding(14)
                             .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))

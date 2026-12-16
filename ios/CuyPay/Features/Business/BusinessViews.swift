@@ -71,8 +71,8 @@ struct BusinessAuthView: View {
                                 .foregroundStyle(Theme.ink)
                             Text(
                                 mode == .signup
-                                    ? "Solo empresas colombianas (NIT). Ingresa con tu correo Gmail y crea una contraseña; luego completarás la verificación KYB en Sumsub y origen de fondos."
-                                    : "Ingresa con tu correo Gmail y contraseña de tu cuenta empresarial."
+                                    ? "Solo empresas colombianas (NIT). Regístrate con tu correo electrónico y crea una contraseña; luego completarás la verificación KYB en Sumsub y origen de fondos."
+                                    : "Ingresa con tu correo electrónico y contraseña de tu cuenta empresarial."
                             )
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -139,7 +139,7 @@ struct BusinessAuthView: View {
                 field("Número de documento", text: $representativeDocNumber, keyboard: .numberPad, autocap: .never)
             }
 
-            field("Correo Gmail corporativo", text: $email, keyboard: .emailAddress, autocap: .never)
+            field("Correo electrónico corporativo", text: $email, keyboard: .emailAddress, autocap: .never)
             field("Celular de contacto (+57...)", text: $phone, keyboard: .phonePad, autocap: .never)
 
             SecureField("Crea una contraseña (mín. 8 caracteres)", text: $password)
@@ -150,7 +150,7 @@ struct BusinessAuthView: View {
 
     private var loginFields: some View {
         VStack(spacing: 12) {
-            field("Correo Gmail de la empresa", text: $email, keyboard: .emailAddress, autocap: .never)
+            field("Correo electrónico de la empresa", text: $email, keyboard: .emailAddress, autocap: .never)
             SecureField("Contraseña", text: $password)
                 .padding(14)
                 .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
