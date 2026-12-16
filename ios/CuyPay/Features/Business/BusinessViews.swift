@@ -296,10 +296,11 @@ struct BusinessHomeView: View {
     // Tarjetas superpuestas (Apple Wallet): "blue" = azul delante sobre blanca, "white" = blanca delante sobre azul
     @State private var frontPocket: String = "blue"
 
-    // Selector de bolsillo al pulsar "Transferir"
+    // Selector de bolsillo al pulsar "Transferir" y confirmación al salir
     @State private var showTransferPocketPicker = false
     @State private var showBrebTransferSheet = false
     @State private var showRecaudoDispersionSheet = false
+    @State private var showLogoutConfirm = false
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -327,6 +328,14 @@ struct BusinessHomeView: View {
         }
         .tint(Theme.blueSolid)
         .task { await loadAll() }
+        .alert("¿Salir de tu cuenta?", isPresented: $showLogoutConfirm) {
+            Button("Cancelar", role: .cancel) {}
+            Button("Salir", role: .destructive) {
+                Task { await app.logout() }
+            }
+        } message: {
+            Text("Volverás a la pantalla de cuentas guardadas. Podrás volver a entrar con Face ID cuando quieras.")
+        }
         .alert("¿Regenerar código de empresa?", isPresented: $showRegenerateAlert) {
             Button("Cancelar", role: .cancel) {}
             Button("Regenerar", role: .destructive) {
@@ -513,36 +522,44 @@ struct BusinessHomeView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 40)
                         } else {
-                            // Tarjetas superpuestas estilo Wallet: Blanca arriba, Azul sobre la blanca (toca cualquiera para traerla al frente)
+                            // Tarjetas superpuestas estilo Wallet con animación 3D fluida (Blanca = Cuenta Bre-B, Azul = Recaudo LATAM)
                             ZStack(alignment: .top) {
-                                if frontPocket == "blue" {
-                                    monoPocketCard
-                                        .scaleEffect(0.97, anchor: .top)
-                                        .onTapGesture {
-                                            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                                monoPocketCard
+                                    .scaleEffect(frontPocket == "white" ? 1.0 : 0.96, anchor: .top)
+                                    .rotation3DEffect(
+                                        .degrees(frontPocket == "white" ? 0 : -4),
+                                        axis: (x: 1, y: 0, z: 0),
+                                        perspective: 0.6
+                                    )
+                                    .offset(y: frontPocket == "white" ? 90 : 0)
+                                    .zIndex(frontPocket == "white" ? 2 : 1)
+                                    .onTapGesture {
+                                        if frontPocket != "white" {
+                                            withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
                                                 frontPocket = "white"
                                             }
                                         }
-                                        .zIndex(0)
+                                    }
 
-                                    recaudoPocketCard
-                                        .padding(.top, 92)
-                                        .zIndex(1)
-                                } else {
-                                    recaudoPocketCard
-                                        .scaleEffect(0.97, anchor: .top)
-                                        .onTapGesture {
-                                            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                                recaudoPocketCard
+                                    .scaleEffect(frontPocket == "blue" ? 1.0 : 0.96, anchor: .top)
+                                    .rotation3DEffect(
+                                        .degrees(frontPocket == "blue" ? 0 : -4),
+                                        axis: (x: 1, y: 0, z: 0),
+                                        perspective: 0.6
+                                    )
+                                    .offset(y: frontPocket == "blue" ? 90 : 0)
+                                    .zIndex(frontPocket == "blue" ? 2 : 1)
+                                    .onTapGesture {
+                                        if frontPocket != "blue" {
+                                            withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
                                                 frontPocket = "blue"
                                             }
                                         }
-                                        .zIndex(0)
-
-                                    monoPocketCard
-                                        .padding(.top, 92)
-                                        .zIndex(1)
-                                }
+                                    }
                             }
+                            .padding(.bottom, 90)
+                            .sensoryFeedback(.selection, trigger: frontPocket)
 
                             // Botón Transferir → pregunta desde qué bolsillo desea enviar
                             PrimaryButton(
@@ -660,22 +677,13 @@ struct BusinessHomeView: View {
                 )
             }
             Button {
-                Task { await app.openAccountSwitcher() }
-            } label: {
-                Image(systemName: "person.2.circle")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.blueSolid)
-                    .padding(8)
-                    .background(Theme.blueSolid.opacity(0.10), in: .circle)
-            }
-            Button {
-                Task { await app.logout() }
+                showLogoutConfirm = true
             } label: {
                 Image(systemName: "rectangle.portrait.and.arrow.right")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(8)
-                    .background(Color.white.opacity(0.8), in: .circle)
+                    .background(Color.white.opacity(0.85), in: .circle)
             }
         }
     }
