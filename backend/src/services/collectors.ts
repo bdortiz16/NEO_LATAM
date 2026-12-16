@@ -140,6 +140,23 @@ export interface CollectorCollectionView {
   updatedAt: string;
 }
 
+export interface BusinessDispersionView {
+  id: string;
+  companyUserId: string;
+  amountMinor: number;
+  currency: 'COP';
+  destinationAccount: string;
+  destinationHolderName: string;
+  reference: string;
+  provider: string;
+  providerReference: string | null;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  failureReason: string | null;
+  transactionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export class CollectorService {
   /** Deduplicación de webhooks de Foxbit por `event_id` (evita doble procesamiento ante reintentos). */
   private readonly processedWebhookEvents = new Set<string>();
@@ -149,6 +166,9 @@ export class CollectorService {
   private readonly collectionByIdempotency = new Map<string, string>();
   /** Índice por `providerRequestId` (Foxbit deposit_request id). */
   private readonly collectionByProviderReq = new Map<string, string>();
+  /** Almacén de dispersiones COP de Empresas (vía CopDispersorProvider, nunca Mono). */
+  private readonly dispersions = new Map<string, BusinessDispersionView>();
+  private readonly dispersionByIdempotency = new Map<string, string>();
 
   constructor(
     private readonly d: ServiceDeps,
@@ -1227,6 +1247,221 @@ export class CollectorService {
     }
     await this.settlePaidCollection(col, { depositSn: col.depositSn, endToEndId: col.endToEndId });
     return this.presentCollection(col);
+  }
+
+  // ───────────────────────── Fase 4: Exportación CSV + Dispersiones COP (CopDispersorProvider) ─────────────────────────
+
+  private csvCell(v: unknown): string {
+    const s = v == null ? '' : String(v);
+    if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  }
+
+  async exportBusinessCollectionsCsv(
+    businessUser: User,
+    filters: { collectorId?: string; country?: string; status?: string; from?: string; to?: string },
+  ): Promise<string> {
+    const { collections } = await this.listBusinessCollections(businessUser, filters);
+    const header = [
+      'id',
+      'fecha',
+      'recaudador',
+      'pais',
+      'moneda_origen',
+      'monto_origen',
+      'tasa_aplicada',
+      'monto_cop',
+      'estado',
+      'proveedor',
+      'referencia_pago',
+      'referencia_barrido',
+      'tramo_fallido',
+      'motivo_fallo',
+    ].join(',');
+    const rows = collections.map((c) =>
+      [
+        c.id,
+        c.createdAt,
+        c.collectorName,
+        c.country,
+        c.originalCurrency,
+        (c.originalAmountMinor / 100).toFixed(2),
+        c.appliedRate.toFixed(4),
+        (c.copAmountMinor / 100).toFixed(2),
+        c.status,
+        c.provider,
+        c.endToEndId ?? c.depositSn ?? c.providerRequestId,
+        c.sweepTransferId ?? '',
+        c.failedLeg ?? '',
+        c.failureReason ?? '',
+      ]
+        .map((v) => this.csvCell(v))
+        .join(','),
+    );
+    return [header, ...rows].join('\r\n');
+  }
+
+  async listBusinessDispersions(businessUser: User): Promise<{
+    dispersorProvider: string;
+    dispersorConfigured: boolean;
+    items: BusinessDispersionView[];
+  }> {
+    this.requireBusiness(businessUser);
+    const items = Array.from(this.dispersions.values())
+      .filter((d) => d.companyUserId === businessUser.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return {
+      dispersorProvider: this.d.copDispersor.providerId,
+      dispersorConfigured: this.d.copDispersor.configured,
+      items,
+    };
+  }
+
+  /**
+   * Ejecuta una transferencia / dispersión COP para una Empresa exclusivamente por `CopDispersorProvider`
+   * (NUNCA por Mono). Protegida con idempotencia, doble partida y auditoría.
+   */
+  async createBusinessDispersion(
+    businessUser: User,
+    input: {
+      destinationAccount: string;
+      destinationHolderName: string;
+      amountCopMinor: number;
+      reference?: string;
+      idempotencyKey?: string;
+    },
+  ): Promise<BusinessDispersionView> {
+    this.requireBusiness(businessUser);
+    if (!this.d.copDispersor.configured) {
+      throw new AppError(
+        'PROVIDER_ERROR',
+        'El dispersor COP para empresas aún no está configurado. Define el proveedor para activar dispersiones.',
+        { provider: this.d.copDispersor.providerId },
+      );
+    }
+
+    const amountMinor = BigInt(input.amountCopMinor);
+    if (amountMinor <= 0n) {
+      throw new AppError('VALIDATION_ERROR', 'El monto de la transferencia debe ser mayor a cero');
+    }
+
+    const now = this.d.clock.now();
+    const idemKey = input.idempotencyKey?.trim() || `disp_${businessUser.id}_${now.getTime()}_${randomBytes(4).toString('hex')}`;
+    const composite = `${businessUser.id}:${idemKey}`;
+    const existingId = this.dispersionByIdempotency.get(composite);
+    if (existingId) {
+      const existing = this.dispersions.get(existingId);
+      if (existing) return existing;
+    }
+
+    return this.mutex.run(`biz_disp:${businessUser.id}`, async () => {
+      const wallet = await this.ledger.wallet(businessUser.id, 'COP');
+      if (wallet.availableMinor < amountMinor) {
+        throw new AppError('INSUFFICIENT_FUNDS', 'Saldo disponible insuficiente en COP para realizar esta dispersión');
+      }
+
+      const id = newId('dsp', now);
+      const txnId = newId('txn', now);
+      const ref = input.reference?.trim() || `Dispersión ${id}`;
+
+      await this.ledger.hold(businessUser.id, 'COP', amountMinor, txnId);
+
+      const res = await this.d.copDispersor.disperseCop({
+        idempotencyKey: idemKey,
+        companyUserId: businessUser.id,
+        amountMinor,
+        destinationAccount: input.destinationAccount.trim(),
+        destinationHolderName: input.destinationHolderName.trim(),
+        reference: ref,
+      });
+
+      if (res.status === 'failed') {
+        await this.ledger.releaseHold(businessUser.id, 'COP', amountMinor, txnId);
+        const failedView: BusinessDispersionView = {
+          id,
+          companyUserId: businessUser.id,
+          amountMinor: toSafeNumber(amountMinor),
+          currency: 'COP',
+          destinationAccount: input.destinationAccount.trim(),
+          destinationHolderName: input.destinationHolderName.trim(),
+          reference: ref,
+          provider: res.provider,
+          providerReference: res.providerReference || null,
+          status: 'failed',
+          failureReason: res.failureReason ?? 'Error al dispersar en COP',
+          transactionId: null,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        };
+        this.dispersions.set(id, failedView);
+        this.dispersionByIdempotency.set(composite, id);
+        await this.recordUserAudit(
+          businessUser,
+          'business.cop_dispersion_failed',
+          'business_dispersion',
+          id,
+          failedView.failureReason,
+          null,
+          failedView,
+        );
+        return failedView;
+      }
+
+      await this.ledger.settleHold(businessUser.id, 'COP', amountMinor, 0n, txnId);
+      const txn: Transaction = {
+        id: txnId,
+        userId: businessUser.id,
+        type: 'transfer',
+        direction: 'out',
+        currency: 'COP',
+        amountMinor,
+        feeMinor: 0n,
+        status: res.status === 'completed' ? 'completed' : 'pending',
+        title: input.destinationHolderName.trim(),
+        subtitle: `Dispersión COP · ${res.provider}`,
+        description: ref,
+        conversion: null,
+        beneficiaryId: null,
+        quoteId: null,
+        providerRef: res.providerReference || id,
+        flagged: false,
+        failureReason: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await this.d.repos.transactions.create(txn);
+
+      const view: BusinessDispersionView = {
+        id,
+        companyUserId: businessUser.id,
+        amountMinor: toSafeNumber(amountMinor),
+        currency: 'COP',
+        destinationAccount: input.destinationAccount.trim(),
+        destinationHolderName: input.destinationHolderName.trim(),
+        reference: ref,
+        provider: res.provider,
+        providerReference: res.providerReference || null,
+        status: res.status,
+        failureReason: null,
+        transactionId: txn.id,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      };
+      this.dispersions.set(id, view);
+      this.dispersionByIdempotency.set(composite, id);
+
+      await this.recordUserAudit(
+        businessUser,
+        'business.cop_dispersion_executed',
+        'business_dispersion',
+        id,
+        `Dispersión COP a ${view.destinationHolderName}`,
+        null,
+        view,
+      );
+
+      return view;
+    });
   }
 
   // ───────────────────────── Webhook de Foxbit (X-FB-SIGNATURE) ─────────────────────────

@@ -293,6 +293,14 @@ struct BusinessHomeView: View {
             collectionsTab
                 .tabItem { Label("Cobros", systemImage: "list.bullet.rectangle.portrait.fill") }
                 .tag(2)
+
+            BusinessDispersionsTabView()
+                .tabItem { Label("Transferir", systemImage: "paperplane.fill") }
+                .tag(3)
+
+            BusinessManagementHubView()
+                .tabItem { Label("Gestión", systemImage: "square.grid.2x2.fill") }
+                .tag(4)
         }
         .tint(Theme.blueSolid)
         .task { await loadAll() }

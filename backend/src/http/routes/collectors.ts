@@ -180,4 +180,40 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
     const { id } = parse(IdParam, req.params);
     return services.collectors.retryFailedCollection(await h.currentUser(req), id);
   });
+
+  app.get('/business/collections/export.csv', businessOnly, async (req, reply) => {
+    const q = parse(
+      z.object({
+        collectorId: z.string().trim().min(1).max(64).optional(),
+        country: z.enum(['BR', 'PE', 'CL', 'MX']).optional(),
+        status: z.enum(['pending', 'paid', 'expired', 'returned', 'pending_settlement']).optional(),
+        from: z.string().trim().optional(),
+        to: z.string().trim().optional(),
+      }),
+      req.query ?? {},
+    );
+    const csv = await services.collectors.exportBusinessCollectionsCsv(await h.currentUser(req), q);
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', 'attachment; filename="neo-empresas-cobros.csv"')
+      .send(csv);
+  });
+
+  app.get('/business/dispersions', businessOnly, async (req) => {
+    return services.collectors.listBusinessDispersions(await h.currentUser(req));
+  });
+
+  app.post('/business/dispersions', businessOnly, async (req) => {
+    const body = parse(
+      z.object({
+        destinationAccount: z.string().trim().min(4).max(120),
+        destinationHolderName: z.string().trim().min(2).max(120),
+        amountCopMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+        reference: z.string().trim().max(140).optional(),
+        idempotencyKey: z.string().trim().min(6).max(128).optional(),
+      }),
+      req.body,
+    );
+    return services.collectors.createBusinessDispersion(await h.currentUser(req), body);
+  });
 }

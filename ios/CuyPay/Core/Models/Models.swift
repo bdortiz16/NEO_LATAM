@@ -1634,3 +1634,99 @@ struct BusinessCollectionsResponse: Codable, Hashable, Sendable {
     var pendingSettlementCount: Int
     var collections: [CollectorCollectionItem]
 }
+
+// MARK: - Paridad Web Empresas en iOS (Fase 4: Dispersiones COP, Cuentas, Tarjetas, Dispositivos)
+
+struct BusinessDispersionRequest: Encodable, Sendable {
+    var destinationAccount: String
+    var destinationHolderName: String
+    var amountCopMinor: Int64
+    var reference: String?
+    var idempotencyKey: String?
+}
+
+struct BusinessDispersionItem: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var companyUserId: String
+    var amountMinor: Int64
+    var currency: String
+    var destinationAccount: String
+    var destinationHolderName: String
+    var reference: String
+    var provider: String
+    var providerReference: String?
+    var status: String
+    var failureReason: String?
+    var transactionId: String?
+    var createdAt: Date
+}
+
+struct BusinessDispersionsResponse: Codable, Hashable, Sendable {
+    var dispersorProvider: String
+    var dispersorConfigured: Bool
+    var items: [BusinessDispersionItem]
+}
+
+struct BusinessAccountItem: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var label: String?
+    var alias: String?
+    var key: String?
+    var status: String
+    var balanceMinor: String?
+    var usageMode: String?
+}
+
+struct BusinessAccountsResponse: Codable, Hashable, Sendable {
+    var items: [BusinessAccountItem]
+}
+
+struct CreateBusinessAccountRequest: Encodable, Sendable {
+    var label: String
+    var usageMode: String
+}
+
+struct BusinessCardItem: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var label: String?
+    var recipientName: String?
+    var holderName: String?
+    var lastFour: String?
+    var status: String
+    var balanceMinor: String?
+}
+
+struct BusinessCardsResponse: Codable, Hashable, Sendable {
+    var items: [BusinessCardItem]
+}
+
+struct CreateBusinessCardRequest: Encodable, Sendable {
+    var recipientName: String
+    var label: String
+    var amountMinor: String
+}
+
+struct FundBusinessCardRequest: Encodable, Sendable {
+    var amountMinor: String
+}
+
+struct UpdateBusinessCardStateRequest: Encodable, Sendable {
+    var state: String
+}
+
+struct BusinessDeviceItem: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var serialNumber: String
+    var label: String?
+    var status: String
+    var model: String?
+}
+
+struct BusinessDevicesResponse: Codable, Hashable, Sendable {
+    var items: [BusinessDeviceItem]
+}
+
+struct RegisterBusinessDeviceRequest: Encodable, Sendable {
+    var serialNumber: String
+    var label: String
+}

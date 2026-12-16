@@ -478,4 +478,90 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     expect(meRes.json().business.city).toBe('Bogotá');
     expect(meRes.json().business.address).toBe('Calle 100 # 15-20');
   });
+
+  it('Fase 4: exporta CSV de cobros y enruta dispersiones COP exclusivamente por CopDispersorProvider (nunca Mono)', async () => {
+    // 1) Sin dispersor configurado → bloquea dispersión y nunca cae en Mono
+    const envUnconfigured = await makeEnv();
+    const biz1 = await createApprovedBusiness(envUnconfigured, { legalName: 'Sin Dispersor SAS', nit: '901000111' });
+    const blockedDisp = await envUnconfigured.app.inject({
+      method: 'POST',
+      url: '/v1/business/dispersions',
+      headers: { authorization: `Bearer ${biz1.accessToken}` },
+      payload: {
+        destinationAccount: '3001234567',
+        destinationHolderName: 'Proveedor Colombia',
+        amountCopMinor: 50_000,
+      },
+    });
+    expect(blockedDisp.statusCode).toBe(424);
+
+    const csvRes = await envUnconfigured.app.inject({
+      method: 'GET',
+      url: '/v1/business/collections/export.csv',
+      headers: { authorization: `Bearer ${biz1.accessToken}` },
+    });
+    expect(csvRes.statusCode).toBe(200);
+    expect(csvRes.headers['content-type']).toContain('text/csv');
+    expect(csvRes.body).toContain('id,fecha,recaudador,pais,moneda_origen,monto_origen,tasa_aplicada,monto_cop');
+
+    // 2) Con un CopDispersorProvider configurado → debita COP idempotentemente sin tocar Mono
+    const env = await makeEnv();
+    const customDispersor = {
+      providerId: 'foxbit' as const,
+      configured: true,
+      async disperseCop(input: { idempotencyKey: string; amountMinor: bigint }) {
+        return {
+          provider: 'foxbit' as const,
+          providerReference: `DISP_${input.idempotencyKey}`,
+          status: 'completed' as const,
+        };
+      },
+    };
+    (env.container.deps as { copDispersor: typeof customDispersor }).copDispersor = customDispersor;
+
+    const biz = await createApprovedBusiness(env, { legalName: 'Exportadora Andina SAS', nit: '901222333' });
+    await env.container.services.ledger.credit(biz.user.id, 'COP', 1_000_000n, 'seed-cop-biz', 'fx_clearing');
+
+    const dispRes = await env.app.inject({
+      method: 'POST',
+      url: '/v1/business/dispersions',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+      payload: {
+        destinationAccount: '00123456789',
+        destinationHolderName: 'Proveedor Nacional SAS',
+        amountCopMinor: 250_000,
+        reference: 'Pago factura 991',
+        idempotencyKey: 'idem-biz-disp-001',
+      },
+    });
+    expect(dispRes.statusCode).toBe(200);
+    expect(dispRes.json().status).toBe('completed');
+
+    // Reintento con la misma idempotencyKey NO debita dos veces
+    const dispDup = await env.app.inject({
+      method: 'POST',
+      url: '/v1/business/dispersions',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+      payload: {
+        destinationAccount: '00123456789',
+        destinationHolderName: 'Proveedor Nacional SAS',
+        amountCopMinor: 250_000,
+        reference: 'Pago factura 991',
+        idempotencyKey: 'idem-biz-disp-001',
+      },
+    });
+    expect(dispDup.json().id).toBe(dispRes.json().id);
+
+    const wallet = await env.container.services.ledger.wallet(biz.user.id, 'COP');
+    expect(wallet.availableMinor).toBe(750_000n);
+
+    const listRes = await env.app.inject({
+      method: 'GET',
+      url: '/v1/business/dispersions',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+    });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json().dispersorConfigured).toBe(true);
+    expect(listRes.json().items.length).toBe(1);
+  });
 });

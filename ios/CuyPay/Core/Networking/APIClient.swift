@@ -714,6 +714,57 @@ actor APIClient: CuyPayAPI {
     func retryBusinessCollection(id: String) async throws -> CollectorCollectionItem {
         try await send(.post("/business/collections/\(id)/retry"))
     }
+
+    // MARK: - Neo Empresas Fase 4 (Dispersiones COP, Cuentas, Tarjetas, Dispositivos)
+
+    func businessDispersions() async throws -> BusinessDispersionsResponse {
+        try await send(.get("/business/dispersions"))
+    }
+
+    func createBusinessDispersion(_ request: BusinessDispersionRequest) async throws -> BusinessDispersionItem {
+        try await send(try .post("/business/dispersions", body: request))
+    }
+
+    func businessAccounts() async throws -> BusinessAccountsResponse {
+        try await send(.get("/business/accounts"))
+    }
+
+    func createBusinessAccount(label: String, usageMode: String = "reusable") async throws -> BusinessAccountItem {
+        try await send(try .post("/business/accounts", body: CreateBusinessAccountRequest(label: label, usageMode: usageMode)))
+    }
+
+    func deleteBusinessAccount(id: String) async throws {
+        let _: RawJSON = try await send(.delete("/business/accounts/\(id)"))
+    }
+
+    func businessCards() async throws -> BusinessCardsResponse {
+        try await send(.get("/business/cards"))
+    }
+
+    func createBusinessCard(recipientName: String, label: String, amountMinor: Int64) async throws -> BusinessCardItem {
+        let body = CreateBusinessCardRequest(recipientName: recipientName, label: label, amountMinor: String(amountMinor))
+        return try await send(try .post("/business/cards", body: body))
+    }
+
+    func fundBusinessCard(id: String, amountMinor: Int64) async throws -> BusinessCardItem {
+        try await send(try .post("/business/cards/\(id)/fund", body: FundBusinessCardRequest(amountMinor: String(amountMinor))))
+    }
+
+    func updateBusinessCardState(id: String, state: String) async throws -> BusinessCardItem {
+        try await send(try .post("/business/cards/\(id)/state", body: UpdateBusinessCardStateRequest(state: state)))
+    }
+
+    func businessDevices() async throws -> BusinessDevicesResponse {
+        try await send(.get("/business/devices"))
+    }
+
+    func registerBusinessDevice(serialNumber: String, label: String) async throws -> BusinessDeviceItem {
+        try await send(try .post("/business/devices", body: RegisterBusinessDeviceRequest(serialNumber: serialNumber, label: label)))
+    }
+
+    func testBusinessDeviceVoice(id: String) async throws {
+        let _: RawJSON = try await send(.post("/business/devices/\(id)/test-voice"))
+    }
 }
 
 private struct EmptyPixRequest: Encodable {}
