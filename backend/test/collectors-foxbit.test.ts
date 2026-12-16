@@ -682,5 +682,40 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     expect(bizQ.statusCode).toBe(200);
     expect(bizQ.json().ok).toBe(true);
     expect(bizQ.json().submittedAt).toBeTruthy();
+
+    // 6) Beneficiarios inscritos de Empresa (inscribir, listar y eliminar)
+    const createBen = await app.inject({
+      method: 'POST',
+      url: '/v1/business/beneficiaries',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+      payload: {
+        holderName: 'Proveedor Colombia SAS',
+        documentType: 'NIT',
+        documentNumber: '900111222',
+        destinationType: 'breb',
+        bankName: 'Bre-B Colombia',
+        accountType: 'breb_key',
+        accountNumberOrKey: '@proveedorcol',
+        alias: 'Proveedor principal',
+      },
+    });
+    expect(createBen.statusCode).toBe(200);
+    const benId = createBen.json().id as string;
+
+    const listBen = await app.inject({
+      method: 'GET',
+      url: '/v1/business/beneficiaries',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+    });
+    expect(listBen.statusCode).toBe(200);
+    expect(listBen.json().items.length).toBe(1);
+
+    const delBen = await app.inject({
+      method: 'DELETE',
+      url: `/v1/business/beneficiaries/${benId}`,
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+    });
+    expect(delBen.statusCode).toBe(200);
+    expect(delBen.json().ok).toBe(true);
   });
 });

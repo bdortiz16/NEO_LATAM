@@ -800,6 +800,18 @@ actor APIClient: CuyPayAPI {
     func testBusinessDeviceVoice(id: String) async throws {
         let _: RawJSON = try await send(.post("/business/devices/\(id)/test-voice"))
     }
+
+    func businessBeneficiaries() async throws -> BusinessBeneficiariesResponse {
+        try await send(.get("/business/beneficiaries"))
+    }
+
+    func createBusinessBeneficiary(_ request: CreateBusinessBeneficiaryRequest) async throws -> BusinessBeneficiaryItem {
+        try await send(try .post("/business/beneficiaries", body: request))
+    }
+
+    func deleteBusinessBeneficiary(id: String) async throws {
+        let _: RawJSON = try await send(.delete("/business/beneficiaries/\(id)"))
+    }
 }
 
 private struct EmptyPixRequest: Encodable {}

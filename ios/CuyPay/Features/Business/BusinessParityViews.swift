@@ -220,6 +220,17 @@ struct BusinessManagementHubView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         NavigationLink {
+                            BusinessBeneficiariesView()
+                        } label: {
+                            hubRow(
+                                icon: "person.badge.plus",
+                                tint: Theme.blueSolid,
+                                title: "Beneficiarios inscritos",
+                                subtitle: "Inscribe y administra llaves Bre-B y cuentas bancarias de proveedores."
+                            )
+                        }
+
+                        NavigationLink {
                             BusinessReportsView()
                         } label: {
                             hubRow(
@@ -732,6 +743,221 @@ struct BusinessDevicesView: View {
         do {
             try await app.api.testBusinessDeviceVoice(id: id)
             toastMessage = "Prueba de voz enviada al dispositivo."
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+}
+
+// MARK: - Beneficiarios inscritos de Empresa (Llaves Bre-B y Cuentas Bancarias Colombia)
+
+struct BusinessBeneficiariesView: View {
+    @Environment(AppModel.self) private var app
+
+    @State private var items: [BusinessBeneficiaryItem] = []
+    @State private var isLoading = true
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    @State private var destinationType = "breb"
+    @State private var holderName = ""
+    @State private var documentType = "CC"
+    @State private var documentNumber = ""
+    @State private var bankName = "Bre-B Colombia"
+    @State private var accountType = "breb_key"
+    @State private var accountNumberOrKey = ""
+    @State private var alias = ""
+
+    private var canSubmit: Bool {
+        holderName.trimmingCharacters(in: .whitespaces).count >= 2
+            && documentNumber.trimmingCharacters(in: .whitespaces).count >= 4
+            && accountNumberOrKey.trimmingCharacters(in: .whitespaces).count >= 3
+            && (destinationType == "breb" || bankName.trimmingCharacters(in: .whitespaces).count >= 2)
+    }
+
+    var body: some View {
+        ZStack {
+            BrandBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let errorMessage {
+                        ErrorBanner(message: errorMessage)
+                    }
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Inscribir beneficiario")
+                            .font(.headline)
+                            .foregroundStyle(Theme.ink)
+
+                        Picker("Tipo", selection: $destinationType) {
+                            Text("Llave Bre-B").tag("breb")
+                            Text("Cuenta bancaria").tag("bank_account")
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: destinationType) { _, val in
+                            if val == "breb" {
+                                accountType = "breb_key"
+                                bankName = "Bre-B Colombia"
+                            } else {
+                                accountType = "savings"
+                                if bankName == "Bre-B Colombia" { bankName = "" }
+                            }
+                        }
+
+                        TextField("Nombre completo o razón social", text: $holderName)
+                            .padding(14)
+                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+
+                        HStack(spacing: 10) {
+                            Picker("Doc", selection: $documentType) {
+                                Text("CC").tag("CC")
+                                Text("NIT").tag("NIT")
+                                Text("CE").tag("CE")
+                                Text("PA").tag("PA")
+                            }
+                            .pickerStyle(.menu)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+
+                            TextField("Número de documento", text: $documentNumber)
+                                .keyboardType(.numberPad)
+                                .padding(14)
+                                .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+                        }
+
+                        if destinationType == "bank_account" {
+                            TextField("Banco (ej. Bancolombia, Davivienda)", text: $bankName)
+                                .padding(14)
+                                .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+
+                            Picker("Tipo de cuenta", selection: $accountType) {
+                                Text("Ahorros").tag("savings")
+                                Text("Corriente").tag("checking")
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        TextField(
+                            destinationType == "breb" ? "Llave Bre-B (@llave, celular o correo)" : "Número de cuenta bancaria",
+                            text: $accountNumberOrKey
+                        )
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(14)
+                        .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+
+                        TextField("Alias o etiqueta (opcional)", text: $alias)
+                            .padding(14)
+                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+
+                        PrimaryButton(
+                            title: "Inscribir beneficiario",
+                            systemImage: "person.badge.plus",
+                            isLoading: isSaving,
+                            isEnabled: canSubmit
+                        ) {
+                            Task { await createBeneficiary() }
+                        }
+                    }
+                    .padding(16)
+                    .neoSurface(cornerRadius: 22)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Beneficiarios inscritos (\(items.count))")
+                            .font(.headline)
+                            .foregroundStyle(Theme.ink)
+
+                        if isLoading && items.isEmpty {
+                            ProgressView().frame(maxWidth: .infinity).padding()
+                        } else if items.isEmpty {
+                            Text("Aún no tienes beneficiarios inscritos.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(items) { item in
+                                HStack(alignment: .top, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.holderName)
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(Theme.ink)
+                                        Text("\(item.bankName) · \(item.accountNumberOrKey)")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Theme.blueSolid)
+                                        Text("\(item.documentType) \(item.documentNumber)\(item.alias.map { " · \($0)" } ?? "")")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        Task { await deleteBeneficiary(item.id) }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.red)
+                                            .padding(8)
+                                            .background(Color.red.opacity(0.09), in: .circle)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(12)
+                                .background(Color.white.opacity(0.82), in: .rect(cornerRadius: 14))
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .neoSurface(cornerRadius: 22)
+                }
+                .padding(20)
+            }
+            .refreshable { await load() }
+        }
+        .navigationTitle("Beneficiarios")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func load() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            items = try await app.api.businessBeneficiaries().items
+            errorMessage = nil
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func createBeneficiary() async {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            let req = CreateBusinessBeneficiaryRequest(
+                holderName: holderName.trimmingCharacters(in: .whitespacesAndNewlines),
+                documentType: documentType,
+                documentNumber: documentNumber.trimmingCharacters(in: .whitespacesAndNewlines),
+                destinationType: destinationType,
+                bankName: bankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Bre-B Colombia" : bankName.trimmingCharacters(in: .whitespacesAndNewlines),
+                accountType: destinationType == "breb" ? "breb_key" : accountType,
+                accountNumberOrKey: accountNumberOrKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                alias: alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : alias.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            _ = try await app.api.createBusinessBeneficiary(req)
+            holderName = ""
+            documentNumber = ""
+            accountNumberOrKey = ""
+            alias = ""
+            await load()
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func deleteBeneficiary(_ id: String) async {
+        do {
+            try await app.api.deleteBusinessBeneficiary(id: id)
+            await load()
         } catch {
             errorMessage = error.userMessage
         }

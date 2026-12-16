@@ -1673,6 +1673,34 @@ struct BusinessOverviewResponse: Codable, Hashable, Sendable {
     var recaudoBalance: BusinessBalanceDTO?
 }
 
+struct BusinessBeneficiaryItem: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var holderName: String
+    var documentType: String
+    var documentNumber: String
+    var destinationType: String
+    var bankName: String
+    var accountType: String
+    var accountNumberOrKey: String
+    var alias: String?
+    var createdAt: String
+}
+
+struct BusinessBeneficiariesResponse: Codable, Hashable, Sendable {
+    var items: [BusinessBeneficiaryItem]
+}
+
+struct CreateBusinessBeneficiaryRequest: Encodable, Sendable {
+    var holderName: String
+    var documentType: String
+    var documentNumber: String
+    var destinationType: String
+    var bankName: String
+    var accountType: String
+    var accountNumberOrKey: String
+    var alias: String?
+}
+
 struct BusinessCompanyCodeResponse: Codable, Hashable, Sendable {
     var companyCode: String
     var updatedAt: Date

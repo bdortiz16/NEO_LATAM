@@ -188,6 +188,9 @@ protocol CuyPayAPI: Sendable {
     func businessDevices() async throws -> BusinessDevicesResponse
     func registerBusinessDevice(serialNumber: String, label: String) async throws -> BusinessDeviceItem
     func testBusinessDeviceVoice(id: String) async throws
+    func businessBeneficiaries() async throws -> BusinessBeneficiariesResponse
+    func createBusinessBeneficiary(_ request: CreateBusinessBeneficiaryRequest) async throws -> BusinessBeneficiaryItem
+    func deleteBusinessBeneficiary(id: String) async throws
 }
 
 extension CuyPayAPI {
@@ -252,6 +255,9 @@ extension CuyPayAPI {
     func businessDevices() async throws -> BusinessDevicesResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func registerBusinessDevice(serialNumber: String, label: String) async throws -> BusinessDeviceItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func testBusinessDeviceVoice(id: String) async throws { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessBeneficiaries() async throws -> BusinessBeneficiariesResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func createBusinessBeneficiary(_ request: CreateBusinessBeneficiaryRequest) async throws -> BusinessBeneficiaryItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func deleteBusinessBeneficiary(id: String) async throws { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
 
     func issueVirtualCard(label: String?) async throws -> CardItem {
         try await issueVirtualCard(label: label, kind: .fixed, purpose: .personal)

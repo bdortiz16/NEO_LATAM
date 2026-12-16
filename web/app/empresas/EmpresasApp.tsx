@@ -20,7 +20,7 @@ import {
   type Overview,
   type Payment,
 } from "@/lib/empresas/api";
-import { DispersionesCopPanel, RecaudadoresPanel } from "./EmpresasRecaudoTabs";
+import { BeneficiariosPanel, DispersionesCopPanel, RecaudadoresPanel, SendPocketPickerModal } from "./EmpresasRecaudoTabs";
 import s from "./empresas.module.css";
 
 const msg = (e: unknown) => (e instanceof EmpresasApiError || e instanceof Error ? e.message : "Ocurrió un error inesperado.");
@@ -223,14 +223,15 @@ const STATUS_LABEL = {
   blocked: { t: "Bloqueada", c: s.pillBad },
 } as const;
 
-type TabId = "home" | "collectors" | "dispersions" | "accounts" | "send" | "devices" | "cards";
+type TabId = "home" | "collectors" | "beneficiaries" | "dispersions" | "accounts" | "send" | "devices" | "cards";
 
 const TAB_TITLES: Record<TabId, string> = {
   home: "Cuenta principal",
   collectors: "Recaudadores y cobros",
-  dispersions: "Dispersiones COP (Dispersor Empresarial)",
+  beneficiaries: "Beneficiarios inscritos",
+  dispersions: "Recaudo LATAM · Dispersión COP",
   accounts: "Cuentas Bre-B",
-  send: "Enviar dinero por Bre-B",
+  send: "Cuenta Bre-B · Enviar por Bre-B",
   devices: "Dispositivos · Neo Box",
   cards: "Tarjetas de colaboradores",
 };
@@ -244,6 +245,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [cards, setCards] = useState<BusinessCard[]>([]);
   const [tab, setTab] = useState<TabId>("home");
   const [showKey, setShowKey] = useState(false);
+  const [showSendPicker, setShowSendPicker] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -327,6 +329,28 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             <span>Inicio</span>
           </button>
 
+          <button
+            type="button"
+            className={`${s.sideItem} ${tab === "send" || tab === "dispersions" ? s.sideItemOn : ""}`}
+            onClick={() => setShowSendPicker(true)}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <line x1="22" y1="2" x2="11" y2="13" />
+              <polygon points="22 2 15 22 11 13 2 9 22 2" />
+            </svg>
+            <span>Enviar</span>
+          </button>
+
+          <button type="button" className={`${s.sideItem} ${tab === "beneficiaries" ? s.sideItemOn : ""}`} onClick={() => setTab("beneficiaries")}>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <line x1="19" y1="8" x2="19" y2="14" />
+              <line x1="22" y1="11" x2="16" y2="11" />
+            </svg>
+            <span>Beneficiarios</span>
+          </button>
+
           <button type="button" className={`${s.sideItem} ${tab === "collectors" ? s.sideItemOn : ""}`} onClick={() => setTab("collectors")}>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
@@ -335,13 +359,6 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
               <path d="M16 3.13a4 4 0 0 1 0 7.75" />
             </svg>
             <span>Recaudadores</span>
-          </button>
-
-          <button type="button" className={`${s.sideItem} ${tab === "dispersions" ? s.sideItemOn : ""}`} onClick={() => setTab("dispersions")}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-              <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-            </svg>
-            <span>Dispersiones COP</span>
           </button>
 
           <button type="button" className={`${s.sideItem} ${tab === "accounts" ? s.sideItemOn : ""}`} onClick={() => setTab("accounts")}>
@@ -353,15 +370,6 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             </svg>
             <span>Cuentas Bre-B</span>
             <span className={s.sideBadge}>{activeAccounts.length}</span>
-          </button>
-
-          <button type="button" className={`${s.sideItem} ${tab === "send" ? s.sideItemOn : ""}`} onClick={() => setTab("send")}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-              <line x1="22" y1="2" x2="11" y2="13" />
-              <polygon points="22 2 15 22 11 13 2 9 22 2" />
-            </svg>
-            <span>Enviar Bre-B</span>
-            {!feat.sendBreb ? <span className={s.sideBadge}>Off</span> : null}
           </button>
 
           <button type="button" className={`${s.sideItem} ${tab === "devices" ? s.sideItemOn : ""}`} onClick={() => setTab("devices")}>
@@ -431,24 +439,126 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             </div>
           ) : null}
 
+          {showSendPicker ? (
+            <SendPocketPickerModal
+              monoAvailableMinor={data.balance.availableMinor}
+              recaudoAvailableMinor={data.recaudoBalance?.availableMinor ?? "0"}
+              onSelectBreb={() => {
+                setShowSendPicker(false);
+                setTab("send");
+              }}
+              onSelectRecaudo={() => {
+                setShowSendPicker(false);
+                setTab("dispersions");
+              }}
+              onClose={() => setShowSendPicker(false)}
+            />
+          ) : null}
+
           {tab === "home" ? (
             <>
-              <section className={s.balanceHero}>
-                <div>
-                  <div className={s.eyebrow}>Cuenta Principal Empresarial · COP</div>
-                  <div className={s.balance}>{formatCop(data.balance.availableMinor)}</div>
-                  <div className={s.muted}>
-                    Fondos principales disponibles para envíos Bre-B y tarjetas de colaboradores
-                    {Number(data.balance.heldMinor) > 0 ? ` · En proceso: ${formatCop(data.balance.heldMinor)}` : ""}
+              {/* Dos bolsillos independientes: Tarjeta Blanca (Cuenta Bre-B · Mono) y Tarjeta Azul (Recaudo LATAM · Swaps) */}
+              <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 16, marginBottom: 18 }}>
+                <div
+                  style={{
+                    background: "#ffffff",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: 22,
+                    padding: 22,
+                    boxShadow: "0 8px 24px rgba(15, 23, 42, 0.05)",
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: 14,
+                  }}
+                >
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <span className={s.eyebrow} style={{ margin: 0 }}>Cuenta Bre-B · COP</span>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: "#1d4ed8", background: "#eff6ff", padding: "3px 9px", borderRadius: 999 }}>
+                        Operativa · Mono
+                      </span>
+                    </div>
+                    <div className={s.balance} style={{ marginTop: 8 }}>{formatCop(data.balance.availableMinor)}</div>
+                    <div className={s.muted} style={{ fontSize: 12.5 }}>
+                      Llaves Bre-B, cuentas locales y tarjetas corporativas
+                      {Number(data.balance.heldMinor) > 0 ? ` · En proceso: ${formatCop(data.balance.heldMinor)}` : ""}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                    <button type="button" className={s.btnGhost} onClick={() => setShowKey(true)}>
+                      {data.key ? "Ver llave" : "Crear llave"}
+                    </button>
+                    <button type="button" className={s.btn} onClick={() => setShowSendPicker(true)}>
+                      Enviar
+                    </button>
                   </div>
                 </div>
-                <div className={s.quickActions}>
-                  <button type="button" className={s.btn} onClick={() => setShowKey(true)}>
-                    {data.key ? "Ver llave" : "Crear llave"}
-                  </button>
-                  <button type="button" className={s.btnGhost} onClick={() => setTab("send")}>
-                    Enviar por Bre-B
-                  </button>
+
+                <div
+                  style={{
+                    background: "linear-gradient(135deg, #2554f5 0%, #143086 100%)",
+                    borderRadius: 22,
+                    padding: 22,
+                    color: "#ffffff",
+                    boxShadow: "0 12px 28px rgba(37, 84, 245, 0.24)",
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: 14,
+                  }}
+                >
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.85)" }}>
+                        Recaudo LATAM · COP
+                      </span>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: "#ffffff", background: "rgba(255,255,255,0.18)", padding: "3px 9px", borderRadius: 999 }}>
+                        Swaps · Dispersor
+                      </span>
+                    </div>
+                    <div className={s.balance} style={{ color: "#ffffff", marginTop: 8 }}>
+                      {formatCop(data.recaudoBalance?.availableMinor ?? "0")}
+                    </div>
+                    <div style={{ fontSize: 12.5, color: "rgba(255,255,255,0.85)" }}>
+                      Fondos convertidos automáticamente de tus recaudadores en LATAM
+                      {Number(data.recaudoBalance?.heldMinor ?? 0) > 0 ? ` · En proceso: ${formatCop(data.recaudoBalance?.heldMinor ?? "0")}` : ""}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowSendPicker(true)}
+                      style={{
+                        padding: "9px 16px",
+                        borderRadius: 12,
+                        border: "none",
+                        background: "#ffffff",
+                        color: "#143086",
+                        fontWeight: 700,
+                        fontSize: 13.5,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Enviar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab("collectors")}
+                      style={{
+                        padding: "9px 14px",
+                        borderRadius: 12,
+                        border: "1px solid rgba(255,255,255,0.28)",
+                        background: "rgba(255,255,255,0.10)",
+                        color: "#ffffff",
+                        fontWeight: 600,
+                        fontSize: 13.5,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Ver recaudadores
+                    </button>
+                  </div>
                 </div>
               </section>
 
@@ -531,8 +641,14 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             </>
           ) : tab === "collectors" ? (
             <RecaudadoresPanel onChanged={load} />
+          ) : tab === "beneficiaries" ? (
+            <BeneficiariosPanel
+              onSelectForSend={(destType) => {
+                setTab(destType === "breb" ? "send" : "dispersions");
+              }}
+            />
           ) : tab === "dispersions" ? (
-            <DispersionesCopPanel availableMinor={data.balance.availableMinor} onChanged={load} />
+            <DispersionesCopPanel availableMinor={data.recaudoBalance?.availableMinor ?? "0"} onChanged={load} />
           ) : tab === "accounts" ? (
             feat.receiveBreb ? (
               <BrebAccountsPanel

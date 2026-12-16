@@ -472,3 +472,386 @@ export function DispersionesCopPanel({ availableMinor, onChanged }: { availableM
     </div>
   );
 }
+
+/** Modal al pulsar "Enviar": elige desde qué bolsillo enviar (Cuenta Bre-B blanca o Recaudo LATAM azul). */
+export function SendPocketPickerModal({
+  monoAvailableMinor,
+  recaudoAvailableMinor,
+  onSelectBreb,
+  onSelectRecaudo,
+  onClose,
+}: {
+  monoAvailableMinor: string;
+  recaudoAvailableMinor: string;
+  onSelectBreb: () => void;
+  onSelectRecaudo: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      className={s.modalOverlay}
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Seleccionar bolsillo para enviar"
+    >
+      <div
+        className={s.modalCard}
+        style={{ maxWidth: 520, width: "100%", padding: 24 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 16 }}>
+          <div>
+            <div style={{ fontSize: 19, fontWeight: 800, color: "#0f172a" }}>¿Desde qué bolsillo deseas enviar?</div>
+            <div className={s.muted} style={{ fontSize: 13, marginTop: 4 }}>
+              Tus dos bolsillos operan por separado: elige Cuenta Bre-B (Mono) o Recaudo LATAM (Dispersor).
+            </div>
+          </div>
+          <button type="button" className={s.btnGhost} style={{ padding: "6px 10px" }} onClick={onClose}>
+            ✕
+          </button>
+        </div>
+
+        <div style={{ display: "grid", gap: 12 }}>
+          <button
+            type="button"
+            onClick={onSelectBreb}
+            style={{
+              textAlign: "left",
+              padding: 18,
+              borderRadius: 18,
+              background: "#ffffff",
+              border: "1.5px solid #e2e8f0",
+              cursor: "pointer",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 14,
+              boxShadow: "0 6px 20px rgba(15, 23, 42, 0.05)",
+            }}
+          >
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontWeight: 800, fontSize: 15, color: "#0f172a" }}>Cuenta Bre-B</span>
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#1d4ed8", background: "#eff6ff", padding: "3px 8px", borderRadius: 999 }}>
+                  Operativa · Mono
+                </span>
+              </div>
+              <div style={{ fontSize: 12.5, color: "#64748b", marginTop: 4 }}>
+                Envíos por llave Bre-B y pagos locales en Colombia
+              </div>
+              <div style={{ fontSize: 14, fontWeight: 800, color: "#1d4ed8", marginTop: 8 }}>
+                Disponible: {formatCop(monoAvailableMinor)}
+              </div>
+            </div>
+            <span style={{ fontSize: 18, color: "#94a3b8", fontWeight: 700 }}>→</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onSelectRecaudo}
+            style={{
+              textAlign: "left",
+              padding: 18,
+              borderRadius: 18,
+              background: "linear-gradient(135deg, #2554f5 0%, #143086 100%)",
+              border: "1.5px solid #1d4ed8",
+              cursor: "pointer",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 14,
+              color: "#ffffff",
+              boxShadow: "0 10px 24px rgba(37, 84, 245, 0.24)",
+            }}
+          >
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontWeight: 800, fontSize: 15, color: "#ffffff" }}>Recaudo LATAM</span>
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#ffffff", background: "rgba(255,255,255,0.18)", padding: "3px 8px", borderRadius: 999 }}>
+                  Swaps · Dispersor
+                </span>
+              </div>
+              <div style={{ fontSize: 12.5, color: "rgba(255,255,255,0.86)", marginTop: 4 }}>
+                Dispersión en COP de fondos convertidos de recaudadores
+              </div>
+              <div style={{ fontSize: 14, fontWeight: 800, color: "#ffffff", marginTop: 8 }}>
+                Disponible: {formatCop(recaudoAvailableMinor)}
+              </div>
+            </div>
+            <span style={{ fontSize: 18, color: "rgba(255,255,255,0.85)", fontWeight: 700 }}>→</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Pestaña de Beneficiarios inscritos de la Empresa (llaves Bre-B y cuentas bancarias Colombia). */
+export function BeneficiariosPanel({
+  onSelectForSend,
+}: {
+  onSelectForSend?: (destType: "breb" | "bank_account") => void;
+}) {
+  const [items, setItems] = useState<Array<{
+    id: string;
+    holderName: string;
+    documentType: "CC" | "CE" | "NIT" | "PA";
+    documentNumber: string;
+    destinationType: "breb" | "bank_account";
+    bankName: string;
+    accountType: "breb_key" | "savings" | "checking";
+    accountNumberOrKey: string;
+    alias: string | null;
+    createdAt: string;
+  }>>([]);
+  const [holderName, setHolderName] = useState("");
+  const [documentType, setDocumentType] = useState<"CC" | "CE" | "NIT" | "PA">("CC");
+  const [documentNumber, setDocumentNumber] = useState("");
+  const [destinationType, setDestinationType] = useState<"breb" | "bank_account">("breb");
+  const [bankName, setBankName] = useState("Bre-B Colombia");
+  const [accountType, setAccountType] = useState<"breb_key" | "savings" | "checking">("breb_key");
+  const [accountNumberOrKey, setAccountNumberOrKey] = useState("");
+  const [alias, setAlias] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [okMsg, setOkMsg] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await empresasApi.beneficiaries();
+      setItems(res.items);
+      setErr(null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Error cargando beneficiarios");
+    }
+  }, []);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void load();
+    });
+  }, [load]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setErr(null);
+    setOkMsg(null);
+    try {
+      await empresasApi.createBeneficiary({
+        holderName: holderName.trim(),
+        documentType,
+        documentNumber: documentNumber.trim(),
+        destinationType,
+        bankName: bankName.trim() || (destinationType === "breb" ? "Bre-B Colombia" : "Banco Colombia"),
+        accountType: destinationType === "breb" ? "breb_key" : accountType === "breb_key" ? "savings" : accountType,
+        accountNumberOrKey: accountNumberOrKey.trim(),
+        alias: alias.trim() || undefined,
+      });
+      setHolderName("");
+      setDocumentNumber("");
+      setAccountNumberOrKey("");
+      setAlias("");
+      setOkMsg("Beneficiario inscrito correctamente.");
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "No se pudo inscribir el beneficiario");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const remove = async (id: string) => {
+    setErr(null);
+    try {
+      await empresasApi.deleteBeneficiary(id);
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "No se pudo eliminar el beneficiario");
+    }
+  };
+
+  return (
+    <div style={{ display: "grid", gap: 18 }}>
+      {err ? <div className={s.error}>{err}</div> : null}
+      {okMsg ? <div className={s.notice}>{okMsg}</div> : null}
+
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(300px, 420px) 1fr", gap: 18, alignItems: "start" }}>
+        <form className={s.card} onSubmit={submit} style={{ display: "grid", gap: 12 }}>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 16 }}>Inscribir beneficiario</div>
+            <div className={s.muted} style={{ fontSize: 12.5 }}>
+              Guarda llaves Bre-B o cuentas bancarias en Colombia para pagos y dispersiones recurrentes.
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <button
+              type="button"
+              className={destinationType === "breb" ? s.btn : s.btnGhost}
+              onClick={() => {
+                setDestinationType("breb");
+                setAccountType("breb_key");
+                setBankName("Bre-B Colombia");
+              }}
+            >
+              Llave Bre-B
+            </button>
+            <button
+              type="button"
+              className={destinationType === "bank_account" ? s.btn : s.btnGhost}
+              onClick={() => {
+                setDestinationType("bank_account");
+                setAccountType("savings");
+                setBankName("");
+              }}
+            >
+              Cuenta bancaria
+            </button>
+          </div>
+
+          <input
+            className={s.input}
+            placeholder="Nombre completo o razón social"
+            value={holderName}
+            onChange={(e) => setHolderName(e.target.value)}
+            required
+          />
+
+          <div style={{ display: "grid", gridTemplateColumns: "92px 1fr", gap: 8 }}>
+            <select
+              className={s.input}
+              value={documentType}
+              onChange={(e) => setDocumentType(e.target.value as "CC" | "CE" | "NIT" | "PA")}
+            >
+              <option value="CC">CC</option>
+              <option value="NIT">NIT</option>
+              <option value="CE">CE</option>
+              <option value="PA">PA</option>
+            </select>
+            <input
+              className={s.input}
+              placeholder="Número de documento"
+              value={documentNumber}
+              onChange={(e) => setDocumentNumber(e.target.value)}
+              required
+            />
+          </div>
+
+          {destinationType === "bank_account" ? (
+            <>
+              <input
+                className={s.input}
+                placeholder="Banco (ej. Bancolombia, Davivienda, Nequi)"
+                value={bankName}
+                onChange={(e) => setBankName(e.target.value)}
+                required
+              />
+              <select
+                className={s.input}
+                value={accountType}
+                onChange={(e) => setAccountType(e.target.value as "savings" | "checking")}
+              >
+                <option value="savings">Cuenta de Ahorros</option>
+                <option value="checking">Cuenta Corriente</option>
+              </select>
+            </>
+          ) : null}
+
+          <input
+            className={s.input}
+            placeholder={destinationType === "breb" ? "Llave Bre-B (ej. @llave, celular o correo)" : "Número de cuenta bancaria"}
+            value={accountNumberOrKey}
+            onChange={(e) => setAccountNumberOrKey(e.target.value)}
+            required
+          />
+
+          <input
+            className={s.input}
+            placeholder="Alias o etiqueta (opcional)"
+            value={alias}
+            onChange={(e) => setAlias(e.target.value)}
+          />
+
+          <button type="submit" className={s.btn} disabled={submitting}>
+            {submitting ? "Inscribiendo…" : "Inscribir beneficiario"}
+          </button>
+        </form>
+
+        <div className={s.card}>
+          <div style={{ fontWeight: 800, fontSize: 16, marginBottom: 12 }}>
+            Beneficiarios inscritos ({items.length})
+          </div>
+          {items.length === 0 ? (
+            <div className={s.muted} style={{ padding: "18px 0" }}>
+              Aún no tienes beneficiarios inscritos. Registra tu primer proveedor o destinatario en el formulario.
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: 10 }}>
+              {items.map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 12,
+                    padding: "12px 14px",
+                    borderRadius: 14,
+                    background: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                  }}
+                >
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span style={{ fontWeight: 700, fontSize: 14 }}>{item.holderName}</span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: item.destinationType === "breb" ? "#1d4ed8" : "#0f766e",
+                          background: item.destinationType === "breb" ? "#eff6ff" : "#f0fdfa",
+                          padding: "2px 8px",
+                          borderRadius: 999,
+                        }}
+                      >
+                        {item.destinationType === "breb" ? "Bre-B" : item.accountType === "checking" ? "Corriente" : "Ahorros"}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12.5, color: "#475569", marginTop: 2 }}>
+                      {item.bankName} · <strong>{item.accountNumberOrKey}</strong> · {item.documentType} {item.documentNumber}
+                    </div>
+                    {item.alias ? (
+                      <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 2 }}>Alias: {item.alias}</div>
+                    ) : null}
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {onSelectForSend ? (
+                      <button
+                        type="button"
+                        className={s.btnGhost}
+                        style={{ padding: "6px 10px", fontSize: 12 }}
+                        onClick={() => onSelectForSend(item.destinationType)}
+                      >
+                        Enviar
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={s.btnGhost}
+                      style={{ padding: "6px 10px", fontSize: 12, color: "#dc2626" }}
+                      onClick={() => void remove(item.id)}
+                    >
+                      Eliminar
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

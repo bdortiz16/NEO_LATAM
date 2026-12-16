@@ -1818,4 +1818,84 @@ export class CollectorService {
     if (eventId) this.processedWebhookEvents.add(eventId);
     return { ok: true, processed: webhookType || 'IGNORED' };
   }
+
+  // ── Beneficiarios inscritos de Empresa (Web + iOS) ──
+
+  async listBusinessBeneficiaries(businessUser: User) {
+    this.requireBusiness(businessUser);
+    const items = businessUser.business.beneficiaries ?? [];
+    return { items };
+  }
+
+  async createBusinessBeneficiary(
+    businessUser: User,
+    input: {
+      holderName: string;
+      documentType: 'CC' | 'CE' | 'NIT' | 'PA';
+      documentNumber: string;
+      destinationType: 'breb' | 'bank_account';
+      bankName: string;
+      accountType: 'breb_key' | 'savings' | 'checking';
+      accountNumberOrKey: string;
+      alias?: string;
+    },
+  ) {
+    this.requireBusiness(businessUser);
+    const now = this.d.clock.now();
+    const list = businessUser.business.beneficiaries ?? [];
+    const normalizedDest = input.accountNumberOrKey.trim().toLowerCase();
+    const dup = list.find(
+      (b) => b.destinationType === input.destinationType && b.accountNumberOrKey.trim().toLowerCase() === normalizedDest,
+    );
+    if (dup) {
+      throw new AppError('CONFLICT', 'Este beneficiario ya está inscrito en tu empresa');
+    }
+    const item = {
+      id: newId('bben', now),
+      holderName: input.holderName.trim(),
+      documentType: input.documentType,
+      documentNumber: input.documentNumber.trim(),
+      destinationType: input.destinationType,
+      bankName: input.bankName.trim(),
+      accountType: input.accountType,
+      accountNumberOrKey: input.accountNumberOrKey.trim(),
+      alias: input.alias?.trim() || null,
+      createdAt: now.toISOString(),
+    };
+    businessUser.business.beneficiaries = [item, ...list];
+    businessUser.updatedAt = now;
+    await this.d.repos.users.update(businessUser);
+    await this.recordUserAudit(
+      businessUser,
+      'business.beneficiary_created',
+      'business_beneficiary',
+      item.id,
+      `Inscripción de beneficiario ${item.holderName} (${item.destinationType})`,
+      null,
+      item,
+    );
+    return item;
+  }
+
+  async deleteBusinessBeneficiary(businessUser: User, id: string) {
+    this.requireBusiness(businessUser);
+    const list = businessUser.business.beneficiaries ?? [];
+    const target = list.find((b) => b.id === id);
+    if (!target) {
+      throw new AppError('NOT_FOUND', 'Beneficiario no encontrado');
+    }
+    businessUser.business.beneficiaries = list.filter((b) => b.id !== id);
+    businessUser.updatedAt = this.d.clock.now();
+    await this.d.repos.users.update(businessUser);
+    await this.recordUserAudit(
+      businessUser,
+      'business.beneficiary_deleted',
+      'business_beneficiary',
+      id,
+      `Eliminación de beneficiario ${target.holderName}`,
+      target,
+      null,
+    );
+    return { ok: true, id };
+  }
 }

@@ -51,6 +51,7 @@ export interface Overview {
     createdAt: string;
   };
   balance: { currency: "COP"; availableMinor: string; heldMinor: string };
+  recaudoBalance?: { currency: "COP"; availableMinor: string; heldMinor: string };
   key: BusinessKey | null;
 }
 export interface Payment {
@@ -365,7 +366,33 @@ export const empresasApi = {
     reference?: string;
     idempotencyKey?: string;
   }) => call<BusinessDispersionRecord>("POST", "/business/dispersions", input, true),
+  beneficiaries: () => call<{ items: BusinessBeneficiaryItem[] }>("GET", "/business/beneficiaries", undefined, true),
+  createBeneficiary: (input: {
+    holderName: string;
+    documentType: "CC" | "CE" | "NIT" | "PA";
+    documentNumber: string;
+    destinationType: "breb" | "bank_account";
+    bankName: string;
+    accountType: "breb_key" | "savings" | "checking";
+    accountNumberOrKey: string;
+    alias?: string;
+  }) => call<BusinessBeneficiaryItem>("POST", "/business/beneficiaries", input, true),
+  deleteBeneficiary: (id: string) =>
+    call<{ ok: true; id: string }>("DELETE", `/business/beneficiaries/${encodeURIComponent(id)}`, undefined, true),
 };
+
+export interface BusinessBeneficiaryItem {
+  id: string;
+  holderName: string;
+  documentType: "CC" | "CE" | "NIT" | "PA";
+  documentNumber: string;
+  destinationType: "breb" | "bank_account";
+  bankName: string;
+  accountType: "breb_key" | "savings" | "checking";
+  accountNumberOrKey: string;
+  alias: string | null;
+  createdAt: string;
+}
 
 export interface BusinessCollectorItem {
   userId: string;

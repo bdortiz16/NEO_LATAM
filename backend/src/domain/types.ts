@@ -175,6 +175,19 @@ export interface BusinessDocumentRef {
   uploadedAt: Date;
 }
 
+export interface BusinessBeneficiary {
+  id: string;
+  holderName: string;
+  documentType: 'CC' | 'CE' | 'NIT' | 'PA';
+  documentNumber: string;
+  destinationType: 'breb' | 'bank_account';
+  bankName: string;
+  accountType: 'breb_key' | 'savings' | 'checking';
+  accountNumberOrKey: string;
+  alias: string | null;
+  createdAt: string;
+}
+
 export interface BusinessProfile {
   legalName: string;
   /** NIT sin dígito de verificación ni puntos. */
@@ -191,6 +204,8 @@ export interface BusinessProfile {
   /** Verificación KYB en Sumsub + cuestionario de origen de fondos para empresas colombianas. */
   sumsubApplicantId?: string | null;
   questionnaire?: SourceOfFundsQuestionnaire | null;
+  /** Beneficiarios inscritos de la empresa (cuentas bancarias y llaves Bre-B). */
+  beneficiaries?: BusinessBeneficiary[];
   /** Sub-member o cuenta asociada en Foxbit (cuando aplique). */
   foxbitSubMemberSn?: string | null;
   features?: BusinessFeatures;

@@ -280,4 +280,30 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
     );
     return services.collectors.createBusinessDispersion(await h.currentUser(req), body);
   });
+
+  app.get('/business/beneficiaries', businessOnly, async (req) => {
+    return services.collectors.listBusinessBeneficiaries(await h.currentUser(req));
+  });
+
+  app.post('/business/beneficiaries', businessOnly, async (req) => {
+    const body = parse(
+      z.object({
+        holderName: z.string().trim().min(2).max(120),
+        documentType: z.enum(['CC', 'CE', 'NIT', 'PA']),
+        documentNumber: z.string().trim().min(4).max(30),
+        destinationType: z.enum(['breb', 'bank_account']),
+        bankName: z.string().trim().min(2).max(80),
+        accountType: z.enum(['breb_key', 'savings', 'checking']),
+        accountNumberOrKey: z.string().trim().min(3).max(120),
+        alias: z.string().trim().max(80).optional(),
+      }),
+      req.body,
+    );
+    return services.collectors.createBusinessBeneficiary(await h.currentUser(req), body);
+  });
+
+  app.delete('/business/beneficiaries/:id', businessOnly, async (req) => {
+    const { id } = parse(IdParam, req.params);
+    return services.collectors.deleteBusinessBeneficiary(await h.currentUser(req), id);
+  });
 }
