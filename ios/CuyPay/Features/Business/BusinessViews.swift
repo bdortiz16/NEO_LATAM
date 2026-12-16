@@ -293,9 +293,13 @@ struct BusinessHomeView: View {
     @State private var isLaunchingBusinessSumsub = false
     @State private var businessQuestionnaireDone = false
 
+    // Tarjetas superpuestas (Apple Wallet): "blue" = azul delante sobre blanca, "white" = blanca delante sobre azul
+    @State private var frontPocket: String = "blue"
+
     // Selector de bolsillo al pulsar "Transferir"
     @State private var showTransferPocketPicker = false
     @State private var showBrebTransferSheet = false
+    @State private var showRecaudoDispersionSheet = false
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -303,19 +307,21 @@ struct BusinessHomeView: View {
                 .tabItem { Label("Inicio", systemImage: "building.columns") }
                 .tag(0)
 
-            collectorsTab
-                .tabItem { Label("Recaudadores", systemImage: "person.2") }
-                .tag(1)
+            NavigationStack {
+                BusinessBeneficiariesView()
+            }
+            .tabItem { Label("Beneficiarios", systemImage: "person.badge.plus") }
+            .tag(1)
 
             collectionsTab
                 .tabItem { Label("Cobros", systemImage: "arrow.down.left.circle") }
                 .tag(2)
 
-            BusinessDispersionsTabView()
+            transferTab
                 .tabItem { Label("Transferir", systemImage: "arrow.up.right.circle") }
                 .tag(3)
 
-            BusinessManagementHubView()
+            BusinessManagementHubView(collectorsView: AnyView(collectorsTab))
                 .tabItem { Label("Más", systemImage: "square.grid.2x2") }
                 .tag(4)
         }
@@ -357,16 +363,145 @@ struct BusinessHomeView: View {
                     }
             }
         }
+        .sheet(isPresented: $showRecaudoDispersionSheet) {
+            NavigationStack {
+                BusinessDispersionsTabView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cerrar") { showRecaudoDispersionSheet = false }
+                        }
+                    }
+            }
+        }
     }
 
-    // MARK: Tab 1 — Inicio (2 Bolsillos Independientes: Blanca Mono + Azul Recaudo + Transferir)
+    // MARK: Tab 4 — Transferir (siempre pregunta desde qué bolsillo desea enviar)
+
+    private var transferTab: some View {
+        NavigationStack {
+            ZStack {
+                BrandBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("¿Desde qué bolsillo deseas transferir?")
+                                .font(Theme.font(24, weight: .extrabold, relativeTo: .title2))
+                                .foregroundStyle(Theme.ink)
+                            Text("Tus dos bolsillos operan por separado: elige Cuenta Bre-B (Mono) o Recaudo LATAM (Dispersor).")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        NavigationLink {
+                            BusinessAccountsView()
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "key.horizontal.fill")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(Theme.blueSolid)
+                                    .frame(width: 48, height: 48)
+                                    .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 14))
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text("Cuenta Bre-B")
+                                            .font(.headline)
+                                            .foregroundStyle(Theme.ink)
+                                        Text("Mono")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(Theme.blueSolid)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Theme.blueSolid.opacity(0.10), in: .capsule)
+                                    }
+                                    Text("Envíos por llave Bre-B y pagos locales en Colombia")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.leading)
+                                    Text("Disponible: \(formatCop(overview?.balance.availableInt64 ?? 0))")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(Theme.blueSolid)
+                                        .monospacedDigit()
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(16)
+                            .background(Color.white, in: .rect(cornerRadius: 20))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .stroke(Color.black.opacity(0.07), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink {
+                            BusinessDispersionsTabView()
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "globe.americas.fill")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 48, height: 48)
+                                    .background(Color.white.opacity(0.18), in: .rect(cornerRadius: 14))
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text("Recaudo LATAM")
+                                            .font(.headline)
+                                            .foregroundStyle(.white)
+                                        Text("Dispersor")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Color.white.opacity(0.18), in: .capsule)
+                                    }
+                                    Text("Dispersión COP de fondos convertidos de recaudadores")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.85))
+                                        .multilineTextAlignment(.leading)
+                                    Text("Disponible: \(formatCop(overview?.recaudoBalance?.availableInt64 ?? 0))")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .monospacedDigit()
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                            .padding(16)
+                            .background(
+                                LinearGradient(
+                                    colors: [Theme.blueSolid, Color(red: 0.08, green: 0.19, blue: 0.52)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                in: .rect(cornerRadius: 20)
+                            )
+                            .shadow(color: Theme.blueSolid.opacity(0.24), radius: 14, y: 6)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(20)
+                }
+            }
+            .navigationTitle("Transferir")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    // MARK: Tab 1 — Inicio (Tarjetas superpuestas Blanca + Azul + Botón Transferir)
 
     private var homeTab: some View {
         NavigationStack {
             ZStack {
                 BrandBackground()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 18) {
                         businessHeader
 
                         if let errorMessage {
@@ -378,13 +513,38 @@ struct BusinessHomeView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 40)
                         } else {
-                            // 1) Tarjeta Blanca — Cuenta Bre-B (Mono: llaves, cuentas y tarjetas)
-                            monoPocketCard
+                            // Tarjetas superpuestas estilo Wallet: Blanca arriba, Azul sobre la blanca (toca cualquiera para traerla al frente)
+                            ZStack(alignment: .top) {
+                                if frontPocket == "blue" {
+                                    monoPocketCard
+                                        .scaleEffect(0.97, anchor: .top)
+                                        .onTapGesture {
+                                            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                                                frontPocket = "white"
+                                            }
+                                        }
+                                        .zIndex(0)
 
-                            // 2) Tarjeta Azul — Recaudo LATAM (Swaps convertidos a COP · Dispersor)
-                            recaudoPocketCard
+                                    recaudoPocketCard
+                                        .padding(.top, 92)
+                                        .zIndex(1)
+                                } else {
+                                    recaudoPocketCard
+                                        .scaleEffect(0.97, anchor: .top)
+                                        .onTapGesture {
+                                            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                                                frontPocket = "blue"
+                                            }
+                                        }
+                                        .zIndex(0)
 
-                            // 3) Botón Transferir → pregunta desde qué bolsillo desea enviar
+                                    monoPocketCard
+                                        .padding(.top, 92)
+                                        .zIndex(1)
+                                }
+                            }
+
+                            // Botón Transferir → pregunta desde qué bolsillo desea enviar
                             PrimaryButton(
                                 title: "Transferir",
                                 systemImage: "arrow.up.right.circle.fill"
@@ -668,7 +828,9 @@ struct BusinessHomeView: View {
                 // Opción 2: Recaudo LATAM (Azul)
                 Button {
                     showTransferPocketPicker = false
-                    selectedTab = 3
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        showRecaudoDispersionSheet = true
+                    }
                 } label: {
                     HStack(spacing: 14) {
                         Image(systemName: "globe.americas.fill")
@@ -810,37 +972,36 @@ struct BusinessHomeView: View {
     }
 
     private var collectorsTab: some View {
-        NavigationStack {
-            ZStack {
-                BrandBackground()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Picker("Estado", selection: $collectorStatusFilter) {
-                            Text("Todos").tag("all")
-                            Text("Pendientes").tag("pending_approval")
-                            Text("Aprobados").tag("approved")
-                            Text("Bloqueados").tag("blocked")
-                        }
-                        .pickerStyle(.segmented)
+        ZStack {
+            BrandBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Picker("Estado", selection: $collectorStatusFilter) {
+                        Text("Todos").tag("all")
+                        Text("Pendientes").tag("pending_approval")
+                        Text("Aprobados").tag("approved")
+                        Text("Bloqueados").tag("blocked")
+                    }
+                    .pickerStyle(.segmented)
 
-                        if filteredCollectors.isEmpty {
-                            Text("No hay recaudadores en esta categoría.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 32)
-                        } else {
-                            ForEach(filteredCollectors, id: \.userId) { col in
-                                collectorCard(col)
-                            }
+                    if filteredCollectors.isEmpty {
+                        Text("No hay recaudadores en esta categoría.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 32)
+                    } else {
+                        ForEach(filteredCollectors, id: \.userId) { col in
+                            collectorCard(col)
                         }
                     }
-                    .padding(20)
                 }
-                .refreshable { await loadAll() }
+                .padding(20)
             }
-            .navigationTitle("Recaudadores")
+            .refreshable { await loadAll() }
         }
+        .navigationTitle("Recaudadores")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func collectorCard(_ col: CollectorMeResponse) -> some View {
@@ -1201,7 +1362,12 @@ struct BusinessHomeView: View {
 
     private func formatCop(_ minor: Int64) -> String {
         let value = Double(minor) / 100.0
-        return String(format: "$ %.2f COP", value)
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "es_CO")
+        f.maximumFractionDigits = value.truncatingRemainder(dividingBy: 1) == 0 ? 0 : 2
+        let formatted = f.string(from: NSNumber(value: value)) ?? String(format: "%.0f", value)
+        return "$ \(formatted) COP"
     }
 
     private func formatOriginal(_ minor: Int64, _ currency: String) -> String {

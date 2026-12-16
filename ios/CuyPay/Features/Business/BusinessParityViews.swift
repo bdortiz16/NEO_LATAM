@@ -31,9 +31,8 @@ struct BusinessDispersionsTabView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                BrandBackground()
+        ZStack {
+            BrandBackground()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         if let res = response, !res.dispersorConfigured {
@@ -148,9 +147,9 @@ struct BusinessDispersionsTabView: View {
                 }
                 .refreshable { await load() }
             }
-            .navigationTitle("Transferir COP")
+            .navigationTitle("Recaudo LATAM")
+            .navigationBarTitleDisplayMode(.inline)
             .task { await load() }
-        }
     }
 
     private func load() async {
@@ -213,21 +212,25 @@ struct BusinessDispersionsTabView: View {
 // MARK: - Tab 5: Hub de Gestión (Paridad completa con Web Empresas)
 
 struct BusinessManagementHubView: View {
+    var collectorsView: AnyView? = nil
+
     var body: some View {
         NavigationStack {
             ZStack {
                 BrandBackground()
                 ScrollView {
                     VStack(spacing: 14) {
-                        NavigationLink {
-                            BusinessBeneficiariesView()
-                        } label: {
-                            hubRow(
-                                icon: "person.badge.plus",
-                                tint: Theme.blueSolid,
-                                title: "Beneficiarios inscritos",
-                                subtitle: "Inscribe y administra llaves Bre-B y cuentas bancarias de proveedores."
-                            )
+                        if let collectorsView {
+                            NavigationLink {
+                                collectorsView
+                            } label: {
+                                hubRow(
+                                    icon: "person.2.fill",
+                                    tint: Theme.blueSolid,
+                                    title: "Recaudadores",
+                                    subtitle: "Aprueba, bloquea y configura límites de tus recaudadores LATAM."
+                                )
+                            }
                         }
 
                         NavigationLink {
