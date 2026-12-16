@@ -73,7 +73,10 @@ final class AppModel {
         return phone
     }
 
+    var didExplicitLogout = false
+
     func rememberProfileHint(_ u: User) {
+        guard u.accountType == nil || u.accountType == "person" else { return }
         let defaults = UserDefaults.standard
         defaults.set(u.phone, forKey: Self.rememberedPhoneKey)
         defaults.set(u.id, forKey: Self.rememberedUserIdKey)
@@ -190,8 +193,9 @@ final class AppModel {
 
     func bootstrap() async {
         guard route == .launching else { return }
+        await refreshSavedAccounts()
         let deviceId = await api.storedDeviceId()
-        if deviceId != nil, deviceKeys.hasKey() {
+        if !savedAccounts.isEmpty || (deviceId != nil && deviceKeys.hasKey()) {
             route = .login
         } else {
             route = .onboarding
@@ -325,14 +329,23 @@ final class AppModel {
     /// Se llama tras login o registro exitoso.
     func didAuthenticate(_ user: User) {
         self.user = user
+        self.didExplicitLogout = false
         rememberProfileHint(user)
-        store.configureSession(userId: user.id)
+        let isPerson = (user.accountType == nil || user.accountType == "person")
+        if isPerson {
+            store.configureSession(userId: user.id)
+        } else {
+            store.reset()
+        }
         loginError = nil
         isLocked = false
         backgroundedAt = nil
         withAnimation(.smooth) { route = .main }
         Task {
-            await store.refreshAll()
+            await refreshSavedAccounts()
+            if isPerson {
+                await store.refreshAll()
+            }
             await DepositNotificationManager.shared.requestAuthorizationAndRegister()
             if let token = DepositNotificationManager.shared.apnsTokenHex {
                 try? await api.registerPushToken(token, environment: DepositNotificationManager.apnsEnvironment)
@@ -401,6 +414,7 @@ final class AppModel {
     /// Vuelve al selector de cuentas guardadas SIN revocar las sesiones activas en el dispositivo.
     func openAccountSwitcher() async {
         if let user { rememberProfileHint(user) }
+        didExplicitLogout = true
         await refreshSavedAccounts()
         store.reset()
         user = nil
@@ -417,9 +431,14 @@ final class AppModel {
     // MARK: - Cerrar sesión
 
     func logout() async {
+        let closingUserId = user?.id
         if let user { rememberProfileHint(user) }
+        didExplicitLogout = true
         try? await api.logout()
         await api.clearLocalSession()
+        if let closingUserId {
+            await api.removeSavedAccount(id: closingUserId)
+        }
         await refreshSavedAccounts()
         store.reset()
         user = nil

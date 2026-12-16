@@ -1670,6 +1670,7 @@ struct BusinessBalanceDTO: Codable, Hashable, Sendable {
 struct BusinessOverviewResponse: Codable, Hashable, Sendable {
     var business: BusinessProfileDTO
     var balance: BusinessBalanceDTO
+    var recaudoBalance: BusinessBalanceDTO?
 }
 
 struct BusinessCompanyCodeResponse: Codable, Hashable, Sendable {

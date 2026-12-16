@@ -189,9 +189,14 @@ struct LoginView: View {
             await app.refreshSavedAccounts()
             guard !attemptedAutomatically else { return }
             attemptedAutomatically = true
+            guard !app.didExplicitLogout else { return }
             guard app.savedAccounts.count < 2 else { return }
             try? await Task.sleep(for: .milliseconds(350))
-            await app.loginWithFaceID()
+            if let single = app.savedAccounts.first {
+                await app.switchToSavedAccount(single)
+            } else {
+                await app.loginWithFaceID()
+            }
         }
     }
 }
@@ -201,6 +206,10 @@ struct LoginView: View {
 struct PasswordLoginSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+
+    var embeddedInNavigationStack: Bool = false
+    var onAuthenticated: (() -> Void)? = nil
+
     @State private var phoneDigits = ""
     @State private var password = ""
     @State private var errorMessage: String?
@@ -227,17 +236,34 @@ struct PasswordLoginSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                BrandBackground()
-                VStack(spacing: 20) {
-                    VStack(spacing: 10) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 26, weight: .semibold))
-                            .foregroundStyle(Theme.blueSolid)
-                            .frame(width: 58, height: 58)
-                            .background(Theme.blueSolid.opacity(0.11), in: .circle)
-                        Text("Ingresa tu contraseña")
+        if embeddedInNavigationStack {
+            loginContent
+        } else {
+            NavigationStack {
+                loginContent
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Cancelar") { dismiss() }
+                                .foregroundStyle(Theme.blueSolid)
+                        }
+                    }
+            }
+            .presentationDetents(stepUp == nil && !showForgot ? [.medium, .large] : [.large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var loginContent: some View {
+        ZStack {
+            BrandBackground()
+            VStack(spacing: 20) {
+                VStack(spacing: 10) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(Theme.blueSolid)
+                        .frame(width: 58, height: 58)
+                        .background(Theme.blueSolid.opacity(0.11), in: .circle)
+                    Text("Ingresa tu contraseña")
                             .font(Theme.font(22, weight: .extrabold, relativeTo: .title2))
                             .foregroundStyle(Theme.ink)
                         Text(usingSavedPhone
@@ -353,7 +379,7 @@ struct PasswordLoginSheet: View {
                             errorMessage = nil
                             switch await app.loginWithPassword(phone: targetPhone, password: password) {
                             case .success:
-                                dismiss()
+                                if let onAuthenticated { onAuthenticated() } else { dismiss() }
                             case .stepUp(let challenge):
                                 stepUp = challenge
                             case .failed:
@@ -364,31 +390,24 @@ struct PasswordLoginSheet: View {
                 }
                 .padding(24)
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancelar") { dismiss() }
-                        .foregroundStyle(Theme.blueSolid)
-                }
-            }
             .navigationDestination(item: $stepUp) { challenge in
-                NewDeviceVerificationView(stepUp: challenge) { dismiss() }
-                    .background(BrandBackground())
+                NewDeviceVerificationView(stepUp: challenge) {
+                    if let onAuthenticated { onAuthenticated() } else { dismiss() }
+                }
+                .background(BrandBackground())
             }
             .navigationDestination(isPresented: $showForgot) {
                 ForgotPasswordView(
                     initialPhone: usingSavedPhone ? nil : phoneDigits,
                     rememberedPhone: usingSavedPhone ? savedPhone : nil
                 ) {
-                    dismiss()
+                    if let onAuthenticated { onAuthenticated() } else { dismiss() }
                 }
                 .background(BrandBackground())
             }
-        }
-        .presentationDetents(stepUp == nil && !showForgot ? [.medium, .large] : [.large])
-        .presentationDragIndicator(.visible)
-        .onAppear {
-            focused = usingSavedPhone ? .password : .phone
-        }
+            .onAppear {
+                focused = usingSavedPhone ? .password : .phone
+            }
     }
 }
 

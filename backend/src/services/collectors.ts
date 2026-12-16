@@ -1340,7 +1340,7 @@ export class CollectorService {
           updatedAt: now,
         };
         await this.d.repos.transactions.create(txn);
-        await this.ledger.credit(col.companyId, 'COP', col.copAmountMinor, txn.id, 'fx_clearing');
+        await this.ledger.credit(`${col.companyId}:recaudo`, 'COP', col.copAmountMinor, txn.id, 'fx_clearing');
         col.companyTransactionId = txn.id;
 
         // Notificación Push APNs a la Empresa (best-effort)
@@ -1628,17 +1628,18 @@ export class CollectorService {
       if (existing) return existing;
     }
 
+    const recaudoOwnerId = `${businessUser.id}:recaudo`;
     return this.mutex.run(`biz_disp:${businessUser.id}`, async () => {
-      const wallet = await this.ledger.wallet(businessUser.id, 'COP');
+      const wallet = await this.ledger.wallet(recaudoOwnerId, 'COP');
       if (wallet.availableMinor < amountMinor) {
-        throw new AppError('INSUFFICIENT_FUNDS', 'Saldo disponible insuficiente en COP para realizar esta dispersión');
+        throw new AppError('INSUFFICIENT_FUNDS', 'Saldo disponible insuficiente en el bolsillo Recaudo LATAM para realizar esta dispersión');
       }
 
       const id = newId('dsp', now);
       const txnId = newId('txn', now);
       const ref = input.reference?.trim() || `Dispersión ${id}`;
 
-      await this.ledger.hold(businessUser.id, 'COP', amountMinor, txnId);
+      await this.ledger.hold(recaudoOwnerId, 'COP', amountMinor, txnId);
 
       const res = await this.d.copDispersor.disperseCop({
         idempotencyKey: idemKey,
@@ -1650,7 +1651,7 @@ export class CollectorService {
       });
 
       if (res.status === 'failed') {
-        await this.ledger.releaseHold(businessUser.id, 'COP', amountMinor, txnId);
+        await this.ledger.releaseHold(recaudoOwnerId, 'COP', amountMinor, txnId);
         const failedView: BusinessDispersionView = {
           id,
           companyUserId: businessUser.id,
@@ -1681,7 +1682,7 @@ export class CollectorService {
         return failedView;
       }
 
-      await this.ledger.settleHold(businessUser.id, 'COP', amountMinor, 0n, txnId);
+      await this.ledger.settleHold(recaudoOwnerId, 'COP', amountMinor, 0n, txnId);
       const txn: Transaction = {
         id: txnId,
         userId: businessUser.id,

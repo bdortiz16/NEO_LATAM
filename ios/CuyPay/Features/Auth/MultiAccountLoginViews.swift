@@ -90,7 +90,9 @@ struct AccountLoginSelectorSheet: View {
                         dismiss()
                     }
                 case .person:
-                    PasswordLoginSheet()
+                    PasswordLoginSheet(embeddedInNavigationStack: true) {
+                        dismiss()
+                    }
                 }
             }
         }

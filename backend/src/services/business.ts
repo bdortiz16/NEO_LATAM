@@ -246,11 +246,19 @@ export class BusinessService {
 
   async overview(user: User) {
     this.requireBusiness(user);
-    const wallet = await this.ledger.wallet(user.id, 'COP');
-    const key = await this.currentKey(user);
+    const [wallet, recaudoWallet, key] = await Promise.all([
+      this.ledger.wallet(user.id, 'COP'),
+      this.ledger.wallet(`${user.id}:recaudo`, 'COP'),
+      this.currentKey(user),
+    ]);
     return {
       business: this.presentProfile(user),
       balance: { currency: 'COP' as const, availableMinor: wallet.availableMinor.toString(), heldMinor: wallet.heldMinor.toString() },
+      recaudoBalance: {
+        currency: 'COP' as const,
+        availableMinor: recaudoWallet.availableMinor.toString(),
+        heldMinor: recaudoWallet.heldMinor.toString(),
+      },
       key,
     };
   }

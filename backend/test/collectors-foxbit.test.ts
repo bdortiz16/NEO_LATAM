@@ -364,9 +364,11 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     });
     expect(depRetry.json().duplicate).toBe(true);
 
-    // Verificar saldo COP de la empresa acreditado exactamente 1 vez y saldo del recaudador = 0
-    const companyWallet = await container.services.ledger.wallet(biz.user.id, 'COP');
-    expect(companyWallet.balanceMinor).toBe(BigInt(col.copAmountMinor));
+    // Verificar saldo COP del bolsillo Recaudo LATAM acreditado exactamente 1 vez, bolsillo Mono = 0 y saldo del recaudador = 0
+    const recaudoWallet = await container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
+    expect(recaudoWallet.balanceMinor).toBe(BigInt(col.copAmountMinor));
+    const monoWallet = await container.services.ledger.wallet(biz.user.id, 'COP');
+    expect(monoWallet.balanceMinor).toBe(0n);
     const collectorWallet = await container.services.ledger.wallet(collectorId, 'COP');
     expect(collectorWallet.balanceMinor).toBe(0n);
 
@@ -422,7 +424,7 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     expect(retryRes.json().status).toBe('paid');
     expect(retryRes.json().failedLeg).toBeNull();
 
-    const companyWalletAfter = await container.services.ledger.wallet(biz.user.id, 'COP');
+    const companyWalletAfter = await container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
     expect(companyWalletAfter.balanceMinor).toBe(BigInt(col.copAmountMinor) + BigInt(pix2.copAmountMinor));
   });
 
@@ -520,7 +522,7 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     (env.container.deps as { copDispersor: typeof customDispersor }).copDispersor = customDispersor;
 
     const biz = await createApprovedBusiness(env, { legalName: 'Exportadora Andina SAS', nit: '901222333' });
-    await env.container.services.ledger.credit(biz.user.id, 'COP', 1_000_000n, 'seed-cop-biz', 'fx_clearing');
+    await env.container.services.ledger.credit(`${biz.user.id}:recaudo`, 'COP', 1_000_000n, 'seed-cop-biz', 'fx_clearing');
 
     const dispRes = await env.app.inject({
       method: 'POST',
@@ -552,8 +554,10 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     });
     expect(dispDup.json().id).toBe(dispRes.json().id);
 
-    const wallet = await env.container.services.ledger.wallet(biz.user.id, 'COP');
+    const wallet = await env.container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
     expect(wallet.availableMinor).toBe(750_000n);
+    const monoWallet = await env.container.services.ledger.wallet(biz.user.id, 'COP');
+    expect(monoWallet.availableMinor).toBe(0n);
 
     const listRes = await env.app.inject({
       method: 'GET',
