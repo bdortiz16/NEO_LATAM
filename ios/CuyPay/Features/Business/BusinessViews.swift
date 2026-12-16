@@ -626,7 +626,7 @@ struct BusinessHomeView: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                 Text(formatCop(collectionsResponse?.totalCopMinor ?? 0))
-                                    .font(.title2.weight(.extrabold))
+                                    .font(.title2.weight(.heavy))
                                     .foregroundStyle(Theme.spruce)
                             }
                             Spacer()
@@ -694,7 +694,7 @@ struct BusinessHomeView: View {
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(formatCop(col.copAmountMinor))
-                        .font(.subheadline.weight(.extrabold))
+                        .font(.subheadline.weight(.heavy))
                         .foregroundStyle(col.status == "paid" ? Theme.spruce : Theme.ink)
                     Text("\(formatOriginal(col.originalAmountMinor, col.originalCurrency)) · Tasa \(String(format: "%.2f", col.appliedRate))")
                         .font(.caption2)

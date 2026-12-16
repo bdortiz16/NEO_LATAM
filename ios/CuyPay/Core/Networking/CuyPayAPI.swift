@@ -139,9 +139,101 @@ protocol CuyPayAPI: Sendable {
     func loanPromissoryNote(id: String) async throws -> PromissoryNoteDetail
     /// 🔐
     func payLoan(id: String, amountMinor: Int64) async throws -> PayLoanResponse
+
+    // MARK: Recaudadores (Fase 1 & 2 · Foxbit + Código de Empresa)
+    func collectorCountries() async throws -> CollectorCountriesResponse
+    func registerCollector(_ request: RegisterCollectorRequest) async throws -> RegisterCollectorResponse
+    func collectorMe() async throws -> CollectorMeResponse
+    func refreshCollectorKycLink() async throws -> CollectorMeResponse
+    func lookupCompanyCode(_ code: String) async throws -> CompanyCodeLookupResponse
+    func linkCollectorToCompany(_ code: String) async throws -> CollectorMeResponse
+    func updateCollectorLanguage(_ language: String) async throws -> CollectorMeResponse
+    func createCollectorPix(amountBrlMinor: Int64, idempotencyKey: String?) async throws -> CollectorCollectionItem
+    func collectorCollections() async throws -> CollectorCollectionsResponse
+    func collectorCollection(id: String) async throws -> CollectorCollectionItem
+
+    // MARK: Neo Empresas (Fase 3 & 4)
+    func businessSignup(_ request: BusinessSignupRequest) async throws -> BusinessOtpChallengeResponse
+    func businessSignupVerify(otpId: String, code: String) async throws -> AuthSession
+    func businessLogin(email: String, password: String) async throws -> BusinessOtpChallengeResponse
+    func businessLoginVerify(otpId: String, code: String) async throws -> AuthSession
+    func businessOverview() async throws -> BusinessOverviewResponse
+    func businessCompanyCode() async throws -> BusinessCompanyCodeResponse
+    func regenerateBusinessCompanyCode() async throws -> BusinessCompanyCodeResponse
+    func businessCollectors() async throws -> BusinessCollectorsResponse
+    func approveBusinessCollector(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse
+    func blockBusinessCollector(id: String, reason: String?) async throws -> CollectorMeResponse
+    func updateBusinessCollectorLimits(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse
+    func businessCollections(collectorId: String?, country: String?, status: String?) async throws -> BusinessCollectionsResponse
+    func retryBusinessCollection(id: String) async throws -> CollectorCollectionItem
+    func businessDispersions() async throws -> BusinessDispersionsResponse
+    func createBusinessDispersion(_ request: BusinessDispersionRequest) async throws -> BusinessDispersionItem
+    func businessAccounts() async throws -> BusinessAccountsResponse
+    func createBusinessAccount(label: String, usageMode: String) async throws -> BusinessAccountItem
+    func deleteBusinessAccount(id: String) async throws
+    func businessCards() async throws -> BusinessCardsResponse
+    func createBusinessCard(recipientName: String, label: String, amountMinor: Int64) async throws -> BusinessCardItem
+    func fundBusinessCard(id: String, amountMinor: Int64) async throws -> BusinessCardItem
+    func updateBusinessCardState(id: String, state: String) async throws -> BusinessCardItem
+    func businessDevices() async throws -> BusinessDevicesResponse
+    func registerBusinessDevice(serialNumber: String, label: String) async throws -> BusinessDeviceItem
+    func testBusinessDeviceVoice(id: String) async throws
 }
 
 extension CuyPayAPI {
+    func createCollectorPix(amountBrlMinor: Int64) async throws -> CollectorCollectionItem {
+        try await createCollectorPix(amountBrlMinor: amountBrlMinor, idempotencyKey: nil)
+    }
+
+    func businessCollections() async throws -> BusinessCollectionsResponse {
+        try await businessCollections(collectorId: nil, country: nil, status: nil)
+    }
+
+    func businessCollections(country: String?, status: String?) async throws -> BusinessCollectionsResponse {
+        try await businessCollections(collectorId: nil, country: country, status: status)
+    }
+
+    func createBusinessAccount(label: String) async throws -> BusinessAccountItem {
+        try await createBusinessAccount(label: label, usageMode: "reusable")
+    }
+
+    // Defaults para clientes mock/preview (APIClient sobrescribe todos estos métodos en vivo)
+    func collectorCountries() async throws -> CollectorCountriesResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func registerCollector(_ request: RegisterCollectorRequest) async throws -> RegisterCollectorResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func collectorMe() async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func refreshCollectorKycLink() async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func lookupCompanyCode(_ code: String) async throws -> CompanyCodeLookupResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func linkCollectorToCompany(_ code: String) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func updateCollectorLanguage(_ language: String) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func createCollectorPix(amountBrlMinor: Int64, idempotencyKey: String?) async throws -> CollectorCollectionItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func collectorCollections() async throws -> CollectorCollectionsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func collectorCollection(id: String) async throws -> CollectorCollectionItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessSignup(_ request: BusinessSignupRequest) async throws -> BusinessOtpChallengeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessSignupVerify(otpId: String, code: String) async throws -> AuthSession { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessLogin(email: String, password: String) async throws -> BusinessOtpChallengeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessLoginVerify(otpId: String, code: String) async throws -> AuthSession { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessOverview() async throws -> BusinessOverviewResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessCompanyCode() async throws -> BusinessCompanyCodeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func regenerateBusinessCompanyCode() async throws -> BusinessCompanyCodeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessCollectors() async throws -> BusinessCollectorsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func approveBusinessCollector(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func blockBusinessCollector(id: String, reason: String?) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func updateBusinessCollectorLimits(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessCollections(collectorId: String?, country: String?, status: String?) async throws -> BusinessCollectionsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func retryBusinessCollection(id: String) async throws -> CollectorCollectionItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessDispersions() async throws -> BusinessDispersionsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func createBusinessDispersion(_ request: BusinessDispersionRequest) async throws -> BusinessDispersionItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessAccounts() async throws -> BusinessAccountsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func createBusinessAccount(label: String, usageMode: String) async throws -> BusinessAccountItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func deleteBusinessAccount(id: String) async throws { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessCards() async throws -> BusinessCardsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func createBusinessCard(recipientName: String, label: String, amountMinor: Int64) async throws -> BusinessCardItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func fundBusinessCard(id: String, amountMinor: Int64) async throws -> BusinessCardItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func updateBusinessCardState(id: String, state: String) async throws -> BusinessCardItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessDevices() async throws -> BusinessDevicesResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func registerBusinessDevice(serialNumber: String, label: String) async throws -> BusinessDeviceItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func testBusinessDeviceVoice(id: String) async throws { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+
     func issueVirtualCard(label: String?) async throws -> CardItem {
         try await issueVirtualCard(label: label, kind: .fixed, purpose: .personal)
     }

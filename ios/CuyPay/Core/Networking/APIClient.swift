@@ -704,10 +704,10 @@ actor APIClient: CuyPayAPI {
     }
 
     func businessCollections(collectorId: String? = nil, country: String? = nil, status: String? = nil) async throws -> BusinessCollectionsResponse {
-        var query: [QueryItem] = []
-        if let collectorId, !collectorId.isEmpty { query.append(QueryItem(name: "collectorId", value: collectorId)) }
-        if let country, !country.isEmpty { query.append(QueryItem(name: "country", value: country)) }
-        if let status, !status.isEmpty { query.append(QueryItem(name: "status", value: status)) }
+        var query: [Endpoint<BusinessCollectionsResponse>.QueryItem] = []
+        if let collectorId, !collectorId.isEmpty { query.append(.init(name: "collectorId", value: collectorId)) }
+        if let country, !country.isEmpty { query.append(.init(name: "country", value: country)) }
+        if let status, !status.isEmpty { query.append(.init(name: "status", value: status)) }
         return try await send(.get("/business/collections", query: query))
     }
 
