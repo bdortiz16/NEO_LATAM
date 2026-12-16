@@ -527,14 +527,18 @@ export function EmpresasSendWizard({
         ) : step === 3 ? (
           /* PASO 3: ¿A quién le envías? (Beneficiarios inscritos filtrados por riel, sin badges de estado) */
           <div style={{ display: "grid", gap: 12 }}>
-            <input
-              type="text"
-              className={s.input}
-              placeholder="Buscar por nombre, banco o cuenta..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              style={{ borderRadius: 14 }}
-            />
+            <div className={s.searchBox}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2.2" aria-hidden style={{ flexShrink: 0 }}>
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input
+                type="text"
+                placeholder="Buscar por nombre, banco o cuenta..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
 
             {filteredBeneficiaries.length === 0 ? (
               <div

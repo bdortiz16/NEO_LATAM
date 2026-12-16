@@ -620,17 +620,43 @@ export function BeneficiariosPanel({
   const [railFilter, setRailFilter] = useState<"all" | "breb" | "bank_account">("all");
   const [showEnrollModal, setShowEnrollModal] = useState(false);
 
+  const [holderType, setHolderType] = useState<"person" | "company">("person");
+  const [brebKeyKind, setBrebKeyKind] = useState<"phone" | "doc" | "email" | "alpha">("phone");
+  const [resolvingKey, setResolvingKey] = useState(false);
   const [holderName, setHolderName] = useState("");
   const [documentType, setDocumentType] = useState<"CC" | "CE" | "NIT" | "PA">("CC");
   const [documentNumber, setDocumentNumber] = useState("");
   const [destinationType, setDestinationType] = useState<"breb" | "bank_account">("breb");
-  const [bankName, setBankName] = useState("Bre-B Colombia");
+  const [bankName, setBankName] = useState("");
   const [accountType, setAccountType] = useState<"breb_key" | "savings" | "checking">("breb_key");
   const [accountNumberOrKey, setAccountNumberOrKey] = useState("");
-  const [alias, setAlias] = useState("");
+  const [city, setCity] = useState("");
+  const [address, setAddress] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
+
+  const COLOMBIA_BANKS = [
+    "Bancolombia",
+    "Davivienda",
+    "Banco de Bogotá",
+    "BBVA Colombia",
+    "Banco de Occidente",
+    "Banco Popular",
+    "Banco AV Villas",
+    "Scotiabank Colpatria",
+    "Itaú",
+    "Banco Caja Social",
+    "Banco Agrario",
+    "Banco Falabella",
+    "Banco Pichincha",
+    "Nequi",
+    "Daviplata",
+    "Lulo Bank",
+    "Nu Colombia",
+    "RappiPay",
+    "Dale!",
+  ];
 
   const load = useCallback(async () => {
     try {
@@ -648,26 +674,44 @@ export function BeneficiariosPanel({
     });
   }, [load]);
 
+  const handleResolveBrebKey = async (rawKey: string) => {
+    const clean = rawKey.trim();
+    if (destinationType !== "breb" || clean.length < 4) return;
+    setResolvingKey(true);
+    try {
+      const resolved = await empresasApi.resolveBreb(clean);
+      if (resolved.holderName) setHolderName(resolved.holderName);
+      if (resolved.bankName) setBankName(resolved.bankName);
+    } catch {
+      // Si no resuelve automáticamente, el usuario puede escribir nombre y banco manualmente
+    } finally {
+      setResolvingKey(false);
+    }
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     setErr(null);
     setOkMsg(null);
     try {
+      const extraMeta = [city.trim(), address.trim()].filter(Boolean).join(" · ");
       await empresasApi.createBeneficiary({
         holderName: holderName.trim(),
         documentType,
         documentNumber: documentNumber.trim(),
         destinationType,
-        bankName: bankName.trim() || (destinationType === "breb" ? "Bre-B Colombia" : "Banco Colombia"),
+        bankName: bankName.trim() || (destinationType === "breb" ? "Bre-B Colombia" : "Bancolombia"),
         accountType: destinationType === "breb" ? "breb_key" : accountType === "breb_key" ? "savings" : accountType,
         accountNumberOrKey: accountNumberOrKey.trim(),
-        alias: alias.trim() || undefined,
+        alias: extraMeta || undefined,
       });
       setHolderName("");
       setDocumentNumber("");
       setAccountNumberOrKey("");
-      setAlias("");
+      setBankName("");
+      setCity("");
+      setAddress("");
       setShowEnrollModal(false);
       setOkMsg("Beneficiario inscrito correctamente.");
       await load();
@@ -710,6 +754,34 @@ export function BeneficiariosPanel({
     return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
   };
 
+  const brebKeyLabel =
+    brebKeyKind === "phone"
+      ? "LLAVE BRE-B (CELULAR)"
+      : brebKeyKind === "doc"
+        ? "LLAVE BRE-B (CÉDULA)"
+        : brebKeyKind === "email"
+          ? "LLAVE BRE-B (CORREO)"
+          : "LLAVE BRE-B (ALFANUMÉRICA)";
+
+  const brebKeyPlaceholder =
+    brebKeyKind === "phone"
+      ? "+57 300 1234567"
+      : brebKeyKind === "doc"
+        ? "1020304050"
+        : brebKeyKind === "email"
+          ? "nombre@correo.com"
+          : "@llave";
+
+  const fieldLabelStyle: React.CSSProperties = {
+    fontSize: 10.5,
+    fontWeight: 800,
+    letterSpacing: "0.07em",
+    color: "#64748b",
+    textTransform: "uppercase",
+    marginBottom: 5,
+    display: "block",
+  };
+
   return (
     <div style={{ display: "grid", gap: 18 }}>
       {/* Cabecera estilo referencia en colores Neo */}
@@ -742,23 +814,27 @@ export function BeneficiariosPanel({
       {err ? <div className={s.error}>{err}</div> : null}
       {okMsg ? <div className={s.notice}>{okMsg}</div> : null}
 
-      {/* Buscador + Filtros pill */}
+      {/* Buscador limpio con lupa + Filtros pill */}
       <div style={{ display: "grid", gap: 12 }}>
-        <input
-          type="text"
-          className={s.input}
-          placeholder="Buscar por nombre, banco, cuenta o documento..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          style={{ maxWidth: 460, borderRadius: 14, background: "#ffffff" }}
-        />
+        <div className={s.searchBox} style={{ maxWidth: 460 }}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2.2" aria-hidden style={{ flexShrink: 0 }}>
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input
+            type="text"
+            placeholder="Buscar por nombre, banco, cuenta o documento..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {(
             [
               ["all", `Todos · ${items.length}`],
               ["breb", `Bre-B · ${brebCount}`],
-              ["bank_account", `Cuenta bancaria · ${bankCount}`],
+              ["bank_account", `ACH · ${bankCount}`],
             ] as const
           ).map(([fid, label]) => (
             <button
@@ -897,118 +973,339 @@ export function BeneficiariosPanel({
         )}
       </div>
 
-      {/* Modal de inscripción de beneficiario */}
+      {/* Modal de inscripción de beneficiario (Bre-B y ACH idéntico a la referencia en colores Neo) */}
       {showEnrollModal ? (
-        <div className={s.modalOverlay} onClick={() => setShowEnrollModal(false)} role="dialog" aria-modal="true" aria-label="Inscribir beneficiario">
+        <div
+          className={s.modalOverlay}
+          onClick={() => setShowEnrollModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Inscribir beneficiario"
+          style={{ backdropFilter: "blur(4px)" }}
+        >
           <form
-            className={s.modalCard}
             onClick={(e) => e.stopPropagation()}
             onSubmit={submit}
-            style={{ maxWidth: 480, width: "100%", padding: 24, display: "grid", gap: 12 }}
+            style={{
+              maxWidth: 520,
+              width: "100%",
+              background: "#ffffff",
+              borderRadius: 24,
+              border: "1px solid #e4e7ef",
+              boxShadow: "0 24px 60px rgba(15, 29, 69, 0.18)",
+              padding: 24,
+              display: "grid",
+              gap: 14,
+              maxHeight: "90vh",
+              overflowY: "auto",
+            }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            {/* Header */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
               <div>
-                <div style={{ fontWeight: 800, fontSize: 18, color: "#0f172a" }}>Inscribir beneficiario</div>
-                <div style={{ fontSize: 12.5, color: "#64748b" }}>🇨🇴 Destinatario en Colombia (COP)</div>
+                <div style={{ fontWeight: 800, fontSize: 19, color: "#0f172a" }}>Inscribir beneficiario</div>
+                <div style={{ fontSize: 12.5, color: "#64748b", marginTop: 3 }}>🇨🇴 Colombia · Pesos colombianos (COP)</div>
               </div>
-              <button type="button" className={s.btnGhost} style={{ padding: "6px 10px" }} onClick={() => setShowEnrollModal(false)}>
+              <button
+                type="button"
+                onClick={() => setShowEnrollModal(false)}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 10,
+                  border: "1px solid #e2e8f0",
+                  background: "#f8fafc",
+                  color: "#475569",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
                 ✕
               </button>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <button
-                type="button"
-                className={destinationType === "breb" ? s.btn : s.btnGhost}
-                onClick={() => {
-                  setDestinationType("breb");
-                  setAccountType("breb_key");
-                  setBankName("Bre-B Colombia");
-                }}
-              >
-                Llave Bre-B
-              </button>
-              <button
-                type="button"
-                className={destinationType === "bank_account" ? s.btn : s.btnGhost}
-                onClick={() => {
-                  setDestinationType("bank_account");
-                  setAccountType("savings");
-                  setBankName("");
-                }}
-              >
-                Cuenta bancaria (ACH)
-              </button>
+            <div style={{ height: 3, borderRadius: 99, background: "#2554f5" }} />
+
+            {/* Selector Persona / Empresa */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", background: "#f1f4f9", padding: 4, borderRadius: 12, gap: 4 }}>
+              {(
+                [
+                  ["person", "Persona"],
+                  ["company", "Empresa"],
+                ] as const
+              ).map(([ht, label]) => (
+                <button
+                  key={ht}
+                  type="button"
+                  onClick={() => {
+                    setHolderType(ht);
+                    setDocumentType(ht === "company" ? "NIT" : "CC");
+                  }}
+                  style={{
+                    border: 0,
+                    padding: "8px 12px",
+                    borderRadius: 9,
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    background: holderType === ht ? "#ffffff" : "transparent",
+                    color: holderType === ht ? "#0f172a" : "#64748b",
+                    boxShadow: holderType === ht ? "0 2px 6px rgba(15,23,42,0.08)" : "none",
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
 
-            <input
-              className={s.input}
-              placeholder="Nombre completo o razón social"
-              value={holderName}
-              onChange={(e) => setHolderName(e.target.value)}
-              required
-            />
+            {/* Riel de envío: Bre-B vs ACH */}
+            <div>
+              <span style={fieldLabelStyle}>Riel de envío</span>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDestinationType("breb");
+                    setAccountType("breb_key");
+                  }}
+                  style={{
+                    textAlign: "left",
+                    padding: "12px 14px",
+                    borderRadius: 14,
+                    background: destinationType === "breb" ? "#f5f8ff" : "#ffffff",
+                    border: destinationType === "breb" ? "1.8px solid #2554f5" : "1.5px solid #e2e8f0",
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ fontWeight: 800, fontSize: 14, color: "#0f172a" }}>Bre-B</span>
+                    <span style={{ fontSize: 9.5, fontWeight: 800, color: "#0f7a3d", background: "#ecfdf5", padding: "2px 6px", borderRadius: 999 }}>
+                      SEGUNDOS
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 3 }}>Por llave · 24/7</div>
+                </button>
 
-            <div style={{ display: "grid", gridTemplateColumns: "92px 1fr", gap: 8 }}>
-              <select
-                className={s.input}
-                value={documentType}
-                onChange={(e) => setDocumentType(e.target.value as "CC" | "CE" | "NIT" | "PA")}
-              >
-                <option value="CC">CC</option>
-                <option value="NIT">NIT</option>
-                <option value="CE">CE</option>
-                <option value="PA">PA</option>
-              </select>
-              <input
-                className={s.input}
-                placeholder="Número de documento"
-                value={documentNumber}
-                onChange={(e) => setDocumentNumber(e.target.value)}
-                required
-              />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDestinationType("bank_account");
+                    setAccountType("savings");
+                  }}
+                  style={{
+                    textAlign: "left",
+                    padding: "12px 14px",
+                    borderRadius: 14,
+                    background: destinationType === "bank_account" ? "#f5f8ff" : "#ffffff",
+                    border: destinationType === "bank_account" ? "1.8px solid #2554f5" : "1.5px solid #e2e8f0",
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ fontWeight: 800, fontSize: 14, color: "#0f172a" }}>ACH</div>
+                  <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 3 }}>Cuenta bancaria · L-V</div>
+                </button>
+              </div>
+            </div>
+
+            {destinationType === "breb" ? (
+              <>
+                {/* Tipo de llave Bre-B */}
+                <div>
+                  <span style={fieldLabelStyle}>Tipo de llave Bre-B</span>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {(
+                      [
+                        ["phone", "Celular"],
+                        ["doc", "Cédula"],
+                        ["email", "Correo"],
+                        ["alpha", "Llave alfanumérica"],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setBrebKeyKind(k)}
+                        style={{
+                          border: brebKeyKind === k ? "1.5px solid #2554f5" : "1px solid #e2e8f0",
+                          background: brebKeyKind === k ? "#eef2ff" : "#ffffff",
+                          color: brebKeyKind === k ? "#2554f5" : "#475569",
+                          borderRadius: 999,
+                          padding: "5px 12px",
+                          fontSize: 12,
+                          fontWeight: 700,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <span style={fieldLabelStyle}>
+                    {brebKeyLabel} {resolvingKey ? "· Consultando…" : ""}
+                  </span>
+                  <input
+                    className={s.input}
+                    placeholder={brebKeyPlaceholder}
+                    value={accountNumberOrKey}
+                    onChange={(e) => setAccountNumberOrKey(e.target.value)}
+                    onBlur={(e) => void handleResolveBrebKey(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <span style={fieldLabelStyle}>{holderType === "company" ? "Razón social" : "Nombre completo"}</span>
+                  <input
+                    className={s.input}
+                    placeholder="Se autollenará con la llave (o escríbelo)"
+                    value={holderName}
+                    onChange={(e) => setHolderName(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <span style={fieldLabelStyle}>Banco</span>
+                  <input
+                    className={s.input}
+                    placeholder="Se autollena con la llave (o escríbelo)"
+                    value={bankName}
+                    onChange={(e) => setBankName(e.target.value)}
+                    required
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <span style={fieldLabelStyle}>{holderType === "company" ? "Razón social" : "Nombre completo"}</span>
+                  <input
+                    className={s.input}
+                    placeholder={holderType === "company" ? "Ej. Distribuidora Nacional S.A.S." : "Ej. Carlos Rodríguez"}
+                    value={holderName}
+                    onChange={(e) => setHolderName(e.target.value)}
+                    required
+                  />
+                </div>
+              </>
+            )}
+
+            {/* Tipo de documento + Número de documento */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div>
+                <span style={fieldLabelStyle}>Tipo de documento</span>
+                <select
+                  className={s.input}
+                  value={documentType}
+                  onChange={(e) => setDocumentType(e.target.value as "CC" | "CE" | "NIT" | "PA")}
+                >
+                  <option value="CC">Cédula de ciudadanía</option>
+                  <option value="NIT">NIT</option>
+                  <option value="CE">Cédula de extranjería</option>
+                  <option value="PA">Pasaporte</option>
+                </select>
+              </div>
+              <div>
+                <span style={fieldLabelStyle}>Número de documento</span>
+                <input
+                  className={s.input}
+                  placeholder="Sin puntos ni guiones"
+                  value={documentNumber}
+                  onChange={(e) => setDocumentNumber(e.target.value)}
+                  required
+                />
+              </div>
             </div>
 
             {destinationType === "bank_account" ? (
               <>
-                <input
-                  className={s.input}
-                  placeholder="Banco (ej. Bancolombia, Davivienda, Nequi)"
-                  value={bankName}
-                  onChange={(e) => setBankName(e.target.value)}
-                  required
-                />
-                <select
-                  className={s.input}
-                  value={accountType}
-                  onChange={(e) => setAccountType(e.target.value as "savings" | "checking")}
-                >
-                  <option value="savings">Cuenta de Ahorros</option>
-                  <option value="checking">Cuenta Corriente</option>
-                </select>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <div>
+                    <span style={fieldLabelStyle}>Banco destino</span>
+                    <select
+                      className={s.input}
+                      value={bankName}
+                      onChange={(e) => setBankName(e.target.value)}
+                      required
+                    >
+                      <option value="">Selecciona…</option>
+                      {COLOMBIA_BANKS.map((bName) => (
+                        <option key={bName} value={bName}>
+                          {bName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <span style={fieldLabelStyle}>Tipo de cuenta</span>
+                    <select
+                      className={s.input}
+                      value={accountType === "breb_key" ? "savings" : accountType}
+                      onChange={(e) => setAccountType(e.target.value as "savings" | "checking")}
+                    >
+                      <option value="savings">Ahorros</option>
+                      <option value="checking">Corriente</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <span style={fieldLabelStyle}>Número de cuenta</span>
+                  <input
+                    className={s.input}
+                    placeholder="Solo dígitos de la cuenta"
+                    value={accountNumberOrKey}
+                    onChange={(e) => setAccountNumberOrKey(e.target.value)}
+                    required
+                  />
+                </div>
               </>
             ) : null}
 
-            <input
-              className={s.input}
-              placeholder={destinationType === "breb" ? "Llave Bre-B (ej. @llave, celular o correo)" : "Número de cuenta bancaria"}
-              value={accountNumberOrKey}
-              onChange={(e) => setAccountNumberOrKey(e.target.value)}
-              required
-            />
+            {/* Ciudad + Dirección (Opcionales) */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div>
+                <span style={fieldLabelStyle}>Ciudad (Opcional)</span>
+                <input
+                  className={s.input}
+                  placeholder="Ej. Bogotá, Medellín…"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                />
+              </div>
+              <div>
+                <span style={fieldLabelStyle}>Dirección (Opcional)</span>
+                <input
+                  className={s.input}
+                  placeholder="Calle 10 # 20-30"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                />
+              </div>
+            </div>
 
-            <input
-              className={s.input}
-              placeholder="Alias o etiqueta (opcional)"
-              value={alias}
-              onChange={(e) => setAlias(e.target.value)}
-            />
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 10, marginTop: 4 }}>
-              <button type="button" className={s.btnGhost} onClick={() => setShowEnrollModal(false)}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1.5fr", gap: 10, marginTop: 6 }}>
+              <button type="button" className={s.btnGhost} style={{ padding: "11px 16px", borderRadius: 14 }} onClick={() => setShowEnrollModal(false)}>
                 Cancelar
               </button>
-              <button type="submit" className={s.btn} disabled={submitting}>
+              <button
+                type="submit"
+                disabled={submitting}
+                style={{
+                  border: 0,
+                  borderRadius: 14,
+                  padding: "11px 18px",
+                  fontSize: 14,
+                  fontWeight: 800,
+                  background: "#2554f5",
+                  color: "#ffffff",
+                  cursor: submitting ? "wait" : "pointer",
+                  boxShadow: "0 6px 16px rgba(37, 84, 245, 0.24)",
+                }}
+              >
                 {submitting ? "Inscribiendo…" : "Inscribir beneficiario"}
               </button>
             </div>
