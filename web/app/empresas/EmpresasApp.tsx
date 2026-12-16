@@ -11,6 +11,7 @@ import {
   logout,
   previewSuffix,
   type BrebTarget,
+  type BusinessBeneficiaryItem,
   type BusinessBrebAccount,
   type BusinessCard,
   type BusinessDevice,
@@ -21,7 +22,8 @@ import {
   type Payment,
 } from "@/lib/empresas/api";
 import { EmpresasHomeDashboard } from "./EmpresasHomeDashboard";
-import { BeneficiariosPanel, DispersionesCopPanel, RecaudadoresPanel, SendPocketPickerModal } from "./EmpresasRecaudoTabs";
+import { BeneficiariosPanel, DispersionesCopPanel, RecaudadoresPanel } from "./EmpresasRecaudoTabs";
+import { EmpresasSendWizard } from "./EmpresasSendWizard";
 import s from "./empresas.module.css";
 
 const msg = (e: unknown) => (e instanceof EmpresasApiError || e instanceof Error ? e.message : "Ocurrió un error inesperado.");
@@ -247,6 +249,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [tab, setTab] = useState<TabId>("home");
   const [showKey, setShowKey] = useState(false);
   const [showSendPicker, setShowSendPicker] = useState(false);
+  const [wizardBeneficiary, setWizardBeneficiary] = useState<BusinessBeneficiaryItem | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -573,18 +576,25 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           ) : null}
 
           {showSendPicker ? (
-            <SendPocketPickerModal
+            <EmpresasSendWizard
               monoAvailableMinor={data.balance.availableMinor}
               recaudoAvailableMinor={data.recaudoBalance?.availableMinor ?? "0"}
-              onSelectBreb={() => {
+              initialBeneficiary={wizardBeneficiary}
+              onGoBrebSend={() => {
                 setShowSendPicker(false);
+                setWizardBeneficiary(null);
                 setTab("send");
               }}
-              onSelectRecaudo={() => {
+              onGoBeneficiaries={() => {
                 setShowSendPicker(false);
-                setTab("dispersions");
+                setWizardBeneficiary(null);
+                setTab("beneficiaries");
               }}
-              onClose={() => setShowSendPicker(false)}
+              onSent={() => void load()}
+              onClose={() => {
+                setShowSendPicker(false);
+                setWizardBeneficiary(null);
+              }}
             />
           ) : null}
 
@@ -596,7 +606,10 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
                 activeAccountsCount={activeAccounts.length}
                 activeCardsCount={activeCards.length}
                 onOpenKey={() => setShowKey(true)}
-                onOpenSendPicker={() => setShowSendPicker(true)}
+                onOpenSendPicker={() => {
+                  setWizardBeneficiary(null);
+                  setShowSendPicker(true);
+                }}
                 onGoCollectors={() => setTab("collectors")}
                 onGoBeneficiaries={() => setTab("beneficiaries")}
                 onRefresh={() => void load()}
@@ -617,8 +630,9 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             <RecaudadoresPanel onChanged={load} />
           ) : tab === "beneficiaries" ? (
             <BeneficiariosPanel
-              onSelectForSend={(destType) => {
-                setTab(destType === "breb" ? "send" : "dispersions");
+              onSelectForSend={(ben) => {
+                setWizardBeneficiary(ben);
+                setShowSendPicker(true);
               }}
             />
           ) : tab === "dispersions" ? (
