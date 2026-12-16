@@ -166,26 +166,53 @@ struct CollectorRegistrationView: View {
 
     @State private var language: String = "es"
     @State private var country: String = "BR"
+    @State private var entityType: String = "individual" // "individual" (PF) | "company" (PJ)
+
+    // Cuenta por correo (Gmail) + contraseña (como en web)
+    @State private var email = ""
+    @State private var password = ""
+    @State private var phone = ""
+
+    // Datos PF o Representante Legal (PJ)
     @State private var firstName = ""
     @State private var lastName = ""
-    @State private var email = ""
-    @State private var phone = "+55"
-    @State private var taxIdNumber = ""
+    @State private var taxIdNumber = "" // CPF (11) o CNPJ (14)
     @State private var birthDate = "1995-01-01"
-    @State private var password = ""
+
+    // Datos exclusivos PJ (Empresa recaudadora)
+    @State private var companyLegalName = ""
+    @State private var companyTradeName = ""
+
+    // Dirección residencial / sede (requisito Foxbit_Requisitos_KYC.pdf)
+    @State private var zipCode = ""
+    @State private var street = ""
+    @State private var streetNumber = ""
+    @State private var neighborhood = ""
+    @State private var city = ""
+    @State private var stateCode = ""
+
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
     private var isPt: Bool { language == "pt" }
+    private var isCompany: Bool { entityType == "company" }
+
+    private var requiredTaxDigits: Int {
+        if country == "BR" { return isCompany ? 14 : 11 }
+        return 6
+    }
 
     private var canSubmit: Bool {
-        !firstName.trimmingCharacters(in: .whitespaces).isEmpty
+        let baseOk =
+            !firstName.trimmingCharacters(in: .whitespaces).isEmpty
             && !lastName.trimmingCharacters(in: .whitespaces).isEmpty
             && email.contains("@")
-            && phone.hasPrefix("+")
-            && phone.count >= 10
-            && taxIdNumber.filter(\.isASCIIDigit).count >= (country == "BR" ? 11 : 6)
+            && taxIdNumber.filter(\.isASCIIDigit).count >= requiredTaxDigits
             && password.count >= 6
+        if isCompany {
+            return baseOk && companyLegalName.trimmingCharacters(in: .whitespaces).count >= 2
+        }
+        return baseOk
     }
 
     var body: some View {
@@ -193,7 +220,7 @@ struct CollectorRegistrationView: View {
             BrandBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    // Selector de idioma ES / PT
+                    // Idioma ES / PT
                     HStack {
                         Text(isPt ? "Idioma do aplicativo" : "Idioma de la app")
                             .font(.subheadline.weight(.semibold))
@@ -213,50 +240,103 @@ struct CollectorRegistrationView: View {
                             .foregroundStyle(Theme.ink)
                         Text(
                             isPt
-                                ? "Crie sua conta de arrecadador, conclua a verificação KYC na Foxbit e vincule o código da sua empresa."
-                                : "Crea tu cuenta de recaudador, completa tu KYC en Foxbit y vincula el código de tu empresa."
+                                ? "1) Escolha o país e se é Pessoa Física ou Empresa, 2) crie sua conta com e-mail Gmail e senha, 3) conclua a verificação Sumsub e o questionário de origem de fundos."
+                                : "1) Elige el país del recaudo y si eres Persona o Empresa, 2) crea tu cuenta con correo Gmail y contraseña, 3) completa Sumsub y el cuestionario de origen de fondos."
                         )
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     }
 
-                    // País
+                    // Paso 1: País del recaudo (antes de la verificación)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(isPt ? "País de operação" : "País de operación")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        Text(isPt ? "1. De qual país é a arrecadação?" : "1. ¿De qué país es el recaudo?")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Theme.ink)
                         Picker("País", selection: $country) {
                             Text("🇧🇷 Brasil (PIX)").tag("BR")
                             Text("🇵🇪 Perú (Culqi)").tag("PE")
                         }
                         .pickerStyle(.segmented)
                         .onChange(of: country) { _, newValue in
-                            if newValue == "BR" {
-                                language = "pt"
-                                if phone == "+51" || phone.isEmpty { phone = "+55" }
-                            } else if newValue == "PE" {
-                                language = "es"
-                                if phone == "+55" || phone.isEmpty { phone = "+51" }
-                            }
+                            if newValue == "BR" { language = "pt" }
+                            else if newValue == "PE" { language = "es" }
                         }
                     }
 
-                    VStack(spacing: 12) {
-                        fieldRow(isPt ? "Nome" : "Nombre", text: $firstName)
-                        fieldRow(isPt ? "Sobrenome" : "Apellido", text: $lastName)
-                        fieldRow("Email", text: $email, keyboard: .emailAddress, autocap: .never)
-                        fieldRow(isPt ? "Telefone (+55...)" : "Teléfono (+55 / +51...)", text: $phone, keyboard: .phonePad, autocap: .never)
+                    // Paso 2: Persona Natural (PF) o Empresa (PJ)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(isPt ? "2. Tipo de arrecadador" : "2. Tipo de recaudador")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Theme.ink)
+                        Picker("Tipo", selection: $entityType) {
+                            Text(isPt ? "Pessoa Física (PF)" : "Persona Natural (PF)").tag("individual")
+                            Text(isPt ? "Empresa (PJ)" : "Empresa (PJ)").tag("company")
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    // Paso 3: Cuenta por correo Gmail + contraseña
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(isPt ? "3. Conta de acesso (e-mail Gmail)" : "3. Cuenta de acceso (correo Gmail)")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Theme.ink)
+
+                        fieldRow("Correo Gmail (ej. nombre@gmail.com)", text: $email, keyboard: .emailAddress, autocap: .never)
+                        SecureField(isPt ? "Criar senha (mín. 6 caracteres)" : "Crear contraseña (mín. 6 caracteres)", text: $password)
+                            .padding(14)
+                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+                        fieldRow(isPt ? "Telefone com DDD (opcional, ex. +5511...)" : "Teléfono con indicativo (opcional, ej. +55...)", text: $phone, keyboard: .phonePad, autocap: .never)
+                    }
+
+                    // Paso 4: Datos del titular (PF) o empresa (PJ)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(
+                            isCompany
+                                ? (isPt ? "4. Dados da Empresa (PJ) e Representante" : "4. Datos de la Empresa (PJ) y Representante")
+                                : (isPt ? "4. Dados Pessoais (PF)" : "4. Datos Personales (PF)")
+                        )
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Theme.ink)
+
+                        if isCompany {
+                            fieldRow(isPt ? "Razão Social" : "Razón Social", text: $companyLegalName)
+                            fieldRow(isPt ? "Nome Fantasia (opcional)" : "Nombre comercial (opcional)", text: $companyTradeName)
+                        }
+
+                        fieldRow(isCompany ? (isPt ? "Nome do representante legal" : "Nombre del representante") : (isPt ? "Nome" : "Nombre"), text: $firstName)
+                        fieldRow(isCompany ? (isPt ? "Sobrenome do representante" : "Apellido del representante") : (isPt ? "Sobrenome" : "Apellido"), text: $lastName)
                         fieldRow(
-                            country == "BR" ? "CPF (11 dígitos)" : (isPt ? "Documento" : "Documento de identidad"),
+                            country == "BR"
+                                ? (isCompany ? "CNPJ (14 dígitos)" : "CPF (11 dígitos)")
+                                : (isPt ? "Documento / NIF" : "Documento / RUC"),
                             text: $taxIdNumber,
                             keyboard: .numberPad,
                             autocap: .never
                         )
-                        fieldRow(isPt ? "Data de nascimento (AAAA-MM-DD)" : "Fecha de nacimiento (AAAA-MM-DD)", text: $birthDate, autocap: .never)
+                        fieldRow(
+                            isCompany
+                                ? (isPt ? "Data de constituição (AAAA-MM-DD)" : "Fecha de constitución (AAAA-MM-DD)")
+                                : (isPt ? "Data de nascimento (AAAA-MM-DD)" : "Fecha de nacimiento (AAAA-MM-DD)"),
+                            text: $birthDate,
+                            autocap: .never
+                        )
+                    }
 
-                        SecureField(isPt ? "Senha (mín. 6 caracteres)" : "Contraseña (mín. 6 caracteres)", text: $password)
-                            .padding(14)
-                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+                    // Paso 5: Dirección completa (requisito Foxbit)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(isPt ? "5. Endereço completo" : "5. Dirección completa")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Theme.ink)
+                        HStack(spacing: 10) {
+                            fieldRow(isPt ? "CEP" : "Código postal", text: $zipCode, keyboard: .numberPad, autocap: .never)
+                            fieldRow(isPt ? "Estado (ex. SP)" : "Estado / Depto", text: $stateCode, autocap: .characters)
+                        }
+                        fieldRow(isPt ? "Rua / Avenida" : "Calle / Avenida", text: $street)
+                        HStack(spacing: 10) {
+                            fieldRow(isPt ? "Número" : "Número", text: $streetNumber, autocap: .never)
+                            fieldRow(isPt ? "Bairro" : "Barrio", text: $neighborhood)
+                        }
+                        fieldRow(isPt ? "Cidade" : "Ciudad", text: $city)
                     }
 
                     if let errorMessage {
@@ -264,7 +344,7 @@ struct CollectorRegistrationView: View {
                     }
 
                     PrimaryButton(
-                        title: LocalizedStringKey(isPt ? "Criar conta de arrecadador" : "Crear cuenta de recaudador"),
+                        title: LocalizedStringKey(isPt ? "Continuar para verificação Sumsub" : "Continuar a verificación Sumsub"),
                         systemImage: "checkmark.shield.fill",
                         isLoading: isSubmitting,
                         isEnabled: canSubmit
@@ -300,16 +380,36 @@ struct CollectorRegistrationView: View {
 
         do {
             let publicKey = try? await app.deviceKeys.createKey()
+            let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+            let addr: CollectorAddressInput? =
+                !zipCode.isEmpty && !street.isEmpty && !city.isEmpty
+                    ? CollectorAddressInput(
+                        zipCode: zipCode.filter(\.isASCIIDigit),
+                        street: street.trimmingCharacters(in: .whitespacesAndNewlines),
+                        number: streetNumber.isEmpty ? "S/N" : streetNumber.trimmingCharacters(in: .whitespacesAndNewlines),
+                        complement: nil,
+                        neighborhood: neighborhood.isEmpty ? "Centro" : neighborhood.trimmingCharacters(in: .whitespacesAndNewlines),
+                        city: city.trimmingCharacters(in: .whitespacesAndNewlines),
+                        state: stateCode.isEmpty ? "SP" : stateCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                        country: country
+                    )
+                    : nil
+
             let request = RegisterCollectorRequest(
-                phone: phone.trimmingCharacters(in: .whitespacesAndNewlines),
+                phone: cleanPhone.hasPrefix("+") && cleanPhone.count >= 10 ? cleanPhone : nil,
                 email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                 firstName: firstName.trimmingCharacters(in: .whitespacesAndNewlines),
                 lastName: lastName.trimmingCharacters(in: .whitespacesAndNewlines),
                 password: password,
                 country: country,
+                entityType: entityType,
                 language: language,
                 taxIdNumber: taxIdNumber.filter(\.isASCIIDigit),
                 birthDate: birthDate.trimmingCharacters(in: .whitespacesAndNewlines),
+                nationality: country,
+                companyLegalName: isCompany ? companyLegalName.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                companyTradeName: isCompany && !companyTradeName.isEmpty ? companyTradeName.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                address: addr,
                 deviceName: UIDevice.current.name,
                 devicePublicKey: publicKey
             )
@@ -345,6 +445,8 @@ struct CollectorHomeView: View {
     @State private var summary: CollectorCollectionsSummary?
     @State private var copiedPix = false
     @State private var nowTick = Date()
+    @State private var showQuestionnaireSheet = false
+    @State private var isLaunchingSumsub = false
 
     private var isPt: Bool { (collector?.language ?? "es") == "pt" }
 
@@ -384,6 +486,17 @@ struct CollectorHomeView: View {
             .task { await loadCollector() }
             .task(id: activeCollection?.id) {
                 await pollActiveCollectionLoop()
+            }
+            .sheet(isPresented: $showQuestionnaireSheet) {
+                if let c = collector {
+                    SourceOfFundsSheet(
+                        isCompany: c.entityType == "company",
+                        isPt: isPt
+                    ) { req in
+                        let updated = try await app.api.submitCollectorQuestionnaire(req)
+                        collector = updated
+                    }
+                }
             }
         }
     }
@@ -435,7 +548,7 @@ struct CollectorHomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label(
-                    isPt ? "1. Verificação KYC (Foxbit)" : "1. Verificación KYC (Foxbit)",
+                    isPt ? "1. Verificação Sumsub + Origem de Fundos" : "1. Verificación Sumsub + Origen de Fondos",
                     systemImage: c.kycStatus == .approved ? "checkmark.seal.fill" : "person.text.rectangle.fill"
                 )
                 .font(.headline)
@@ -447,53 +560,86 @@ struct CollectorHomeView: View {
                 )
             }
 
-            if c.kycStatus == .approved {
-                Text(isPt ? "Sua identidade na Foxbit foi aprovada." : "Tu identidad en Foxbit está aprobada.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            if c.kycStatus == .approved && (c.questionnaireCompleted == true) {
+                Text(
+                    isPt
+                        ? "Sua verificação e questionário foram aprovados e sincronizados com a Foxbit."
+                        : "Tu verificación y cuestionario están aprobados y sincronizados por API con Foxbit."
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             } else {
                 Text(
                     isPt
-                        ? "Sem KYC aprovado na Foxbit não é possível gerar cobranças PIX."
-                        : "Sin KYC aprobado en Foxbit no podrás generar cobros PIX."
+                        ? "Conclua sua verificação de identidade no Sumsub e preencha o questionário de origem de fundos. Enviamos tudo automaticamente para a Foxbit via API."
+                        : "Completa tu verificación en Sumsub y el cuestionario de origen de fondos. Neo envía tu información automáticamente por API a Foxbit."
                 )
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
-                HStack(spacing: 10) {
-                    if let urlStr = c.foxbitVerificationUrl, let url = URL(string: urlStr) {
-                        Button {
-                            openURL(url)
-                        } label: {
-                            Label(isPt ? "Completar KYC" : "Completar KYC", systemImage: "arrow.up.right.square.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .background(Theme.blueSolid, in: .rect(cornerRadius: 12))
-                        }
-                    }
-
+                VStack(spacing: 10) {
                     Button {
-                        Task { await syncKyc() }
+                        Task { await startSumsubVerification() }
                     } label: {
-                        HStack(spacing: 6) {
-                            if isSyncingKyc { ProgressView().controlSize(.small) }
-                            Text(isPt ? "Atualizar" : "Actualizar")
+                        HStack {
+                            if isLaunchingSumsub { ProgressView().tint(.white).controlSize(.small) }
+                            Label(
+                                c.entityType == "company"
+                                    ? (isPt ? "Verificar Empresa (Sumsub KYB)" : "Verificar Empresa (Sumsub KYB)")
+                                    : (isPt ? "Verificar Identidade (Sumsub)" : "Verificar Identidad (Sumsub)"),
+                                systemImage: "person.badge.shield.checkmark.fill"
+                            )
                         }
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.blueSolid)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 12))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Theme.blueSolid, in: .rect(cornerRadius: 12))
                     }
-                    .disabled(isSyncingKyc)
+                    .disabled(isLaunchingSumsub)
+
+                    Button {
+                        showQuestionnaireSheet = true
+                    } label: {
+                        Label(
+                            c.questionnaireCompleted == true
+                                ? (isPt ? "Questionário enviado ✓ (Editar)" : "Cuestionario enviado ✓ (Editar)")
+                                : (isPt ? "Preencher Origem de Fundos (Foxbit)" : "Completar Origen de Fondos (Foxbit)"),
+                            systemImage: c.questionnaireCompleted == true ? "checkmark.circle.fill" : "doc.text.fill"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(c.questionnaireCompleted == true ? Theme.spruce : Theme.blueSolid)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background((c.questionnaireCompleted == true ? Theme.spruce : Theme.blueSolid).opacity(0.10), in: .rect(cornerRadius: 12))
+                    }
                 }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neoSurface(cornerRadius: 22)
+    }
+
+    private func startSumsubVerification() async {
+        isLaunchingSumsub = true
+        errorMessage = nil
+        defer { isLaunchingSumsub = false }
+        do {
+            let tok = try await app.api.collectorSumsubToken()
+            let apiRef = app.api
+            _ = try await KYCService.runFaceCheck(
+                token: tok.token,
+                refresh: {
+                    let fresh = try await apiRef.collectorSumsubToken()
+                    return fresh.token
+                },
+                simulate: app.environment.isMock
+            )
+            await loadCollector()
+        } catch {
+            errorMessage = error.userMessage
+        }
     }
 
     private func companyLinkCard(_ c: CollectorMeResponse) -> some View {

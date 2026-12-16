@@ -213,6 +213,41 @@ export class LiveFoxbitGateway implements FoxbitGateway {
     return this.normalizeSubMember(res ?? {});
   }
 
+  async updateSubMember(
+    subMemberSn: string,
+    patch: { isPep?: boolean; isUsPerson?: boolean; usPersonNumber?: string | null },
+  ): Promise<FoxbitSubMember> {
+    const res = await this.request<Record<string, unknown>>({
+      method: 'PUT',
+      path: `/sub_member/${encodeURIComponent(subMemberSn)}`,
+      body: {
+        id_document: {
+          ...(patch.isPep !== undefined ? { is_pep: patch.isPep } : {}),
+          ...(patch.isUsPerson !== undefined ? { is_us_person: patch.isUsPerson } : {}),
+          ...(patch.isUsPerson && patch.usPersonNumber ? { us_person_number: patch.usPersonNumber } : {}),
+        },
+      },
+      rateBucket: { name: 'sub_member_write', max: 6, windowMs: 2_000 },
+    });
+    return this.normalizeSubMember(res ?? {});
+  }
+
+  async submitKycMetadata(subMemberSn: string, metadata: Record<string, unknown>): Promise<{ synced: boolean }> {
+    try {
+      await this.request<Record<string, unknown>>({
+        method: 'POST',
+        path: `/sub_member/${encodeURIComponent(subMemberSn)}/documents/docless`,
+        body: metadata,
+        rateBucket: { name: 'sub_member_kyc', max: 6, windowMs: 2_000 },
+      });
+      return { synced: true };
+    } catch (err) {
+      // Si Docless aún no está habilitado en la cuenta Foxbit, dejamos el registro guardado para revisión manual.
+      this.logger.warn({ subMemberSn, err }, 'foxbit docless kyc sync skipped (not enabled or pending)');
+      return { synced: false };
+    }
+  }
+
   async getSubMember(subMemberSn: string): Promise<FoxbitSubMember | null> {
     const res = await this.request<Record<string, unknown>>({
       method: 'GET',

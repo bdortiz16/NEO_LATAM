@@ -145,6 +145,8 @@ protocol CuyPayAPI: Sendable {
     func registerCollector(_ request: RegisterCollectorRequest) async throws -> RegisterCollectorResponse
     func loginCollector(_ request: LoginCollectorRequest) async throws -> RegisterCollectorResponse
     func collectorMe() async throws -> CollectorMeResponse
+    func collectorSumsubToken() async throws -> SumsubCollectorTokenResponse
+    func submitCollectorQuestionnaire(_ request: SourceOfFundsRequest) async throws -> CollectorMeResponse
     func refreshCollectorKycLink() async throws -> CollectorMeResponse
     func lookupCompanyCode(_ code: String) async throws -> CompanyCodeLookupResponse
     func linkCollectorToCompany(_ code: String) async throws -> CollectorMeResponse
@@ -164,6 +166,8 @@ protocol CuyPayAPI: Sendable {
     func businessLogin(email: String, password: String) async throws -> BusinessOtpChallengeResponse
     func businessLoginVerify(otpId: String, code: String) async throws -> AuthSession
     func businessOverview() async throws -> BusinessOverviewResponse
+    func businessSumsubToken() async throws -> SumsubCollectorTokenResponse
+    func submitBusinessQuestionnaire(_ request: SourceOfFundsRequest) async throws -> QuestionnaireSubmitResponse
     func businessCompanyCode() async throws -> BusinessCompanyCodeResponse
     func regenerateBusinessCompanyCode() async throws -> BusinessCompanyCodeResponse
     func businessCollectors() async throws -> BusinessCollectorsResponse
@@ -212,6 +216,10 @@ extension CuyPayAPI {
     func registerCollector(_ request: RegisterCollectorRequest) async throws -> RegisterCollectorResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func loginCollector(_ request: LoginCollectorRequest) async throws -> RegisterCollectorResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func collectorMe() async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func collectorSumsubToken() async throws -> SumsubCollectorTokenResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func submitCollectorQuestionnaire(_ request: SourceOfFundsRequest) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessSumsubToken() async throws -> SumsubCollectorTokenResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func submitBusinessQuestionnaire(_ request: SourceOfFundsRequest) async throws -> QuestionnaireSubmitResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func refreshCollectorKycLink() async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func lookupCompanyCode(_ code: String) async throws -> CompanyCodeLookupResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func linkCollectorToCompany(_ code: String) async throws -> CollectorMeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }

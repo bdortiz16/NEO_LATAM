@@ -11,6 +11,35 @@ export type Tier = 'basic' | 'full';
 export type CollectorLanguage = 'es' | 'pt';
 export type CollectorLinkStatus = 'unlinked' | 'pending_approval' | 'approved' | 'blocked';
 export type CollectorCollectionStatus = 'pending' | 'paid' | 'expired' | 'returned' | 'pending_settlement';
+export type CollectorEntityType = 'individual' | 'company';
+
+export interface BeneficialOwner {
+  fullName: string;
+  taxIdNumber: string;
+  birthDate: string;
+  ownershipPercent: number;
+  role: string;
+  isPep: boolean;
+  isUsPerson: boolean;
+}
+
+/**
+ * Cuestionario de Origen de Fondos y Cumplimiento (alineado a Foxbit_Requisitos_KYC.pdf):
+ * - PF: profesión, actividad económica, renta mensual, origen de fondos, PEP, US Person, titularidad propia.
+ * - PJ: ramo de actividad, facturación, descripción de operaciones, origen de recursos, beneficiarios finales (>=25%).
+ */
+export interface SourceOfFundsQuestionnaire {
+  occupationOrActivity: string;
+  monthlyIncomeOrRevenueRange: string;
+  sourceOfFunds: string;
+  operationsDescription?: string | null;
+  isPep: boolean;
+  isUsPerson: boolean;
+  usPersonNumber?: string | null;
+  sameTitularConfirmed: boolean;
+  beneficialOwners?: BeneficialOwner[];
+  submittedAt: Date;
+}
 
 export interface CollectorCollection {
   id: string;
@@ -57,21 +86,32 @@ export interface CollectorAddress {
   country: string;
 }
 
-/** Perfil exclusivo de usuarios Recaudadores (vinculados 1:1 a una Empresa). */
+/** Perfil exclusivo de usuarios Recaudadores (Persona Natural PF o Empresa PJ, vinculados 1:1 a una Empresa). */
 export interface CollectorProfile {
   country: Exclude<SupportedCountryCode, 'CO'>;
+  entityType: CollectorEntityType;
   language: CollectorLanguage;
-  /** CPF (Brasil) o documento local del recaudador (solo dígitos). */
+  /** CPF (11 dígitos) si PF o CNPJ (14 dígitos) si PJ (Brasil), o documento fiscal local. */
   taxIdNumber: string;
-  /** YYYY-MM-DD */
+  /** Fecha de nacimiento (PF) o fecha de constitución (PJ) en formato YYYY-MM-DD. */
   birthDate: string;
+  nationality?: string | null;
+  /** Datos de empresa cuando el recaudador es Persona Jurídica (PJ). */
+  companyLegalName?: string | null;
+  companyTradeName?: string | null;
   address?: CollectorAddress | null;
+  /** Verificación en Sumsub (KYC para PF / KYB para PJ) antes de reenviar por API a Foxbit. */
+  sumsubApplicantId?: string | null;
+  sumsubStatus?: KycStatus;
+  /** Cuestionario de origen de fondos + PEP + US Person + beneficiarios finales. */
+  questionnaire?: SourceOfFundsQuestionnaire | null;
   /** Identificador de sub-member en Foxbit Partners API v3. */
   foxbitSubMemberSn?: string | null;
-  /** Nivel KYC reportado por Foxbit (UNVERIFIED / PENDING / VERIFIED_SIMPLE_ACCOUNT / VERIFIED_FULL_ACCOUNT / REJECTED). */
+  /** Nivel KYC reportado por Foxbit. */
   foxbitKycLevel?: string | null;
   foxbitVerificationUrl?: string | null;
-  /** ID del usuario Empresa al que está vinculado (estrictamente 1:1). */
+  foxbitSyncedAt?: Date | null;
+  /** ID del usuario Empresa colombiana al que está vinculado (estrictamente 1:1). */
   companyId?: string | null;
   companyName?: string | null;
   linkStatus: CollectorLinkStatus;
@@ -148,6 +188,9 @@ export interface BusinessProfile {
   /** Código único compartible de la empresa para vincular recaudadores (regenerable). */
   companyCode?: string | null;
   companyCodeUpdatedAt?: Date | null;
+  /** Verificación KYB en Sumsub + cuestionario de origen de fondos para empresas colombianas. */
+  sumsubApplicantId?: string | null;
+  questionnaire?: SourceOfFundsQuestionnaire | null;
   /** Sub-member o cuenta asociada en Foxbit (cuando aplique). */
   foxbitSubMemberSn?: string | null;
   features?: BusinessFeatures;

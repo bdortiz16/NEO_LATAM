@@ -18,18 +18,44 @@ const CollectorAddressSchema = z.object({
 });
 
 const RegisterCollectorBody = z.object({
-  phone: Phone,
+  phone: Phone.optional(),
   email: z.string().trim().email().max(254),
   firstName: z.string().trim().min(2).max(80),
   lastName: z.string().trim().min(2).max(80),
   password: z.string().min(6).max(64),
   country: z.enum(['BR', 'PE', 'CL', 'MX']),
+  entityType: z.enum(['individual', 'company']).optional().default('individual'),
   language: z.enum(['es', 'pt']).optional(),
   taxIdNumber: z.string().trim().min(6).max(20),
-  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de nacimiento YYYY-MM-DD'),
+  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha YYYY-MM-DD'),
+  nationality: z.string().trim().min(2).max(60).optional(),
+  companyLegalName: z.string().trim().min(2).max(140).optional(),
+  companyTradeName: z.string().trim().max(140).optional(),
   address: CollectorAddressSchema.optional(),
   deviceName: z.string().trim().min(1).max(100).optional(),
   devicePublicKey: z.string().min(80).max(120).optional(),
+});
+
+const BeneficialOwnerSchema = z.object({
+  fullName: z.string().trim().min(3).max(120),
+  taxIdNumber: z.string().trim().min(5).max(24),
+  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  ownershipPercent: z.number().min(1).max(100),
+  role: z.string().trim().min(2).max(80),
+  isPep: z.boolean(),
+  isUsPerson: z.boolean(),
+});
+
+const QuestionnaireBody = z.object({
+  occupationOrActivity: z.string().trim().min(2).max(160),
+  monthlyIncomeOrRevenueRange: z.string().trim().min(2).max(120),
+  sourceOfFunds: z.string().trim().min(2).max(240),
+  operationsDescription: z.string().trim().max(400).optional(),
+  isPep: z.boolean(),
+  isUsPerson: z.boolean(),
+  usPersonNumber: z.string().trim().max(30).optional(),
+  sameTitularConfirmed: z.boolean(),
+  beneficialOwners: z.array(BeneficialOwnerSchema).max(10).optional(),
 });
 
 const CompanyCodeBody = z.object({
@@ -60,7 +86,7 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
   /** Catálogo de países, monedas y proveedores configurados para Recaudadores. */
   app.get('/providers/countries', async () => services.collectors.listCountries());
 
-  /** Registro de nuevo Recaudador + creación de sub-member en Foxbit + enlace KYC. */
+  /** Registro de nuevo Recaudador (PF o PJ, por correo + contraseña) + Sumsub + Foxbit sub-member. */
   app.post('/collectors/register', rl, async (req) => {
     const body = parse(RegisterCollectorBody, req.body);
     const { session, collector } = await services.collectors.registerCollector(body);
@@ -88,14 +114,34 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
     };
   });
 
-  /** Estado actual del recaudador (KYC Foxbit, empresa vinculada, límites, permisos). */
+  /** Estado actual del recaudador (Sumsub KYC/KYB, cuestionario, Foxbit, empresa vinculada, límites). */
   app.get('/collectors/me', collectorOnly, async (req) => {
     return services.collectors.getCollectorMe(await h.currentUser(req));
+  });
+
+  /** Token del SDK nativo de Sumsub para verificación KYC (PF) o KYB (PJ) del Recaudador. */
+  app.get('/collectors/kyc/sumsub-token', collectorOnly, async (req) => {
+    return services.collectors.getCollectorSumsubToken(await h.currentUser(req));
+  });
+
+  /** Cuestionario de Origen de Fondos + PEP + US Person + Beneficiarios Finales → sincroniza por API a Foxbit. */
+  app.post('/collectors/questionnaire', collectorOnly, async (req) => {
+    const body = parse(QuestionnaireBody, req.body);
+    return services.collectors.submitCollectorQuestionnaire(await h.currentUser(req), body);
   });
 
   /** Refresca el enlace KYC de Foxbit y sincroniza el estado actual del sub-member. */
   app.post('/collectors/kyc/link', collectorOnly, async (req) => {
     return services.collectors.refreshKycUrl(await h.currentUser(req));
+  });
+
+  /** Token Sumsub KYB y Cuestionario de Origen de Fondos para Empresas Colombianas. */
+  app.get('/business/kyc/sumsub-token', businessOnly, async (req) => {
+    return services.collectors.getBusinessSumsubToken(await h.currentUser(req));
+  });
+  app.post('/business/questionnaire', businessOnly, async (req) => {
+    const body = parse(QuestionnaireBody, req.body);
+    return services.collectors.submitBusinessQuestionnaire(await h.currentUser(req), body);
   });
 
   /** Cambia el idioma del recaudador (Español / Portugués). */

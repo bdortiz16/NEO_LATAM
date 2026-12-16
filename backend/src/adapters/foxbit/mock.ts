@@ -52,6 +52,21 @@ export class MockFoxbitGateway implements FoxbitGateway {
     return { ...member };
   }
 
+  async updateSubMember(
+    subMemberSn: string,
+    _patch: { isPep?: boolean; isUsPerson?: boolean; usPersonNumber?: string | null },
+  ): Promise<FoxbitSubMember> {
+    const existing = this.subMembers.get(subMemberSn);
+    if (!existing) {
+      return { sn: subMemberSn, externalId: '', email: '', status: 'ACTIVE', kycLevel: 'PENDING' };
+    }
+    return { ...existing };
+  }
+
+  async submitKycMetadata(_subMemberSn: string, _metadata: Record<string, unknown>): Promise<{ synced: boolean }> {
+    return { synced: true };
+  }
+
   async getSubMember(subMemberSn: string): Promise<FoxbitSubMember | null> {
     const m = this.subMembers.get(subMemberSn);
     return m ? { ...m } : null;

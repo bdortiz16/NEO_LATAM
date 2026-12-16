@@ -641,6 +641,22 @@ actor APIClient: CuyPayAPI {
         try await send(.get("/collectors/me"))
     }
 
+    func collectorSumsubToken() async throws -> SumsubCollectorTokenResponse {
+        try await send(.get("/collectors/kyc/sumsub-token"))
+    }
+
+    func submitCollectorQuestionnaire(_ request: SourceOfFundsRequest) async throws -> CollectorMeResponse {
+        try await send(try .post("/collectors/questionnaire", body: request))
+    }
+
+    func businessSumsubToken() async throws -> SumsubCollectorTokenResponse {
+        try await send(.get("/business/kyc/sumsub-token"))
+    }
+
+    func submitBusinessQuestionnaire(_ request: SourceOfFundsRequest) async throws -> QuestionnaireSubmitResponse {
+        try await send(try .post("/business/questionnaire", body: request))
+    }
+
     func refreshCollectorKycLink() async throws -> CollectorMeResponse {
         try await send(.post("/collectors/kyc/link"))
     }

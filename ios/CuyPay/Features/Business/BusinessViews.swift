@@ -66,13 +66,13 @@ struct BusinessAuthView: View {
                         .pickerStyle(.segmented)
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(mode == .signup ? "Registra tu empresa" : "Ingreso Neo Empresas")
+                            Text(mode == .signup ? "Registra tu empresa (Colombia)" : "Ingreso Neo Empresas")
                                 .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
                                 .foregroundStyle(Theme.ink)
                             Text(
                                 mode == .signup
-                                    ? "Recibe cobros de tus recaudadores automáticamente en COP y gestiona límites y aprobaciones."
-                                    : "Ingresa con el correo y contraseña de tu cuenta empresarial."
+                                    ? "Solo empresas colombianas (NIT). Ingresa con tu correo Gmail y crea una contraseña; luego completarás la verificación KYB en Sumsub y origen de fondos."
+                                    : "Ingresa con tu correo Gmail y contraseña de tu cuenta empresarial."
                             )
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -107,10 +107,21 @@ struct BusinessAuthView: View {
 
     private var signupFields: some View {
         VStack(spacing: 12) {
-            field("Razón social", text: $legalName)
-            field("NIT (sin dígito de verificación)", text: $nit, keyboard: .numberPad, autocap: .never)
-            field("Ciudad", text: $city)
-            field("Dirección", text: $address)
+            HStack(spacing: 8) {
+                Text("🇨🇴")
+                Text("Empresa Colombiana · Colombia (COP)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.blueSolid)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Theme.blueSolid.opacity(0.08), in: .rect(cornerRadius: 10))
+
+            field("Razón social (Empresa Colombia)", text: $legalName)
+            field("NIT colombiano (sin dígito de verificación)", text: $nit, keyboard: .numberPad, autocap: .never)
+            field("Ciudad (Colombia)", text: $city)
+            field("Dirección fiscal", text: $address)
             field("Nombre completo del representante legal", text: $representativeName)
 
             HStack(spacing: 10) {
@@ -128,10 +139,10 @@ struct BusinessAuthView: View {
                 field("Número de documento", text: $representativeDocNumber, keyboard: .numberPad, autocap: .never)
             }
 
-            field("Correo corporativo", text: $email, keyboard: .emailAddress, autocap: .never)
-            field("Celular (+57...)", text: $phone, keyboard: .phonePad, autocap: .never)
+            field("Correo Gmail corporativo", text: $email, keyboard: .emailAddress, autocap: .never)
+            field("Celular de contacto (+57...)", text: $phone, keyboard: .phonePad, autocap: .never)
 
-            SecureField("Contraseña (mín. 8 caracteres)", text: $password)
+            SecureField("Crea una contraseña (mín. 8 caracteres)", text: $password)
                 .padding(14)
                 .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
         }
@@ -139,7 +150,7 @@ struct BusinessAuthView: View {
 
     private var loginFields: some View {
         VStack(spacing: 12) {
-            field("Correo corporativo", text: $email, keyboard: .emailAddress, autocap: .never)
+            field("Correo Gmail de la empresa", text: $email, keyboard: .emailAddress, autocap: .never)
             SecureField("Contraseña", text: $password)
                 .padding(14)
                 .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
@@ -285,6 +296,11 @@ struct BusinessHomeView: View {
     @State private var blockingCollector: CollectorMeResponse?
     @State private var blockReasonInput = ""
 
+    // Verificación Empresa (Sumsub KYB + Cuestionario de Origen de Fondos)
+    @State private var showBusinessQuestionnaire = false
+    @State private var isLaunchingBusinessSumsub = false
+    @State private var businessQuestionnaireDone = false
+
     var body: some View {
         TabView(selection: $selectedTab) {
             homeTab
@@ -323,9 +339,16 @@ struct BusinessHomeView: View {
         .sheet(item: $blockingCollector) { col in
             blockSheet(col)
         }
+        .sheet(isPresented: $showBusinessQuestionnaire) {
+            SourceOfFundsSheet(isCompany: true, isPt: false) { req in
+                _ = try await app.api.submitBusinessQuestionnaire(req)
+                businessQuestionnaireDone = true
+                await loadAll()
+            }
+        }
     }
 
-    // MARK: Tab 1 — Inicio (Saldo COP + Código de Empresa + Últimos cobros)
+    // MARK: Tab 1 — Inicio (Saldo COP + Verificación KYB + Código de Empresa + Últimos cobros)
 
     private var homeTab: some View {
         NavigationStack {
@@ -345,6 +368,9 @@ struct BusinessHomeView: View {
                                 .padding(.vertical, 40)
                         } else {
                             balanceCard
+                            if overview?.business.status != "approved" || !businessQuestionnaireDone {
+                                businessVerificationCard
+                            }
                             companyCodeCard
                             recentCollectionsCard
                         }
@@ -354,6 +380,83 @@ struct BusinessHomeView: View {
                 .refreshable { await loadAll() }
             }
             .navigationBarHidden(true)
+        }
+    }
+
+    private var businessVerificationCard: some View {
+        let isApproved = overview?.business.status == "approved"
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Verificación Empresa (KYB)", systemImage: "building.2.crop.circle.fill")
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                pill(
+                    text: isApproved ? "Aprobada" : "Pendiente",
+                    color: isApproved ? Theme.spruce : .orange
+                )
+            }
+
+            Text("Completa la verificación empresarial en Sumsub y el cuestionario de origen de fondos para activar tu cuenta colombiana.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 10) {
+                if !isApproved {
+                    Button {
+                        Task { await startBusinessSumsubVerification() }
+                    } label: {
+                        HStack {
+                            if isLaunchingBusinessSumsub { ProgressView().tint(.white).controlSize(.small) }
+                            Label("Verificar Empresa en Sumsub (KYB)", systemImage: "checkmark.shield.fill")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Theme.blueSolid, in: .rect(cornerRadius: 12))
+                    }
+                    .disabled(isLaunchingBusinessSumsub)
+                }
+
+                Button {
+                    showBusinessQuestionnaire = true
+                } label: {
+                    Label(
+                        businessQuestionnaireDone ? "Origen de Fondos enviado ✓ (Editar)" : "Completar Origen de Fondos",
+                        systemImage: businessQuestionnaireDone ? "checkmark.circle.fill" : "doc.text.fill"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(businessQuestionnaireDone ? Theme.spruce : Theme.blueSolid)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background((businessQuestionnaireDone ? Theme.spruce : Theme.blueSolid).opacity(0.10), in: .rect(cornerRadius: 12))
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: 22)
+    }
+
+    private func startBusinessSumsubVerification() async {
+        isLaunchingBusinessSumsub = true
+        errorMessage = nil
+        defer { isLaunchingBusinessSumsub = false }
+        do {
+            let tok = try await app.api.businessSumsubToken()
+            let apiRef = app.api
+            _ = try await KYCService.runFaceCheck(
+                token: tok.token,
+                refresh: {
+                    let fresh = try await apiRef.businessSumsubToken()
+                    return fresh.token
+                },
+                simulate: app.environment.isMock
+            )
+            await loadAll()
+        } catch {
+            errorMessage = error.userMessage
         }
     }
 

@@ -564,4 +564,119 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     expect(listRes.json().dispersorConfigured).toBe(true);
     expect(listRes.json().items.length).toBe(1);
   });
+
+  it('Onboarding PF/PJ por correo + Sumsub KYB/KYC + Cuestionario de Origen de Fondos enviado a Foxbit por API', async () => {
+    const env = await makeEnv();
+    const { app } = env;
+
+    // 1) Recaudador PJ (Empresa en Brasil con CNPJ 14 dígitos) registrado solo con correo Gmail + contraseña (sin celular obligatorio)
+    const regPj = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/register',
+      payload: {
+        email: 'recuado.pj@gmail.com',
+        firstName: 'Lucas',
+        lastName: 'Ferreira',
+        password: 'Password123',
+        country: 'BR',
+        language: 'pt',
+        entityType: 'company',
+        companyLegalName: 'Ferreira Pagamentos LTDA',
+        companyTradeName: 'Ferreira Pay',
+        taxIdNumber: '12345678000195',
+        birthDate: '2021-03-10',
+        address: {
+          zipCode: '01310-100',
+          street: 'Av. Paulista',
+          number: '1000',
+          neighborhood: 'Bela Vista',
+          city: 'São Paulo',
+          state: 'SP',
+          country: 'BR',
+        },
+      },
+    });
+    expect(regPj.statusCode).toBe(200);
+    const pjSession = regPj.json();
+    expect(pjSession.collector.entityType).toBe('company');
+    expect(pjSession.collector.companyLegalName).toBe('Ferreira Pagamentos LTDA');
+    expect(pjSession.collector.foxbitSubMemberSn).toBeTruthy();
+
+    // 2) Login por correo Gmail + contraseña
+    const loginPj = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/login',
+      payload: { identifier: 'recuado.pj@gmail.com', password: 'Password123' },
+    });
+    expect(loginPj.statusCode).toBe(200);
+    const collectorToken = loginPj.json().accessToken as string;
+
+    // 3) Token Sumsub para recaudador (KYB para PJ)
+    const sumsubRes = await app.inject({
+      method: 'GET',
+      url: '/v1/collectors/kyc/sumsub-token',
+      headers: { authorization: `Bearer ${collectorToken}` },
+    });
+    expect(sumsubRes.statusCode).toBe(200);
+    expect(sumsubRes.json().token).toBeTruthy();
+    expect(sumsubRes.json().applicantId).toBeTruthy();
+
+    // 4) Cuestionario de Origen de Fondos PJ (con beneficiario final >= 25% y confirmación de misma titularidad) → reenviado por API a Foxbit
+    const qRes = await app.inject({
+      method: 'POST',
+      url: '/v1/collectors/questionnaire',
+      headers: { authorization: `Bearer ${collectorToken}` },
+      payload: {
+        occupationOrActivity: 'Serviços de arrecadação comercial',
+        monthlyIncomeOrRevenueRange: 'R$ 80.000',
+        sourceOfFunds: 'Faturamento empresarial de vendas locais',
+        operationsDescription: 'Arrecadação de pagamentos comerciais via PIX',
+        isPep: false,
+        isUsPerson: false,
+        sameTitularConfirmed: true,
+        beneficialOwners: [
+          {
+            fullName: 'Lucas Ferreira',
+            taxIdNumber: '12345678901',
+            birthDate: '1988-05-12',
+            ownershipPercent: 100,
+            role: 'Sócio Administrador',
+            isPep: false,
+            isUsPerson: false,
+          },
+        ],
+      },
+    });
+    expect(qRes.statusCode).toBe(200);
+    expect(qRes.json().questionnaireCompleted).toBe(true);
+    expect(qRes.json().foxbitSyncedAt).toBeTruthy();
+
+    // 5) Empresa Colombiana: token Sumsub KYB + cuestionario de origen de fondos
+    const biz = await createApprovedBusiness(env, { legalName: 'Comercializadora Bogotá SAS', nit: '901777888' });
+    const bizSumsub = await app.inject({
+      method: 'GET',
+      url: '/v1/business/kyc/sumsub-token',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+    });
+    expect(bizSumsub.statusCode).toBe(200);
+    expect(bizSumsub.json().token).toBeTruthy();
+
+    const bizQ = await app.inject({
+      method: 'POST',
+      url: '/v1/business/questionnaire',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+      payload: {
+        occupationOrActivity: 'Comercio exterior y recaudo LATAM',
+        monthlyIncomeOrRevenueRange: 'COP 150.000.000',
+        sourceOfFunds: 'Ventas de servicios digitales en LATAM',
+        operationsDescription: 'Recepción de recaudos convertidos a COP',
+        isPep: false,
+        isUsPerson: false,
+        sameTitularConfirmed: true,
+      },
+    });
+    expect(bizQ.statusCode).toBe(200);
+    expect(bizQ.json().ok).toBe(true);
+    expect(bizQ.json().submittedAt).toBeTruthy();
+  });
 });

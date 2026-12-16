@@ -98,6 +98,8 @@ export interface FoxbitGateway {
   readonly isMock: boolean;
   readonly environment: 'sandbox' | 'production' | 'mock';
   createSubMember(input: FoxbitCreateSubMemberInput): Promise<FoxbitSubMember>;
+  updateSubMember(subMemberSn: string, patch: { isPep?: boolean; isUsPerson?: boolean; usPersonNumber?: string | null }): Promise<FoxbitSubMember>;
+  submitKycMetadata?(subMemberSn: string, metadata: Record<string, unknown>): Promise<{ synced: boolean }>;
   getSubMember(subMemberSn: string): Promise<FoxbitSubMember | null>;
   getSubMemberByExternalId(externalId: string): Promise<FoxbitSubMember | null>;
   getVerificationUrl(subMemberSn: string): Promise<FoxbitVerificationUrlResult>;

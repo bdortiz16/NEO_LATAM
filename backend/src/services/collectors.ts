@@ -56,17 +56,21 @@ export function mapFoxbitKycLevelToStatus(level: string | null | undefined): Kyc
 }
 
 export interface RegisterCollectorInput {
-  phone: string;
+  phone?: string;
   email: string;
   firstName: string;
   lastName: string;
   password: string;
   country: Exclude<SupportedCountryCode, 'CO'>;
+  entityType?: 'individual' | 'company';
   language?: CollectorLanguage;
-  /** CPF (Brasil, 11 dígitos) o documento local. */
+  /** CPF (11 dígitos si PF) o CNPJ (14 dígitos si PJ) en Brasil, o documento fiscal local. */
   taxIdNumber: string;
-  /** YYYY-MM-DD */
+  /** Fecha de nacimiento (PF) o constitución (PJ) en formato YYYY-MM-DD. */
   birthDate: string;
+  nationality?: string;
+  companyLegalName?: string;
+  companyTradeName?: string;
   address?: CollectorAddress;
   deviceName?: string;
   devicePublicKey?: string;
@@ -79,13 +83,18 @@ export interface CollectorMeView {
   email: string;
   phone: string;
   accountType: 'collector';
+  entityType: 'individual' | 'company';
+  companyLegalName: string | null;
   country: Exclude<SupportedCountryCode, 'CO'>;
   countryConfig: ReturnType<typeof getCollectorCountryConfig>;
   language: CollectorLanguage;
   kycStatus: KycStatus;
+  sumsubStatus: KycStatus;
+  questionnaireCompleted: boolean;
   foxbitSubMemberSn: string | null;
   foxbitKycLevel: string | null;
   foxbitVerificationUrl: string | null;
+  foxbitSyncedAt: string | null;
   foxbitEnvironment: 'sandbox' | 'production' | 'mock';
   companyId: string | null;
   companyName: string | null;
@@ -244,19 +253,27 @@ export class CollectorService {
       throw new AppError('VALIDATION_ERROR', `El recaudo en ${countryCfg.nameEs} aún no está habilitado`);
     }
 
+    const entityType = input.entityType ?? 'individual';
     const cleanTaxId = input.taxIdNumber.replace(/\D/g, '');
-    if (input.country === 'BR' && cleanTaxId.length !== 11) {
-      throw new AppError('VALIDATION_ERROR', 'Para Brasil debes ingresar un CPF válido de 11 dígitos');
+    if (input.country === 'BR') {
+      if (entityType === 'company' && cleanTaxId.length !== 14) {
+        throw new AppError('VALIDATION_ERROR', 'Para empresa recaudadora en Brasil (PJ) debes ingresar un CNPJ válido de 14 dígitos');
+      }
+      if (entityType === 'individual' && cleanTaxId.length !== 11) {
+        throw new AppError('VALIDATION_ERROR', 'Para persona natural recaudadora en Brasil (PF) debes ingresar un CPF válido de 11 dígitos');
+      }
     }
     if (cleanTaxId.length < 6 || cleanTaxId.length > 14) {
       throw new AppError('VALIDATION_ERROR', 'Número de documento inválido');
     }
 
     const emailNorm = input.email.trim().toLowerCase();
-    const phoneNorm = input.phone.trim();
-    const existingPhone = await this.d.repos.users.byPhone(phoneNorm);
-    if (existingPhone) {
-      throw new AppError('CONFLICT', 'Ya existe una cuenta registrada con este número de teléfono');
+    const phoneNorm = input.phone?.trim() || `+5500${randomBytes(4).readUInt32BE(0).toString().slice(0, 8)}`;
+    if (input.phone?.trim()) {
+      const existingPhone = await this.d.repos.users.byPhone(phoneNorm);
+      if (existingPhone) {
+        throw new AppError('CONFLICT', 'Ya existe una cuenta registrada con este número de teléfono');
+      }
     }
     const allUsers = await this.d.repos.users.listAll();
     if (allUsers.some((u) => u.email.toLowerCase() === emailNorm)) {
@@ -265,7 +282,10 @@ export class CollectorService {
 
     const now = this.d.clock.now();
     const userId = newId('usr', now);
-    const fullName = `${input.firstName.trim()} ${input.lastName.trim()}`.trim();
+    const fullName =
+      entityType === 'company' && input.companyLegalName?.trim()
+        ? input.companyLegalName.trim()
+        : `${input.firstName.trim()} ${input.lastName.trim()}`.trim();
     const language: CollectorLanguage = input.language ?? (input.country === 'BR' ? 'pt' : 'es');
 
     let foxbitSubMemberSn: string | null = null;
@@ -301,15 +321,40 @@ export class CollectorService {
       }
     }
 
+    // Crear applicant en Sumsub (KYC para PF / KYB para PJ) para verificar identidad dentro de Neo
+    let sumsubApplicantId: string | null = null;
+    try {
+      const appRes = await this.d.kyc.createApplicant({
+        externalUserId: userId,
+        levelName: this.d.config.SUMSUB_LEVEL_NAME,
+        email: emailNorm,
+        phone: phoneNorm,
+        firstName: input.firstName.trim(),
+        lastName: input.lastName.trim(),
+        country: input.country,
+      });
+      sumsubApplicantId = appRes.applicantId;
+    } catch (err) {
+      this.d.logger.warn({ userId, err }, 'sumsub applicant creation deferred for collector');
+    }
+
     const collector: CollectorProfile = {
       country: input.country,
+      entityType,
       language,
       taxIdNumber: cleanTaxId,
       birthDate: input.birthDate,
+      nationality: input.nationality?.trim() ?? input.country,
+      companyLegalName: entityType === 'company' ? (input.companyLegalName?.trim() || fullName) : null,
+      companyTradeName: entityType === 'company' ? (input.companyTradeName?.trim() || null) : null,
       address: input.address ?? null,
+      sumsubApplicantId,
+      sumsubStatus: 'not_started',
+      questionnaire: null,
       foxbitSubMemberSn,
       foxbitKycLevel,
       foxbitVerificationUrl,
+      foxbitSyncedAt: null,
       companyId: null,
       companyName: null,
       linkStatus: 'unlinked',
@@ -347,9 +392,9 @@ export class CollectorService {
       'collector.registered',
       'user',
       user.id,
-      `Registro recaudador ${input.country} (${countryCfg.collectionProvider})`,
+      `Registro recaudador ${entityType} ${input.country} (${countryCfg.collectionProvider})`,
       null,
-      { country: input.country, foxbitSubMemberSn, kycStatus },
+      { country: input.country, entityType, foxbitSubMemberSn, sumsubApplicantId, kycStatus },
     );
 
     const session =
@@ -403,13 +448,18 @@ export class CollectorService {
       email: user.email,
       phone: user.phone,
       accountType: 'collector',
+      entityType: c.entityType ?? 'individual',
+      companyLegalName: c.companyLegalName ?? null,
       country: c.country,
       countryConfig: getCollectorCountryConfig(c.country),
       language: c.language,
       kycStatus: user.kycStatus,
+      sumsubStatus: c.sumsubStatus ?? 'not_started',
+      questionnaireCompleted: Boolean(c.questionnaire),
       foxbitSubMemberSn: c.foxbitSubMemberSn ?? null,
       foxbitKycLevel: c.foxbitKycLevel ?? null,
       foxbitVerificationUrl: c.foxbitVerificationUrl ?? null,
+      foxbitSyncedAt: c.foxbitSyncedAt ? c.foxbitSyncedAt.toISOString() : null,
       foxbitEnvironment: this.d.foxbit.environment,
       companyId: c.companyId ?? null,
       companyName: c.companyName ?? null,
@@ -424,6 +474,201 @@ export class CollectorService {
       },
       providers: resolveProvidersForAccount('collector', this.d.copDispersor.providerId),
     };
+  }
+
+  /** Genera token del SDK de Sumsub para verificación KYC (PF) o KYB (PJ) del Recaudador. */
+  async getCollectorSumsubToken(user: User): Promise<{ token: string; levelName: string; applicantId: string | null }> {
+    this.requireCollector(user);
+    const levelName = this.d.config.SUMSUB_LEVEL_NAME;
+    if (!user.collector.sumsubApplicantId) {
+      const appRes = await this.d.kyc.createApplicant({
+        externalUserId: user.id,
+        levelName,
+        email: user.email,
+        phone: user.phone,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        country: user.collector.country,
+      });
+      user.collector.sumsubApplicantId = appRes.applicantId;
+      user.updatedAt = this.d.clock.now();
+      await this.d.repos.users.update(user);
+    }
+    const { token } = await this.d.kyc.createSdkAccessToken({
+      externalUserId: user.id,
+      levelName,
+      ttlInSecs: this.d.config.SUMSUB_TOKEN_TTL_SECONDS,
+    });
+    return { token, levelName, applicantId: user.collector.sumsubApplicantId ?? null };
+  }
+
+  /**
+   * Guarda el cuestionario de Origen de Fondos + PEP + US Person + Beneficiarios Finales
+   * (Foxbit_Requisitos_KYC.pdf) y reenvía los datos por API a Foxbit.
+   */
+  async submitCollectorQuestionnaire(
+    user: User,
+    input: {
+      occupationOrActivity: string;
+      monthlyIncomeOrRevenueRange: string;
+      sourceOfFunds: string;
+      operationsDescription?: string;
+      isPep: boolean;
+      isUsPerson: boolean;
+      usPersonNumber?: string;
+      sameTitularConfirmed: boolean;
+      beneficialOwners?: Array<{
+        fullName: string;
+        taxIdNumber: string;
+        birthDate: string;
+        ownershipPercent: number;
+        role: string;
+        isPep: boolean;
+        isUsPerson: boolean;
+      }>;
+    },
+  ): Promise<CollectorMeView> {
+    this.requireCollector(user);
+    if (!input.sameTitularConfirmed) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'Debes confirmar que los pagos PIX provienen de una cuenta bancaria de la misma titularidad (requisito obligatorio de Foxbit)',
+      );
+    }
+    const now = this.d.clock.now();
+    user.collector.questionnaire = {
+      occupationOrActivity: input.occupationOrActivity.trim(),
+      monthlyIncomeOrRevenueRange: input.monthlyIncomeOrRevenueRange.trim(),
+      sourceOfFunds: input.sourceOfFunds.trim(),
+      operationsDescription: input.operationsDescription?.trim() ?? null,
+      isPep: input.isPep,
+      isUsPerson: input.isUsPerson,
+      usPersonNumber: input.usPersonNumber?.trim() ?? null,
+      sameTitularConfirmed: input.sameTitularConfirmed,
+      beneficialOwners: input.beneficialOwners,
+      submittedAt: now,
+    };
+
+    // Reenviar por API a Foxbit (PEP, US Person + reporte KYC/cuestionario)
+    const sn = user.collector.foxbitSubMemberSn;
+    if (sn) {
+      try {
+        await this.d.foxbit.updateSubMember(sn, {
+          isPep: input.isPep,
+          isUsPerson: input.isUsPerson,
+          usPersonNumber: input.usPersonNumber ?? null,
+        });
+        await this.d.foxbit.submitKycMetadata?.(sn, {
+          external_user_id: user.id,
+          sumsub_applicant_id: user.collector.sumsubApplicantId ?? null,
+          entity_type: user.collector.entityType,
+          occupation_or_activity: user.collector.questionnaire.occupationOrActivity,
+          monthly_income_or_revenue: user.collector.questionnaire.monthlyIncomeOrRevenueRange,
+          source_of_funds: user.collector.questionnaire.sourceOfFunds,
+          operations_description: user.collector.questionnaire.operationsDescription,
+          beneficial_owners: user.collector.questionnaire.beneficialOwners ?? [],
+          same_titular_confirmed: true,
+        });
+        user.collector.foxbitSyncedAt = now;
+      } catch (err) {
+        this.d.logger.warn({ userId: user.id, sn, err }, 'foxbit api sync on questionnaire failed (saved locally)');
+      }
+    }
+
+    user.updatedAt = now;
+    await this.d.repos.users.update(user);
+    await this.recordUserAudit(
+      user,
+      'collector.questionnaire_submitted',
+      'user',
+      user.id,
+      'Cuestionario de origen de fondos guardado y enviado por API a Foxbit',
+      null,
+      {
+        entityType: user.collector.entityType,
+        isPep: input.isPep,
+        isUsPerson: input.isUsPerson,
+        foxbitSyncedAt: user.collector.foxbitSyncedAt?.toISOString() ?? null,
+      },
+    );
+    return this.presentCollectorMe(user);
+  }
+
+  /** Genera token del SDK de Sumsub para verificación KYB de Empresas Colombianas. */
+  async getBusinessSumsubToken(businessUser: User): Promise<{ token: string; levelName: string; applicantId: string | null }> {
+    this.requireBusiness(businessUser);
+    const levelName = this.d.config.SUMSUB_LEVEL_NAME;
+    if (!businessUser.business.sumsubApplicantId) {
+      const appRes = await this.d.kyc.createApplicant({
+        externalUserId: businessUser.id,
+        levelName,
+        email: businessUser.email,
+        phone: businessUser.phone,
+        firstName: businessUser.business.legalName,
+        lastName: businessUser.business.nit,
+        country: 'CO',
+      });
+      businessUser.business.sumsubApplicantId = appRes.applicantId;
+      businessUser.updatedAt = this.d.clock.now();
+      await this.d.repos.users.update(businessUser);
+    }
+    const { token } = await this.d.kyc.createSdkAccessToken({
+      externalUserId: businessUser.id,
+      levelName,
+      ttlInSecs: this.d.config.SUMSUB_TOKEN_TTL_SECONDS,
+    });
+    return { token, levelName, applicantId: businessUser.business.sumsubApplicantId ?? null };
+  }
+
+  /** Guarda el cuestionario de Origen de Fondos para Empresas Colombianas. */
+  async submitBusinessQuestionnaire(
+    businessUser: User,
+    input: {
+      occupationOrActivity: string;
+      monthlyIncomeOrRevenueRange: string;
+      sourceOfFunds: string;
+      operationsDescription?: string;
+      isPep: boolean;
+      isUsPerson: boolean;
+      usPersonNumber?: string;
+      sameTitularConfirmed: boolean;
+      beneficialOwners?: Array<{
+        fullName: string;
+        taxIdNumber: string;
+        birthDate: string;
+        ownershipPercent: number;
+        role: string;
+        isPep: boolean;
+        isUsPerson: boolean;
+      }>;
+    },
+  ): Promise<{ ok: true; submittedAt: string }> {
+    this.requireBusiness(businessUser);
+    const now = this.d.clock.now();
+    businessUser.business.questionnaire = {
+      occupationOrActivity: input.occupationOrActivity.trim(),
+      monthlyIncomeOrRevenueRange: input.monthlyIncomeOrRevenueRange.trim(),
+      sourceOfFunds: input.sourceOfFunds.trim(),
+      operationsDescription: input.operationsDescription?.trim() ?? null,
+      isPep: input.isPep,
+      isUsPerson: input.isUsPerson,
+      usPersonNumber: input.usPersonNumber?.trim() ?? null,
+      sameTitularConfirmed: input.sameTitularConfirmed,
+      beneficialOwners: input.beneficialOwners,
+      submittedAt: now,
+    };
+    businessUser.updatedAt = now;
+    await this.d.repos.users.update(businessUser);
+    await this.recordUserAudit(
+      businessUser,
+      'business.questionnaire_submitted',
+      'user',
+      businessUser.id,
+      'Cuestionario de origen de fondos de empresa colombiana guardado',
+      null,
+      { isPep: input.isPep, isUsPerson: input.isUsPerson },
+    );
+    return { ok: true, submittedAt: now.toISOString() };
   }
 
   async getCollectorMe(user: User): Promise<CollectorMeView> {

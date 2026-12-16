@@ -1417,6 +1417,17 @@ struct CollectorPermissions: Codable, Hashable, Sendable {
     var canWithdraw: Bool
 }
 
+struct CollectorAddressInput: Encodable, Sendable {
+    var zipCode: String
+    var street: String
+    var number: String
+    var complement: String?
+    var neighborhood: String
+    var city: String
+    var state: String
+    var country: String
+}
+
 struct CollectorMeResponse: Codable, Hashable, Sendable {
     var userId: String
     var firstName: String
@@ -1424,13 +1435,18 @@ struct CollectorMeResponse: Codable, Hashable, Sendable {
     var email: String
     var phone: String
     var accountType: String
+    var entityType: String?
+    var companyLegalName: String?
     var country: String
     var countryConfig: CollectorCountryConfig?
     var language: String
     var kycStatus: KYCStatus
+    var sumsubStatus: KYCStatus?
+    var questionnaireCompleted: Bool?
     var foxbitSubMemberSn: String?
     var foxbitKycLevel: String?
     var foxbitVerificationUrl: String?
+    var foxbitSyncedAt: Date?
     var foxbitEnvironment: String?
     var companyId: String?
     var companyName: String?
@@ -1442,17 +1458,55 @@ struct CollectorMeResponse: Codable, Hashable, Sendable {
 }
 
 struct RegisterCollectorRequest: Encodable, Sendable {
-    var phone: String
+    var phone: String?
     var email: String
     var firstName: String
     var lastName: String
     var password: String
     var country: String
+    var entityType: String?
     var language: String
     var taxIdNumber: String
     var birthDate: String
+    var nationality: String?
+    var companyLegalName: String?
+    var companyTradeName: String?
+    var address: CollectorAddressInput?
     var deviceName: String?
     var devicePublicKey: String?
+}
+
+struct SumsubCollectorTokenResponse: Codable, Hashable, Sendable {
+    var token: String
+    var levelName: String
+    var applicantId: String?
+}
+
+struct BeneficialOwnerInput: Encodable, Sendable {
+    var fullName: String
+    var taxIdNumber: String
+    var birthDate: String
+    var ownershipPercent: Double
+    var role: String
+    var isPep: Bool
+    var isUsPerson: Bool
+}
+
+struct SourceOfFundsRequest: Encodable, Sendable {
+    var occupationOrActivity: String
+    var monthlyIncomeOrRevenueRange: String
+    var sourceOfFunds: String
+    var operationsDescription: String?
+    var isPep: Bool
+    var isUsPerson: Bool
+    var usPersonNumber: String?
+    var sameTitularConfirmed: Bool
+    var beneficialOwners: [BeneficialOwnerInput]?
+}
+
+struct QuestionnaireSubmitResponse: Codable, Hashable, Sendable {
+    var ok: Bool
+    var submittedAt: Date
 }
 
 struct LoginCollectorRequest: Encodable, Sendable {
