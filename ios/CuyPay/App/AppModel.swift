@@ -422,7 +422,7 @@ final class AppModel {
                     // Si el deviceId también fue revocado, cae al mensaje normal abajo
                 }
             }
-            loginError = "Tu sesión de \(account.displayName) venció. Toca «Iniciar sesión / Agregar cuenta» para volver a ingresar."
+            loginError = "Tu sesión de \(account.displayName) venció. Toca «Iniciar sesión o crear cuenta» para volver a ingresar."
         }
     }
 

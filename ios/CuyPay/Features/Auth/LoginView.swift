@@ -150,7 +150,7 @@ struct LoginView: View {
                         }
                     }
 
-                    SecondaryButton(title: "Iniciar sesión / Agregar cuenta", systemImage: "person.2.badge.key.fill") {
+                    SecondaryButton(title: "Iniciar sesión o crear cuenta", systemImage: "person.2.badge.key.fill") {
                         showPasswordLogin = true
                     }
 

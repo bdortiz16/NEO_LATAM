@@ -3,11 +3,25 @@ import SwiftUI
 /// Contenedor del onboarding (NavigationStack con pasos).
 struct OnboardingFlowView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    var startAtPhone: Bool = false
+    var onFinished: (() -> Void)? = nil
     @State private var model = OnboardingModel()
 
     var body: some View {
         NavigationStack(path: $model.path) {
-            WelcomeView(model: model)
+            Group {
+                if startAtPhone {
+                    PhoneEntryView(model: model)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cerrar") { dismiss() }
+                            }
+                        }
+                } else {
+                    WelcomeView(model: model)
+                }
+            }
                 .navigationDestination(for: OnboardingModel.Step.self) { step in
                     switch step {
                     case .accountType:
@@ -21,12 +35,14 @@ struct OnboardingFlowView: View {
                             app.user = user
                             app.rememberProfileHint(user)
                             app.didAuthenticate(user)
+                            onFinished?()
                         }
                     case .businessInfo:
                         BusinessAuthView { user in
                             app.user = user
                             app.rememberProfileHint(user)
                             app.didAuthenticate(user)
+                            onFinished?()
                         }
                     case .phone:
                         PhoneEntryView(model: model)
@@ -58,11 +74,13 @@ struct OnboardingFlowView: View {
     private func finish() {
         if let user = app.user {
             app.didAuthenticate(user)
+            onFinished?()
         } else {
             Task {
                 await app.refreshUser()
                 if let user = app.user {
                     app.didAuthenticate(user)
+                    onFinished?()
                 } else {
                     await app.forgetDevice()
                 }

@@ -1,19 +1,28 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Selector de Tipo de Usuario al Iniciar Sesión (Recaudador · Empresa · Persona)
+// MARK: - Selector de Acción (Iniciar sesión / Crear cuenta) y Tipo de Usuario (Recaudador · Empresa · Persona)
 
 struct AccountLoginSelectorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var app
 
-    enum SelectedRole: Hashable {
-        case collector
-        case business
-        case person
+    enum AuthIntent: String, CaseIterable {
+        case login = "Iniciar sesión"
+        case register = "Crear cuenta"
     }
 
-    @State private var selectedRole: SelectedRole?
+    enum Destination: Hashable {
+        case loginCollector
+        case loginBusiness
+        case loginPerson
+        case registerCollector
+        case registerBusiness
+    }
+
+    @State private var intent: AuthIntent = .login
+    @State private var destination: Destination?
+    @State private var showPersonRegistration = false
 
     var body: some View {
         NavigationStack {
@@ -22,23 +31,58 @@ struct AccountLoginSelectorSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Iniciar sesión")
+                            Text(intent == .login ? "Iniciar sesión" : "Crear cuenta")
                                 .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
                                 .foregroundStyle(Theme.ink)
-                            Text("Elige el tipo de cuenta con la que vas a ingresar en este iPhone.")
+                            Text(
+                                intent == .login
+                                    ? "Elige el tipo de cuenta con la que vas a ingresar en este iPhone."
+                                    : "Elige qué tipo de cuenta nueva quieres crear en Neo."
+                            )
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.top, 8)
+                        .padding(.top, 4)
+
+                        // Selector limpio: Iniciar sesión vs Crear cuenta
+                        HStack(spacing: 6) {
+                            ForEach(AuthIntent.allCases, id: \.self) { option in
+                                let active = intent == option
+                                Button {
+                                    withAnimation(.snappy(duration: 0.22)) {
+                                        intent = option
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: option == .login ? "person.badge.key.fill" : "person.crop.circle.badge.plus")
+                                            .font(.caption.weight(.bold))
+                                        Text(option.rawValue)
+                                            .font(Theme.font(14, weight: .bold, relativeTo: .subheadline))
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .foregroundStyle(active ? .white : Theme.ink)
+                                    .background(
+                                        active ? Theme.blueSolid : Color.clear,
+                                        in: .rect(cornerRadius: 12)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(4)
+                        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
 
                         roleOption(
                             icon: "qrcode.viewfinder",
                             tint: Theme.spruce,
                             badge: "Brasil · Perú",
                             title: "1. Recaudador",
-                            subtitle: "Ingresa con tu correo o teléfono y contraseña de recaudador."
+                            subtitle: intent == .login
+                                ? "Ingresa con tu correo y contraseña de recaudador."
+                                : "Crea tu cuenta de recaudador (persona o empresa) y verifica con Sumsub."
                         ) {
-                            selectedRole = .collector
+                            destination = intent == .login ? .loginCollector : .registerCollector
                         }
 
                         roleOption(
@@ -46,9 +90,11 @@ struct AccountLoginSelectorSheet: View {
                             tint: Theme.blueSolid,
                             badge: "Neo Empresas",
                             title: "2. Empresa",
-                            subtitle: "Ingresa con tu correo corporativo, contraseña y código OTP."
+                            subtitle: intent == .login
+                                ? "Ingresa con tu correo corporativo, contraseña y código OTP."
+                                : "Registra tu empresa colombiana para recibir recaudos en COP y dispersar."
                         ) {
-                            selectedRole = .business
+                            destination = intent == .login ? .loginBusiness : .registerBusiness
                         }
 
                         roleOption(
@@ -56,24 +102,30 @@ struct AccountLoginSelectorSheet: View {
                             tint: Theme.coral,
                             badge: "Cuenta personal",
                             title: "3. Persona",
-                            subtitle: "Ingresa con tu celular y contraseña personal de Neo."
+                            subtitle: intent == .login
+                                ? "Ingresa con tu celular y contraseña personal de Neo."
+                                : "Abre tu cuenta personal de Neo en minutos con tu celular."
                         ) {
-                            selectedRole = .person
+                            if intent == .login {
+                                destination = .loginPerson
+                            } else {
+                                showPersonRegistration = true
+                            }
                         }
                     }
                     .padding(20)
                 }
             }
-            .navigationTitle("Tipo de cuenta")
+            .navigationTitle(intent == .login ? "Iniciar sesión" : "Crear cuenta")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cerrar") { dismiss() }
                 }
             }
-            .navigationDestination(item: $selectedRole) { role in
-                switch role {
-                case .collector:
+            .navigationDestination(item: $destination) { dest in
+                switch dest {
+                case .loginCollector:
                     CollectorLoginView { user in
                         app.user = user
                         app.rememberProfileHint(user)
@@ -81,7 +133,15 @@ struct AccountLoginSelectorSheet: View {
                         Task { await app.refreshSavedAccounts() }
                         dismiss()
                     }
-                case .business:
+                case .registerCollector:
+                    CollectorRegistrationView { user in
+                        app.user = user
+                        app.rememberProfileHint(user)
+                        app.didAuthenticate(user)
+                        Task { await app.refreshSavedAccounts() }
+                        dismiss()
+                    }
+                case .loginBusiness:
                     BusinessAuthView(initialMode: .login) { user in
                         app.user = user
                         app.rememberProfileHint(user)
@@ -89,10 +149,24 @@ struct AccountLoginSelectorSheet: View {
                         Task { await app.refreshSavedAccounts() }
                         dismiss()
                     }
-                case .person:
+                case .registerBusiness:
+                    BusinessAuthView(initialMode: .signup) { user in
+                        app.user = user
+                        app.rememberProfileHint(user)
+                        app.didAuthenticate(user)
+                        Task { await app.refreshSavedAccounts() }
+                        dismiss()
+                    }
+                case .loginPerson:
                     PasswordLoginSheet(embeddedInNavigationStack: true) {
                         dismiss()
                     }
+                }
+            }
+            .fullScreenCover(isPresented: $showPersonRegistration) {
+                OnboardingFlowView(startAtPhone: true) {
+                    showPersonRegistration = false
+                    dismiss()
                 }
             }
         }
