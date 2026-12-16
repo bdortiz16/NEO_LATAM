@@ -9,6 +9,7 @@ import {
 } from "@/lib/empresas/api";
 import s from "./empresas.module.css";
 
+type PocketId = "mono" | "recaudo";
 type Rail = "breb" | "ach";
 
 function initialsOf(name: string): string {
@@ -46,8 +47,16 @@ export function EmpresasSendWizard({
   onSent: () => void;
   onClose: () => void;
 }) {
+  const monoCop = Math.floor(Number(monoAvailableMinor) / 100);
+  const recaudoCop = Math.floor(Number(recaudoAvailableMinor) / 100);
+  const maxPocketCop = Math.max(monoCop, recaudoCop);
+  const minCop = 5000;
+
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
-  const [amountInput, setAmountInput] = useState("10.000");
+  const [amountInput, setAmountInput] = useState(() =>
+    maxPocketCop >= minCop ? formatDotsInput(String(Math.min(10000, maxPocketCop))) : "",
+  );
+  const [pocket, setPocket] = useState<PocketId | null>(null);
   const [rail, setRail] = useState<Rail>(initialBeneficiary?.destinationType === "bank_account" ? "ach" : "breb");
   const [search, setSearch] = useState("");
   const [beneficiaries, setBeneficiaries] = useState<BusinessBeneficiaryItem[]>([]);
@@ -77,18 +86,32 @@ export function EmpresasSendWizard({
     });
   }, [loadData]);
 
-  const monoCop = Math.floor(Number(monoAvailableMinor) / 100);
-  const recaudoCop = Math.floor(Number(recaudoAvailableMinor) / 100);
-  const maxPocketCop = Math.max(monoCop, recaudoCop);
-
   const parsedCop = Number(amountInput.replace(/\D/g, "")) || 0;
   const amountMinor = parsedCop * 100;
-  const minCop = 5000;
+
+  const monoCanPay = parsedCop >= minCop && parsedCop <= monoCop;
+  const recaudoCanPay = parsedCop >= minCop && parsedCop <= recaudoCop;
+  const canProceedStep1 = parsedCop >= minCop && parsedCop <= maxPocketCop;
+
+  const step1ValidationError = useMemo(() => {
+    if (maxPocketCop < minCop) {
+      return `Saldo insuficiente en tus billeteras. El mínimo de envío es ${formatCop(minCop * 100)}.`;
+    }
+    if (parsedCop === 0) return null;
+    if (parsedCop < minCop) return `El monto mínimo de envío es ${formatCop(minCop * 100)}.`;
+    if (parsedCop > maxPocketCop) {
+      return `Saldo insuficiente. Tu máximo disponible en una billetera es ${formatCop(maxPocketCop * 100)}.`;
+    }
+    return null;
+  }, [parsedCop, maxPocketCop, minCop]);
+
+  const canProceedStep2 =
+    (pocket === "mono" && monoCanPay) || (pocket === "recaudo" && recaudoCanPay);
 
   const filteredBeneficiaries = useMemo(() => {
     const q = search.trim().toLowerCase();
     return beneficiaries.filter((b) => {
-      const matchesRail = rail === "breb" ? b.destinationType === "breb" : b.destinationType === "bank_account";
+      const matchesRail = pocket === "mono" ? b.destinationType === "breb" : rail === "breb" ? b.destinationType === "breb" : b.destinationType === "bank_account";
       if (!matchesRail) return false;
       if (!q) return true;
       return (
@@ -98,14 +121,14 @@ export function EmpresasSendWizard({
         b.documentNumber.toLowerCase().includes(q)
       );
     });
-  }, [beneficiaries, rail, search]);
+  }, [beneficiaries, pocket, rail, search]);
 
   const handleConfirm = async () => {
-    if (!selectedBen) return;
+    if (!selectedBen || !pocket) return;
     setErr(null);
     setOkMsg(null);
 
-    if (rail === "breb") {
+    if (pocket === "mono") {
       onClose();
       onGoBrebSend();
       return;
@@ -165,14 +188,14 @@ export function EmpresasSendWizard({
               {step === 1
                 ? "Enviar dinero"
                 : step === 2
-                  ? "¿Cómo lo enviamos?"
+                  ? "¿De qué billetera sale el dinero?"
                   : step === 3
                     ? "¿A quién le envías?"
                     : "Confirmar envío"}
             </div>
             <div style={{ fontSize: 13, color: "#64748b", marginTop: 3 }}>
               {step === 1 ? (
-                "Desde tus bolsillos en pesos colombianos"
+                "Desde tus billeteras en pesos colombianos"
               ) : step === 2 ? (
                 <>
                   Enviando <strong style={{ color: "#0f172a" }}>{formatCop(amountMinor)}</strong> ·{" "}
@@ -185,7 +208,7 @@ export function EmpresasSendWizard({
                   </button>
                 </>
               ) : step === 3 ? (
-                `${formatCop(amountMinor)} · ${rail === "breb" ? "Bre-B · Cuenta Bre-B" : "ACH · Recaudo LATAM"} · solo beneficiarios inscritos`
+                `${formatCop(amountMinor)} · ${pocket === "mono" ? "Cuenta Bre-B (Mono)" : `Recaudo LATAM (${rail === "breb" ? "Bre-B" : "ACH"})`} · solo beneficiarios inscritos`
               ) : (
                 "Revisa el resumen antes de autorizar el envío"
               )}
@@ -230,7 +253,7 @@ export function EmpresasSendWizard({
         {err ? <div className={s.error}>{err}</div> : null}
         {okMsg ? <div className={s.notice}>{okMsg}</div> : null}
 
-        {/* PASO 1: Monto + Bolsillos Colombia */}
+        {/* PASO 1: Monto + Validación estricta de saldo */}
         {step === 1 ? (
           <div style={{ display: "grid", gap: 16 }}>
             <div>
@@ -271,7 +294,7 @@ export function EmpresasSendWizard({
                   <div>
                     <div style={{ fontWeight: 800, fontSize: 14.5, color: "#0f172a" }}>Peso colombiano</div>
                     <div style={{ fontSize: 12, color: "#64748b" }}>
-                      El método de envío en el siguiente paso define de qué bolsillo sale
+                      Máximo por envío · en el siguiente paso eliges de qué billetera sale
                     </div>
                   </div>
                 </div>
@@ -324,13 +347,14 @@ export function EmpresasSendWizard({
                   justifyContent: "space-between",
                   padding: "14px 18px",
                   borderRadius: 16,
-                  border: "1.5px solid #cbd5e1",
+                  border: step1ValidationError ? "1.5px solid #e11d48" : "1.5px solid #cbd5e1",
                   background: "#ffffff",
                 }}
               >
                 <input
                   type="text"
                   inputMode="numeric"
+                  placeholder="0"
                   value={amountInput}
                   onChange={(e) => setAmountInput(formatDotsInput(e.target.value))}
                   style={{
@@ -346,38 +370,50 @@ export function EmpresasSendWizard({
                 <span style={{ fontSize: 15, fontWeight: 800, color: "#64748b", marginLeft: 10 }}>COP</span>
               </div>
 
+              {step1ValidationError ? (
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: "#e11d48", marginTop: 8 }}>
+                  {step1ValidationError}
+                </div>
+              ) : null}
+
               <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-                {[10000, 50000, 200000].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => setAmountInput(formatDotsInput(String(v)))}
-                    style={{
-                      border: "1px solid #e2e8f0",
-                      background: "#f8fafc",
-                      color: "#334155",
-                      borderRadius: 10,
-                      padding: "6px 12px",
-                      fontSize: 12.5,
-                      fontWeight: 700,
-                      cursor: "pointer",
-                    }}
-                  >
-                    {formatDotsInput(String(v))}
-                  </button>
-                ))}
+                {[10000, 50000, 200000].map((v) => {
+                  const disabledChip = v > maxPocketCop;
+                  return (
+                    <button
+                      key={v}
+                      type="button"
+                      disabled={disabledChip}
+                      onClick={() => setAmountInput(formatDotsInput(String(v)))}
+                      style={{
+                        border: "1px solid #e2e8f0",
+                        background: disabledChip ? "#f1f5f9" : "#f8fafc",
+                        color: disabledChip ? "#94a3b8" : "#334155",
+                        borderRadius: 10,
+                        padding: "6px 12px",
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        cursor: disabledChip ? "not-allowed" : "pointer",
+                        opacity: disabledChip ? 0.65 : 1,
+                      }}
+                    >
+                      {formatDotsInput(String(v))}
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
-                  onClick={() => setAmountInput(formatDotsInput(String(Math.max(minCop, maxPocketCop))))}
+                  disabled={maxPocketCop < minCop}
+                  onClick={() => setAmountInput(formatDotsInput(String(maxPocketCop)))}
                   style={{
                     border: "1px solid #dbe3f0",
-                    background: "#eef2ff",
-                    color: "#2554f5",
+                    background: maxPocketCop < minCop ? "#f1f5f9" : "#eef2ff",
+                    color: maxPocketCop < minCop ? "#94a3b8" : "#2554f5",
                     borderRadius: 10,
                     padding: "6px 12px",
                     fontSize: 12.5,
                     fontWeight: 700,
-                    cursor: "pointer",
+                    cursor: maxPocketCop < minCop ? "not-allowed" : "pointer",
                   }}
                 >
                   Todo
@@ -391,9 +427,19 @@ export function EmpresasSendWizard({
               </button>
               <button
                 type="button"
-                disabled={parsedCop < minCop}
+                disabled={!canProceedStep1}
                 onClick={() => {
                   setErr(null);
+                  // Preseleccionar automáticamente solo si únicamente una billetera tiene saldo suficiente
+                  if (monoCanPay && !recaudoCanPay) {
+                    setPocket("mono");
+                    setRail("breb");
+                  } else if (recaudoCanPay && !monoCanPay) {
+                    setPocket("recaudo");
+                    setRail("ach");
+                  } else {
+                    setPocket(null);
+                  }
                   setStep(2);
                 }}
                 style={{
@@ -402,9 +448,9 @@ export function EmpresasSendWizard({
                   padding: "12px 18px",
                   fontSize: 14,
                   fontWeight: 800,
-                  background: parsedCop >= minCop ? "#2554f5" : "#cbd5e1",
+                  background: canProceedStep1 ? "#2554f5" : "#cbd5e1",
                   color: "#ffffff",
-                  cursor: parsedCop >= minCop ? "pointer" : "not-allowed",
+                  cursor: canProceedStep1 ? "pointer" : "not-allowed",
                 }}
               >
                 Continuar
@@ -412,11 +458,14 @@ export function EmpresasSendWizard({
             </div>
           </div>
         ) : step === 2 ? (
-          /* PASO 2: ¿Cómo lo enviamos? (Bre-B Mono vs ACH / Dispersión Recaudo LATAM) */
+          /* PASO 2: ¿De qué billetera sale el dinero? (Cuenta Bre-B blanca vs Recaudo LATAM azul, con validación individual) */
           <div style={{ display: "grid", gap: 12 }}>
+            {/* Opción 1: Cuenta Bre-B (Blanca · Mono) */}
             <button
               type="button"
+              disabled={!monoCanPay}
               onClick={() => {
+                setPocket("mono");
                 setRail("breb");
                 if (selectedBen?.destinationType !== "breb") setSelectedBen(null);
               }}
@@ -424,9 +473,10 @@ export function EmpresasSendWizard({
                 textAlign: "left",
                 padding: 16,
                 borderRadius: 18,
-                background: rail === "breb" ? "#f5f8ff" : "#ffffff",
-                border: rail === "breb" ? "2px solid #2554f5" : "1.5px solid #e2e8f0",
-                cursor: "pointer",
+                background: !monoCanPay ? "#f8fafc" : pocket === "mono" ? "#f5f8ff" : "#ffffff",
+                border: pocket === "mono" && monoCanPay ? "2px solid #2554f5" : "1.5px solid #e2e8f0",
+                cursor: monoCanPay ? "pointer" : "not-allowed",
+                opacity: monoCanPay ? 1 : 0.6,
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
@@ -435,16 +485,18 @@ export function EmpresasSendWizard({
             >
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ fontWeight: 800, fontSize: 15, color: "#0f172a" }}>Bre-B</span>
-                  <span style={{ fontSize: 10.5, fontWeight: 800, color: "#0f7a3d", background: "#ecfdf5", padding: "2px 8px", borderRadius: 999 }}>
-                    SEGUNDOS
+                  <span style={{ fontWeight: 800, fontSize: 15, color: "#0f172a" }}>Cuenta Bre-B</span>
+                  <span style={{ fontSize: 10.5, fontWeight: 800, color: "#2554f5", background: "#eef2ff", padding: "2px 8px", borderRadius: 999 }}>
+                    OPERATIVA · MONO
                   </span>
                 </div>
                 <div style={{ fontSize: 12.5, color: "#64748b", marginTop: 4 }}>
-                  Por llave a cualquier banco en Colombia · inmediato 24/7
+                  Envío inmediato por llave Bre-B a cualquier banco en Colombia (24/7)
                 </div>
-                <div style={{ fontSize: 12.5, fontWeight: 700, color: "#2554f5", marginTop: 6 }}>
-                  Sale de Cuenta Bre-B (Mono) · Disponible: {formatCop(monoAvailableMinor)}
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: monoCanPay ? "#0f7a3d" : "#e11d48", marginTop: 6 }}>
+                  {monoCanPay
+                    ? `Disponible: ${formatCop(monoAvailableMinor)}`
+                    : `Saldo insuficiente (${formatCop(monoAvailableMinor)}) · te faltan ${formatCop((parsedCop - monoCop) * 100)}`}
                 </div>
               </div>
               <span
@@ -452,15 +504,18 @@ export function EmpresasSendWizard({
                   width: 20,
                   height: 20,
                   borderRadius: 99,
-                  border: rail === "breb" ? "6px solid #2554f5" : "2px solid #cbd5e1",
+                  border: pocket === "mono" && monoCanPay ? "6px solid #2554f5" : "2px solid #cbd5e1",
                   flexShrink: 0,
                 }}
               />
             </button>
 
+            {/* Opción 2: Recaudo LATAM (Azul · Dispersor) */}
             <button
               type="button"
+              disabled={!recaudoCanPay}
               onClick={() => {
+                setPocket("recaudo");
                 setRail("ach");
                 if (selectedBen?.destinationType !== "bank_account") setSelectedBen(null);
               }}
@@ -468,9 +523,14 @@ export function EmpresasSendWizard({
                 textAlign: "left",
                 padding: 16,
                 borderRadius: 18,
-                background: rail === "ach" ? "#f5f8ff" : "#ffffff",
-                border: rail === "ach" ? "2px solid #2554f5" : "1.5px solid #e2e8f0",
-                cursor: "pointer",
+                background: !recaudoCanPay
+                  ? "#f8fafc"
+                  : pocket === "recaudo"
+                    ? "linear-gradient(135deg, #2554f5 0%, #143086 100%)"
+                    : "#ffffff",
+                border: pocket === "recaudo" && recaudoCanPay ? "2px solid #143086" : "1.5px solid #e2e8f0",
+                cursor: recaudoCanPay ? "pointer" : "not-allowed",
+                opacity: recaudoCanPay ? 1 : 0.6,
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
@@ -479,16 +539,36 @@ export function EmpresasSendWizard({
             >
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ fontWeight: 800, fontSize: 15, color: "#0f172a" }}>ACH / Dispersión COP</span>
-                  <span style={{ fontSize: 10.5, fontWeight: 800, color: "#2554f5", background: "#eef2ff", padding: "2px 8px", borderRadius: 999 }}>
-                    RECAUDO LATAM
+                  <span style={{ fontWeight: 800, fontSize: 15, color: pocket === "recaudo" && recaudoCanPay ? "#ffffff" : "#0f172a" }}>
+                    Recaudo LATAM
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      color: pocket === "recaudo" && recaudoCanPay ? "#ffffff" : "#143086",
+                      background: pocket === "recaudo" && recaudoCanPay ? "rgba(255,255,255,0.2)" : "#eef2ff",
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                    }}
+                  >
+                    SWAPS · DISPERSOR
                   </span>
                 </div>
-                <div style={{ fontSize: 12.5, color: "#64748b", marginTop: 4 }}>
-                  Transferencia a cuenta bancaria inscrita desde fondos convertidos de swaps
+                <div style={{ fontSize: 12.5, color: pocket === "recaudo" && recaudoCanPay ? "rgba(255,255,255,0.85)" : "#64748b", marginTop: 4 }}>
+                  Dispersión COP (ACH / Bre-B) desde fondos convertidos de recaudadores
                 </div>
-                <div style={{ fontSize: 12.5, fontWeight: 700, color: "#143086", marginTop: 6 }}>
-                  Sale de Recaudo LATAM (Dispersor) · Disponible: {formatCop(recaudoAvailableMinor)}
+                <div
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    color: recaudoCanPay ? (pocket === "recaudo" ? "#ffffff" : "#0f7a3d") : "#e11d48",
+                    marginTop: 6,
+                  }}
+                >
+                  {recaudoCanPay
+                    ? `Disponible: ${formatCop(recaudoAvailableMinor)}`
+                    : `Saldo insuficiente (${formatCop(recaudoAvailableMinor)}) · te faltan ${formatCop((parsedCop - recaudoCop) * 100)}`}
                 </div>
               </div>
               <span
@@ -496,7 +576,7 @@ export function EmpresasSendWizard({
                   width: 20,
                   height: 20,
                   borderRadius: 99,
-                  border: rail === "ach" ? "6px solid #2554f5" : "2px solid #cbd5e1",
+                  border: pocket === "recaudo" && recaudoCanPay ? "6px solid #ffffff" : "2px solid #cbd5e1",
                   flexShrink: 0,
                 }}
               />
@@ -508,6 +588,7 @@ export function EmpresasSendWizard({
               </button>
               <button
                 type="button"
+                disabled={!canProceedStep2}
                 onClick={() => setStep(3)}
                 style={{
                   border: 0,
@@ -515,9 +596,9 @@ export function EmpresasSendWizard({
                   padding: "12px 18px",
                   fontSize: 14,
                   fontWeight: 800,
-                  background: "#2554f5",
+                  background: canProceedStep2 ? "#2554f5" : "#cbd5e1",
                   color: "#ffffff",
-                  cursor: "pointer",
+                  cursor: canProceedStep2 ? "pointer" : "not-allowed",
                 }}
               >
                 Continuar
@@ -525,8 +606,51 @@ export function EmpresasSendWizard({
             </div>
           </div>
         ) : step === 3 ? (
-          /* PASO 3: ¿A quién le envías? (Beneficiarios inscritos filtrados por riel, sin badges de estado) */
+          /* PASO 3: ¿A quién le envías? (Beneficiarios inscritos) */
           <div style={{ display: "grid", gap: 12 }}>
+            {pocket === "recaudo" ? (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", background: "#f1f4f9", padding: 4, borderRadius: 12, gap: 4 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRail("ach");
+                    setSelectedBen(null);
+                  }}
+                  style={{
+                    border: 0,
+                    padding: "7px 10px",
+                    borderRadius: 9,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    background: rail === "ach" ? "#ffffff" : "transparent",
+                    color: rail === "ach" ? "#2554f5" : "#64748b",
+                  }}
+                >
+                  ACH · Cuenta bancaria
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRail("breb");
+                    setSelectedBen(null);
+                  }}
+                  style={{
+                    border: 0,
+                    padding: "7px 10px",
+                    borderRadius: 9,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    background: rail === "breb" ? "#ffffff" : "transparent",
+                    color: rail === "breb" ? "#2554f5" : "#64748b",
+                  }}
+                >
+                  Bre-B · Llave
+                </button>
+              </div>
+            ) : null}
+
             <div className={s.searchBox}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2.2" aria-hidden style={{ flexShrink: 0 }}>
                 <circle cx="11" cy="11" r="8" />
@@ -553,10 +677,10 @@ export function EmpresasSendWizard({
                 }}
               >
                 <div style={{ fontWeight: 700, fontSize: 14, color: "#0f172a" }}>
-                  No tienes beneficiarios inscritos para {rail === "breb" ? "Bre-B" : "ACH / Cuenta bancaria"}
+                  No tienes beneficiarios inscritos para {pocket === "mono" || rail === "breb" ? "Bre-B" : "ACH / Cuenta bancaria"}
                 </div>
                 <div style={{ fontSize: 12.5, color: "#64748b" }}>
-                  Inscribe primero el destinatario en la sección Beneficiarios para poder dispersarle.
+                  Inscribe primero el destinatario en la sección Beneficiarios para poder enviarle.
                 </div>
                 <div>
                   <button
@@ -664,7 +788,7 @@ export function EmpresasSendWizard({
         ) : (
           /* PASO 4: Confirmar envío */
           <div style={{ display: "grid", gap: 14 }}>
-            {rail === "ach" && dispersionsInfo && !dispersionsInfo.dispersorConfigured ? (
+            {pocket === "recaudo" && dispersionsInfo && !dispersionsInfo.dispersorConfigured ? (
               <div className={s.notice}>
                 El dispersor COP de Recaudo LATAM aún no ha sido conectado en producción. En cuanto lo definas se habilitará la ejecución directa.
               </div>
@@ -682,8 +806,8 @@ export function EmpresasSendWizard({
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ color: "#64748b" }}>Bolsillo origen</span>
-                <strong>{rail === "breb" ? "Cuenta Bre-B (Mono)" : "Recaudo LATAM (Dispersor)"}</strong>
+                <span style={{ color: "#64748b" }}>Billetera origen</span>
+                <strong>{pocket === "mono" ? "Cuenta Bre-B (Mono)" : "Recaudo LATAM (Dispersor)"}</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <span style={{ color: "#64748b" }}>Beneficiario</span>
@@ -713,7 +837,7 @@ export function EmpresasSendWizard({
               </button>
               <button
                 type="button"
-                disabled={submitting || (rail === "ach" && !(dispersionsInfo?.dispersorConfigured ?? false))}
+                disabled={submitting || (pocket === "recaudo" && !(dispersionsInfo?.dispersorConfigured ?? false))}
                 onClick={() => void handleConfirm()}
                 style={{
                   border: 0,
@@ -721,12 +845,12 @@ export function EmpresasSendWizard({
                   padding: "12px 18px",
                   fontSize: 14,
                   fontWeight: 800,
-                  background: submitting || (rail === "ach" && !(dispersionsInfo?.dispersorConfigured ?? false)) ? "#cbd5e1" : "#2554f5",
+                  background: submitting || (pocket === "recaudo" && !(dispersionsInfo?.dispersorConfigured ?? false)) ? "#cbd5e1" : "#2554f5",
                   color: "#ffffff",
                   cursor: submitting ? "wait" : "pointer",
                 }}
               >
-                {submitting ? "Enviando…" : rail === "breb" ? "Continuar a envío Bre-B" : "Confirmar dispersión"}
+                {submitting ? "Enviando…" : pocket === "mono" ? "Continuar a envío Bre-B" : "Confirmar dispersión"}
               </button>
             </div>
           </div>
