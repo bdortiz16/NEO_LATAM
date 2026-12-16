@@ -54,7 +54,9 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
   }, [countryFilter, statusFilter]);
 
   useEffect(() => {
-    void load();
+    queueMicrotask(() => {
+      void load();
+    });
   }, [load]);
 
   const regenerateCode = async () => {
@@ -316,7 +318,9 @@ export function DispersionesCopPanel({ availableMinor, onChanged }: { availableM
   }, []);
 
   useEffect(() => {
-    void load();
+    queueMicrotask(() => {
+      void load();
+    });
   }, [load]);
 
   const submit = async (e: React.FormEvent) => {

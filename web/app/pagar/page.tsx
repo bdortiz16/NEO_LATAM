@@ -85,14 +85,16 @@ function PagarContent() {
   }, [orderId]);
 
   useEffect(() => {
-    void loadOrder();
+    queueMicrotask(() => {
+      void loadOrder();
+    });
   }, [loadOrder]);
 
   // Cargar script oficial de Culqi Checkout Custom
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (window.CulqiCheckout) {
-      setScriptReady(true);
+      queueMicrotask(() => setScriptReady(true));
       return;
     }
     const existing = document.querySelector<HTMLScriptElement>('script[src="https://js.culqi.com/checkout-js"]');
