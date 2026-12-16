@@ -407,7 +407,22 @@ final class AppModel {
             didAuthenticate(freshUser)
             await refreshSavedAccounts()
         } catch {
-            loginError = "Tu sesión de \(account.displayName) venció. Inicia sesión nuevamente."
+            // Si el refreshToken venció o fue rotado y es cuenta Persona con llave en el Secure Enclave,
+            // renovamos la sesión automáticamente firmando un reto criptográfico con Face ID.
+            if account.accountType == "person", deviceKeys.hasKey() {
+                do {
+                    let challenge = try await api.challenge(deviceId: account.deviceId)
+                    let signature = try await deviceKeys.sign(Data(challenge.nonce.utf8), reason: SignReason.login)
+                    let session = try await api.login(challengeId: challenge.challengeId, deviceId: account.deviceId, signature: signature)
+                    store.reset()
+                    didAuthenticate(session.user)
+                    await refreshSavedAccounts()
+                    return
+                } catch {
+                    // Si el deviceId también fue revocado, cae al mensaje normal abajo
+                }
+            }
+            loginError = "Tu sesión de \(account.displayName) venció. Toca «Iniciar sesión / Agregar cuenta» para volver a ingresar."
         }
     }
 
