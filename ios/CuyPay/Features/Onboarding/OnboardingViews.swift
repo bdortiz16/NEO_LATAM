@@ -225,64 +225,43 @@ struct PhoneEntryView: View {
 struct OTPEntryView: View {
     @Environment(AppModel.self) private var app
     @Bindable var model: OnboardingModel
-    @FocusState private var focused: Bool
+
+    private var phase: NeoOTPVerificationCard.VerificationPhase {
+        if model.isLoading { return .checking }
+        if let err = model.errorMessage, !err.isEmpty { return .error(err) }
+        return .typing
+    }
 
     var body: some View {
-        OnboardingScaffold(
-            title: "Ingresa el código",
-            subtitle: "Lo enviamos a tu WhatsApp \(model.formattedPhone)."
-        ) {
-            ZStack {
-                TextField("", text: $model.otpCode)
-                    .keyboardType(.numberPad)
-                    .textContentType(.oneTimeCode)
-                    .focused($focused)
-                    .opacity(0.02)
-                    .onChange(of: model.otpCode) {
-                        model.sanitizeOTP()
-                        if model.isOTPComplete {
+        ZStack {
+            BrandBackground()
+            ScrollView {
+                VStack(spacing: 20) {
+                    NeoOTPVerificationCard(
+                        title: "Ingresa el código de verificación",
+                        subtitle: "Enviamos el código de 6 dígitos por WhatsApp a",
+                        destination: model.formattedPhone,
+                        code: $model.otpCode,
+                        phase: phase,
+                        onCodeCompleted: { _ in
+                            model.sanitizeOTP()
                             Task { await model.confirmOTP(api: app.api) }
+                        },
+                        onResend: {
+                            Task { await model.requestOTP(api: app.api) }
                         }
-                    }
-                    .accessibilityLabel(Text("Código de verificación"))
-                HStack(spacing: 10) {
-                    ForEach(0..<6, id: \.self) { index in
-                        let characters = Array(model.otpCode)
-                        Text(verbatim: index < characters.count ? String(characters[index]) : "")
-                            .font(.title.weight(.semibold))
-                            .monospacedDigit()
-                            .frame(maxWidth: .infinity, minHeight: 60)
-                            .glassEffect(
-                                index == characters.count ? Glass.regular.tint(Theme.spruce.opacity(0.25)) : Glass.regular,
-                                in: .rect(cornerRadius: 16)
-                            )
+                    )
+                    .padding(.top, 24)
+
+                    if app.environment.isMock {
+                        Label("Entorno demo: usa el código 123456", systemImage: "info.circle")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-            .contentShape(.rect)
-            .onTapGesture { focused = true }
-
-            if app.environment.isMock {
-                Label("Entorno demo: usa el código 123456", systemImage: "info.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            if let error = model.errorMessage {
-                ErrorBanner(message: error)
-            }
-            Button("Reenviar código por WhatsApp") {
-                Task { await model.requestOTP(api: app.api) }
-            }
-            .font(.subheadline.weight(.semibold))
-            .disabled(model.isLoading)
-        } footer: {
-            PrimaryButton(title: "Verificar código", isLoading: model.isLoading, isEnabled: model.isOTPComplete) {
-                Task { await model.confirmOTP(api: app.api) }
+                .padding(20)
             }
         }
-        .onAppear { focused = true }
     }
 }
 

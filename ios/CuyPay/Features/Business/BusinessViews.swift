@@ -34,6 +34,7 @@ struct BusinessAuthView: View {
     // Paso OTP
     @State private var otpChallenge: BusinessOtpChallengeResponse?
     @State private var otpCode = ""
+    @State private var otpPhase: NeoOTPVerificationCard.VerificationPhase = .typing
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
@@ -158,41 +159,26 @@ struct BusinessAuthView: View {
     }
 
     private func otpSection(_ challenge: BusinessOtpChallengeResponse) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Verifica tu correo")
-                .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
-                .foregroundStyle(Theme.ink)
-            Text("Enviamos un código de 6 dígitos a \(challenge.maskedEmail).")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            TextField("000000", text: $otpCode)
-                .keyboardType(.numberPad)
-                .font(.title2.weight(.bold).monospacedDigit())
-                .multilineTextAlignment(.center)
-                .padding(16)
-                .background(Color.white.opacity(0.9), in: .rect(cornerRadius: 16))
-                .onChange(of: otpCode) { _, val in
-                    let digits = String(val.filter(\.isASCIIDigit).prefix(6))
-                    if digits != val { otpCode = digits }
+        VStack(spacing: 18) {
+            NeoOTPVerificationCard(
+                title: "Ingresa el código de verificación",
+                subtitle: "Enviamos un código de 6 dígitos a",
+                destination: challenge.maskedEmail,
+                code: $otpCode,
+                phase: otpPhase,
+                onCodeCompleted: { _ in
+                    Task { await verifyOtp(challenge.otpId) }
+                },
+                onResend: {
+                    Task { await submitCredentials() }
                 }
-
-            if let errorMessage {
-                ErrorBanner(message: errorMessage)
-            }
-
-            PrimaryButton(
-                title: "Confirmar e ingresar",
-                systemImage: "checkmark.shield.fill",
-                isLoading: isSubmitting,
-                isEnabled: otpCode.count == 6
-            ) {
-                Task { await verifyOtp(challenge.otpId) }
-            }
+            )
+            .padding(.top, 10)
 
             Button("Volver") {
                 otpChallenge = nil
                 otpCode = ""
+                otpPhase = .typing
                 errorMessage = nil
             }
             .font(.subheadline.weight(.semibold))
@@ -218,6 +204,7 @@ struct BusinessAuthView: View {
     private func submitCredentials() async {
         isSubmitting = true
         errorMessage = nil
+        otpPhase = .typing
         defer { isSubmitting = false }
 
         do {
@@ -249,8 +236,10 @@ struct BusinessAuthView: View {
     }
 
     private func verifyOtp(_ otpId: String) async {
+        guard otpPhase != .checking && otpPhase != .success else { return }
         isSubmitting = true
         errorMessage = nil
+        otpPhase = .checking
         defer { isSubmitting = false }
 
         do {
@@ -260,8 +249,11 @@ struct BusinessAuthView: View {
             } else {
                 session = try await app.api.businessLoginVerify(otpId: otpId, code: otpCode)
             }
+            otpPhase = .success
+            try? await Task.sleep(for: .milliseconds(650))
             onAuthenticated(session.user)
         } catch {
+            otpPhase = .error(error.userMessage)
             errorMessage = error.userMessage
         }
     }
