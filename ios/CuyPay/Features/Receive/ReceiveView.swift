@@ -166,31 +166,33 @@ struct ReceiveView: View {
             .sheet(isPresented: $showKYCSheet) {
                 KYCFlowSheet()
             }
-            .alert("Cambiar llave Bre-B", isPresented: $showRegenerateConfirm) {
-                TextField("Ej. BRYAN o tu celular", text: $newBrebAlias)
-                    .textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled()
-                Button("Cambiar llave") {
-                    let chosen = Self.normalizeBrebSuffix(newBrebAlias)
+            .sheet(isPresented: $showRegenerateConfirm) {
+                ChangeBrebKeySheet(
+                    aliasText: $newBrebAlias,
+                    isBusy: isChanging,
+                    normalize: Self.normalizeBrebSuffix
+                ) { chosen in
+                    showRegenerateConfirm = false
                     newBrebAlias = ""
-                    Task { await regenerateKey(preferredAlias: chosen.isEmpty ? nil : chosen) }
-                }
-                Button("Cancelar", role: .cancel) {
+                    Task { await regenerateKey(preferredAlias: chosen) }
+                } onCancel: {
+                    showRegenerateConfirm = false
                     newBrebAlias = ""
                 }
-            } message: {
-                Text("Escribe tu nuevo alias (1 a 12 letras o números). Se creará con prefijo @XT y tu llave anterior quedará desactivada. Se confirmará con Face ID.")
+                .presentationDetents([.height(370)])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
             }
-            .confirmationDialog(
-                "¿Eliminar tu llave Bre-B?",
-                isPresented: $showDeleteConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("Eliminar llave", role: .destructive) {
+            .sheet(isPresented: $showDeleteConfirm) {
+                DeleteBrebKeySheet(isBusy: isDeleting) {
+                    showDeleteConfirm = false
                     Task { await deleteKey() }
+                } onCancel: {
+                    showDeleteConfirm = false
                 }
-            } message: {
-                Text("Ya no podrás recibir dinero por Bre-B hasta que crees una nueva llave. Se confirmará con Face ID.")
+                .presentationDetents([.height(310)])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
             }
         }
     }
@@ -1727,6 +1729,186 @@ private struct EmbeddedCulqiWebView: UIViewRepresentable {
                 }
             }
         }
+    }
+}
+
+private struct ChangeBrebKeySheet: View {
+    @Binding var aliasText: String
+    let isBusy: Bool
+    let normalize: (String) -> String
+    let onConfirm: (String?) -> Void
+    let onCancel: () -> Void
+    @FocusState private var isFocused: Bool
+
+    private var normalized: String {
+        normalize(aliasText)
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .fill(Theme.blue.opacity(0.12))
+                    .frame(width: 56, height: 56)
+                Image(systemName: "key.horizontal.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(Theme.blue)
+            }
+            .padding(.top, 8)
+
+            VStack(spacing: 6) {
+                Text("Cambiar llave Bre-B")
+                    .font(Theme.font(20, weight: .bold, relativeTo: .title3))
+                    .foregroundStyle(Theme.ink)
+                Text("Elige tu nuevo alias (1 a 12 letras o números). Tu llave anterior se desactivará al confirmar con Face ID.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(verbatim: "@XT")
+                        .font(.system(size: 16, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Theme.blue)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    TextField("Ej. BRYAN o tu celular", text: $aliasText)
+                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .focused($isFocused)
+                        .onChange(of: aliasText) { _, newValue in
+                            let clean = normalize(newValue)
+                            if clean != newValue { aliasText = clean }
+                        }
+
+                    Text(verbatim: "\(normalized.count)/12")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(isFocused ? Theme.blue : Color.black.opacity(0.06), lineWidth: 1.2)
+                )
+
+                if !normalized.isEmpty {
+                    Text(verbatim: "Tu nueva llave incluirá @XT + \(normalized)")
+                        .font(.caption)
+                        .foregroundStyle(Theme.spruce)
+                        .padding(.horizontal, 4)
+                }
+            }
+
+            VStack(spacing: 10) {
+                Button {
+                    isFocused = false
+                    onConfirm(normalized.isEmpty ? nil : normalized)
+                } label: {
+                    HStack(spacing: 8) {
+                        if isBusy {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "faceid")
+                        }
+                        Text(isBusy ? "Cambiando…" : "Cambiar llave")
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Theme.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+
+                Button(action: onCancel) {
+                    Text("Cancelar")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 16)
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                isFocused = true
+            }
+        }
+    }
+}
+
+private struct DeleteBrebKeySheet: View {
+    let isBusy: Bool
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .fill(Theme.negative.opacity(0.12))
+                    .frame(width: 56, height: 56)
+                Image(systemName: "trash.fill")
+                    .font(.system(size: 23, weight: .semibold))
+                    .foregroundStyle(Theme.negative)
+            }
+            .padding(.top, 8)
+
+            VStack(spacing: 6) {
+                Text("¿Eliminar tu llave Bre-B?")
+                    .font(Theme.font(20, weight: .bold, relativeTo: .title3))
+                    .foregroundStyle(Theme.ink)
+                Text("Ya no podrás recibir transferencias por Bre-B hasta que crees una nueva llave. Se confirmará con Face ID.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(spacing: 10) {
+                Button(action: onConfirm) {
+                    HStack(spacing: 8) {
+                        if isBusy {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "trash")
+                        }
+                        Text(isBusy ? "Eliminando…" : "Eliminar llave")
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Theme.negative, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+
+                Button(action: onCancel) {
+                    Text("Cancelar")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 16)
     }
 }
 
