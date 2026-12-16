@@ -35,8 +35,8 @@ struct LoginView: View {
 
                 Spacer(minLength: 20)
 
-                // Tarjeta central: si hay varias cuentas guardadas, permite elegir cualquiera y entrar con Face ID
-                if app.savedAccounts.count >= 2 {
+                // Tarjeta central: si hay varias cuentas guardadas (o una cuenta Empresa/Recaudador), muestra el selector con rol y Face ID
+                if app.savedAccounts.count >= 2 || app.savedAccounts.contains(where: { $0.accountType != "person" }) {
                     SavedAccountsPickerCard(accounts: app.savedAccounts) {
                         showPasswordLogin = true
                     }
@@ -136,7 +136,7 @@ struct LoginView: View {
 
                 // Acciones inferiores
                 VStack(spacing: 12) {
-                    if app.savedAccounts.count < 2 {
+                    if app.savedAccounts.count < 2 && !app.savedAccounts.contains(where: { $0.accountType != "person" }) {
                         PrimaryButton(
                             title: "Ingresar con Face ID",
                             systemImage: "faceid",

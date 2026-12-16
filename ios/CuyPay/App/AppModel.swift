@@ -443,17 +443,11 @@ final class AppModel {
         await refreshSavedAccounts()
     }
 
-    // MARK: - Cerrar sesión
+    // MARK: - Salir a pantalla de cuentas (conserva sesiones guardadas para entrar con Face ID)
 
     func logout() async {
-        let closingUserId = user?.id
         if let user { rememberProfileHint(user) }
         didExplicitLogout = true
-        try? await api.logout()
-        await api.clearLocalSession()
-        if let closingUserId {
-            await api.removeSavedAccount(id: closingUserId)
-        }
         await refreshSavedAccounts()
         store.reset()
         user = nil
