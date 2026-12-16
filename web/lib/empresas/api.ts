@@ -339,7 +339,90 @@ export const empresasApi = {
     call<{ verified: true }>("POST", `/business/invites/${encodeURIComponent(token)}/phone-otp/verify`, { otpId, phone, code }),
   inviteComplete: (token: string, input: CompleteInviteInput) =>
     call<{ id: string; legalName: string; status: BusinessStatus }>("POST", `/business/invites/${encodeURIComponent(token)}/complete`, input),
+
+  // Recaudadores, Código de Empresa, Cobros y Dispersiones COP (Nuevo Dispersor)
+  companyCode: () => call<{ companyCode: string; updatedAt: string }>("GET", "/business/company-code", undefined, true),
+  regenerateCompanyCode: () => call<{ companyCode: string; updatedAt: string }>("POST", "/business/company-code/regenerate", {}, true),
+  collectors: () => call<{ collectors: BusinessCollectorItem[] }>("GET", "/business/collectors", undefined, true),
+  approveCollector: (id: string, limits?: { limitPerCollectionMinor?: number | null; limitDailyMinor?: number | null }) =>
+    call<BusinessCollectorItem>("POST", `/business/collectors/${encodeURIComponent(id)}/approve`, limits ?? {}, true),
+  blockCollector: (id: string, reason?: string) =>
+    call<BusinessCollectorItem>("POST", `/business/collectors/${encodeURIComponent(id)}/block`, { reason }, true),
+  collections: (params?: { country?: string; status?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.country && params.country !== "all") qs.set("country", params.country);
+    if (params?.status && params.status !== "all") qs.set("status", params.status);
+    const q = qs.toString();
+    return call<BusinessCollectionsPayload>("GET", `/business/collections${q ? `?${q}` : ""}`, undefined, true);
+  },
+  retryCollection: (id: string) =>
+    call<BusinessCollectionItem>("POST", `/business/collections/${encodeURIComponent(id)}/retry`, {}, true),
+  dispersions: () => call<BusinessDispersionsPayload>("GET", "/business/dispersions", undefined, true),
+  createDispersion: (input: {
+    destinationAccount: string;
+    destinationHolderName: string;
+    amountCopMinor: number;
+    reference?: string;
+    idempotencyKey?: string;
+  }) => call<BusinessDispersionRecord>("POST", "/business/dispersions", input, true),
 };
+
+export interface BusinessCollectorItem {
+  userId: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  country: string;
+  kycStatus: string;
+  linkStatus: string;
+  blockReason: string | null;
+  limitPerCollectionMinor: number | null;
+  limitDailyMinor: number | null;
+}
+
+export interface BusinessCollectionItem {
+  id: string;
+  collectorName: string;
+  country: string;
+  originalCurrency: string;
+  originalAmountMinor: number;
+  appliedRate: number;
+  copAmountMinor: number;
+  status: string;
+  provider: string;
+  endToEndId: string | null;
+  depositSn: string | null;
+  failedLeg: string | null;
+  failureReason: string | null;
+  createdAt: string;
+}
+
+export interface BusinessCollectionsPayload {
+  totalCopMinor: number;
+  pendingSettlementCount: number;
+  collections: BusinessCollectionItem[];
+}
+
+export interface BusinessDispersionRecord {
+  id: string;
+  amountMinor: number;
+  currency: string;
+  destinationAccount: string;
+  destinationHolderName: string;
+  reference: string;
+  provider: string;
+  providerReference: string | null;
+  status: string;
+  failureReason: string | null;
+  createdAt: string;
+}
+
+export interface BusinessDispersionsPayload {
+  dispersorProvider: string;
+  dispersorConfigured: boolean;
+  items: BusinessDispersionRecord[];
+}
 
 /** Previsualización local del sufijo (misma regla que el backend). */
 export function previewSuffix(kind: KeyKind, raw: string): { ok: true; value: string } | { ok: false; error: string } {

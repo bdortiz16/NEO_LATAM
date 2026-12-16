@@ -1,5 +1,6 @@
 @preconcurrency import BackgroundTasks
 import Foundation
+import LocalAuthentication
 import Observation
 import SwiftUI
 import UIKit
@@ -358,12 +359,68 @@ final class AppModel {
         user?.tier = response.tier
     }
 
+    // MARK: - Multi-cuenta en este dispositivo (Face ID)
+
+    var savedAccounts: [SavedAccount] = []
+
+    func refreshSavedAccounts() async {
+        savedAccounts = await api.savedAccounts()
+    }
+
+    /// Cambia a otra cuenta guardada en este iPhone verificando Face ID / Touch ID o código.
+    func switchToSavedAccount(_ account: SavedAccount) async {
+        guard !isAuthenticating else { return }
+        isAuthenticating = true
+        loginError = nil
+        defer { isAuthenticating = false }
+
+        let context = LAContext()
+        var authError: NSError?
+        let reason = "Ingresa a \(account.displayName) (\(account.roleLabel))"
+        let passed: Bool
+        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) {
+            passed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+        } else {
+            passed = true
+        }
+        guard passed else {
+            loginError = "Autenticación con Face ID cancelada."
+            return
+        }
+
+        do {
+            let freshUser = try await api.activateSavedAccount(account)
+            store.reset()
+            didAuthenticate(freshUser)
+            await refreshSavedAccounts()
+        } catch {
+            loginError = "Tu sesión de \(account.displayName) venció. Inicia sesión nuevamente."
+        }
+    }
+
+    /// Vuelve al selector de cuentas guardadas SIN revocar las sesiones activas en el dispositivo.
+    func openAccountSwitcher() async {
+        if let user { rememberProfileHint(user) }
+        await refreshSavedAccounts()
+        store.reset()
+        user = nil
+        loginError = nil
+        isLocked = false
+        withAnimation(.smooth) { route = .login }
+    }
+
+    func removeSavedAccount(_ account: SavedAccount) async {
+        await api.removeSavedAccount(id: account.id)
+        await refreshSavedAccounts()
+    }
+
     // MARK: - Cerrar sesión
 
     func logout() async {
         if let user { rememberProfileHint(user) }
         try? await api.logout()
         await api.clearLocalSession()
+        await refreshSavedAccounts()
         store.reset()
         user = nil
         loginError = nil
@@ -377,6 +434,7 @@ final class AppModel {
         await api.forgetDevice()
         try? deviceKeys.deleteKey()
         clearProfileHint()
+        savedAccounts = []
         store.reset()
         user = nil
         loginError = nil

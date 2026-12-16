@@ -12,7 +12,12 @@ struct BusinessAuthView: View {
         case login = "Iniciar sesión"
     }
 
-    @State private var mode: Mode = .signup
+    @State private var mode: Mode
+
+    init(initialMode: Mode = .signup, onAuthenticated: @escaping (User) -> Void) {
+        self.onAuthenticated = onAuthenticated
+        _mode = State(initialValue: initialMode)
+    }
 
     // Campos de registro (mismos campos que Neo Empresas web)
     @State private var legalName = ""
@@ -366,6 +371,15 @@ struct BusinessHomeView: View {
                     text: st == "approved" ? "Activa" : "En revisión",
                     color: st == "approved" ? Theme.spruce : .orange
                 )
+            }
+            Button {
+                Task { await app.openAccountSwitcher() }
+            } label: {
+                Image(systemName: "person.2.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.blueSolid)
+                    .padding(8)
+                    .background(Theme.blueSolid.opacity(0.10), in: .circle)
             }
             Button {
                 Task { await app.logout() }

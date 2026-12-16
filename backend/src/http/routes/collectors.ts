@@ -70,6 +70,24 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
     };
   });
 
+  /** Inicio de sesión de un Recaudador existente por correo o teléfono + contraseña. */
+  app.post('/collectors/login', rl, async (req) => {
+    const body = parse(
+      z.object({
+        identifier: z.string().trim().min(4).max(254),
+        password: z.string().min(4).max(64),
+        deviceName: z.string().trim().min(1).max(100).optional(),
+        devicePublicKey: z.string().min(80).max(120).optional(),
+      }),
+      req.body,
+    );
+    const { session, collector } = await services.collectors.loginCollector(body);
+    return {
+      ...presentSession(session),
+      collector,
+    };
+  });
+
   /** Estado actual del recaudador (KYC Foxbit, empresa vinculada, límites, permisos). */
   app.get('/collectors/me', collectorOnly, async (req) => {
     return services.collectors.getCollectorMe(await h.currentUser(req));

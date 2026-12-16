@@ -363,6 +363,35 @@ export class CollectorService {
     };
   }
 
+  /** Inicia sesión de una cuenta de Recaudador por correo o celular + contraseña. */
+  async loginCollector(input: {
+    identifier: string;
+    password: string;
+    deviceName?: string;
+    devicePublicKey?: string;
+  }): Promise<{
+    session: AuthSessionResult;
+    collector: CollectorMeView;
+  }> {
+    const raw = input.identifier.trim();
+    const isEmail = raw.includes('@');
+    const user = isEmail
+      ? await this.d.repos.users.byEmail(raw.toLowerCase())
+      : await this.d.repos.users.byPhone(raw);
+    if (!user || user.accountType !== 'collector' || !user.collector || !this.auth.checkPassword(user, input.password)) {
+      throw new AppError('UNAUTHORIZED', 'Correo/teléfono o contraseña incorrectos');
+    }
+    const session =
+      input.deviceName && input.devicePublicKey
+        ? await this.auth.issueDeviceSession(user, input.deviceName, input.devicePublicKey)
+        : await this.auth.issueWebSession(user);
+
+    return {
+      session,
+      collector: await this.getCollectorMe(user),
+    };
+  }
+
   presentCollectorMe(user: User): CollectorMeView {
     this.requireCollector(user);
     const c = user.collector;

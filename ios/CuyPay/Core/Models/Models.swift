@@ -1455,6 +1455,13 @@ struct RegisterCollectorRequest: Encodable, Sendable {
     var devicePublicKey: String?
 }
 
+struct LoginCollectorRequest: Encodable, Sendable {
+    var identifier: String
+    var password: String
+    var deviceName: String?
+    var devicePublicKey: String?
+}
+
 struct RegisterCollectorResponse: Codable, Sendable {
     var accessToken: String
     var refreshToken: String

@@ -35,86 +35,96 @@ struct LoginView: View {
 
                 Spacer(minLength: 20)
 
-                // Tarjeta central bancaria
-                VStack(spacing: 22) {
-                    if let initials = app.rememberedInitials, !initials.isEmpty {
-                        AvatarView(
-                            initials: initials,
-                            size: 76,
-                            seed: app.rememberedUserId ?? "neo",
-                            solidBlue: true
-                        )
-                        .shadow(color: Theme.blueSolid.opacity(0.22), radius: 14, y: 6)
-                    } else {
-                        NeoIsotype()
-                            .frame(width: 64, height: 64)
-                            .padding(10)
-                            .background(Theme.blueSolid.opacity(0.08), in: .circle)
+                // Tarjeta central: si hay varias cuentas guardadas, permite elegir cualquiera y entrar con Face ID
+                if app.savedAccounts.count >= 2 {
+                    SavedAccountsPickerCard(accounts: app.savedAccounts) {
+                        showPasswordLogin = true
                     }
-
-                    VStack(spacing: 8) {
-                        Text(verbatim: greetingTitle)
-                            .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
-                            .foregroundStyle(Theme.ink)
-                            .multilineTextAlignment(.center)
-
-                        if let maskedPhone = app.rememberedMaskedPhone {
-                            Text(verbatim: maskedPhone)
-                                .font(Theme.font(14, weight: .semibold, relativeTo: .subheadline))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background(Theme.blueSolid.opacity(0.07), in: .capsule)
+                } else {
+                    VStack(spacing: 22) {
+                        if let initials = app.rememberedInitials, !initials.isEmpty {
+                            AvatarView(
+                                initials: initials,
+                                size: 76,
+                                seed: app.rememberedUserId ?? "neo",
+                                solidBlue: true
+                            )
+                            .shadow(color: Theme.blueSolid.opacity(0.22), radius: 14, y: 6)
                         } else {
-                            Text("Tu cuenta Neo está protegida en este iPhone.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                            NeoIsotype()
+                                .frame(width: 64, height: 64)
+                                .padding(10)
+                                .background(Theme.blueSolid.opacity(0.08), in: .circle)
+                        }
+
+                        VStack(spacing: 8) {
+                            Text(verbatim: greetingTitle)
+                                .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
+                                .foregroundStyle(Theme.ink)
                                 .multilineTextAlignment(.center)
-                        }
-                    }
 
-                    Divider()
-                        .padding(.horizontal, 8)
-
-                    // Disparador biométrico integrado en la tarjeta
-                    Button {
-                        Task { await app.loginWithFaceID() }
-                    } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "faceid")
-                                .font(.system(size: 26, weight: .medium))
-                                .foregroundStyle(.white)
-                                .frame(width: 48, height: 48)
-                                .background(Theme.blueSolid, in: .circle)
-                                .symbolEffect(.pulse, options: .repeating, isActive: app.isAuthenticating)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(app.isAuthenticating ? "Verificando Face ID…" : "Toca para entrar con Face ID")
-                                    .font(Theme.font(15, weight: .bold, relativeTo: .subheadline))
-                                    .foregroundStyle(Theme.ink)
-                                Text("Acceso rápido y seguro sin escribir claves")
-                                    .font(.caption)
+                            if let maskedPhone = app.rememberedMaskedPhone {
+                                Text(verbatim: maskedPhone)
+                                    .font(Theme.font(14, weight: .semibold, relativeTo: .subheadline))
+                                    .monospacedDigit()
                                     .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(Theme.blueSolid.opacity(0.07), in: .capsule)
+                            } else {
+                                Text("Tu cuenta Neo está protegida en este iPhone.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
                             }
-
-                            Spacer(minLength: 0)
-
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.tertiary)
                         }
-                        .padding(12)
-                        .background(Theme.blueSolid.opacity(0.06), in: .rect(cornerRadius: 18))
-                        .contentShape(.rect(cornerRadius: 18))
+
+                        Divider()
+                            .padding(.horizontal, 8)
+
+                        // Disparador biométrico integrado en la tarjeta
+                        Button {
+                            if let single = app.savedAccounts.first {
+                                Task { await app.switchToSavedAccount(single) }
+                            } else {
+                                Task { await app.loginWithFaceID() }
+                            }
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "faceid")
+                                    .font(.system(size: 26, weight: .medium))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 48, height: 48)
+                                    .background(Theme.blueSolid, in: .circle)
+                                    .symbolEffect(.pulse, options: .repeating, isActive: app.isAuthenticating)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(app.isAuthenticating ? "Verificando Face ID…" : "Toca para entrar con Face ID")
+                                        .font(Theme.font(15, weight: .bold, relativeTo: .subheadline))
+                                        .foregroundStyle(Theme.ink)
+                                    Text("Acceso rápido y seguro sin escribir claves")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Spacer(minLength: 0)
+
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(12)
+                            .background(Theme.blueSolid.opacity(0.06), in: .rect(cornerRadius: 18))
+                            .contentShape(.rect(cornerRadius: 18))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(app.isAuthenticating)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(app.isAuthenticating)
+                    .padding(.vertical, 26)
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity)
+                    .neoSurface(cornerRadius: 28)
                 }
-                .padding(.vertical, 26)
-                .padding(.horizontal, 20)
-                .frame(maxWidth: .infinity)
-                .neoSurface(cornerRadius: 28)
 
                 if let error = app.loginError {
                     ErrorBanner(message: error)
@@ -126,22 +136,28 @@ struct LoginView: View {
 
                 // Acciones inferiores
                 VStack(spacing: 12) {
-                    PrimaryButton(
-                        title: "Ingresar con Face ID",
-                        systemImage: "faceid",
-                        isLoading: app.isAuthenticating
-                    ) {
-                        Task { await app.loginWithFaceID() }
+                    if app.savedAccounts.count < 2 {
+                        PrimaryButton(
+                            title: "Ingresar con Face ID",
+                            systemImage: "faceid",
+                            isLoading: app.isAuthenticating
+                        ) {
+                            if let single = app.savedAccounts.first {
+                                Task { await app.switchToSavedAccount(single) }
+                            } else {
+                                Task { await app.loginWithFaceID() }
+                            }
+                        }
                     }
 
-                    SecondaryButton(title: "Ingresar con contraseña", systemImage: "key.fill") {
+                    SecondaryButton(title: "Iniciar sesión / Agregar cuenta", systemImage: "person.2.badge.key.fill") {
                         showPasswordLogin = true
                     }
 
                     Button {
                         showForgetConfirmation = true
                     } label: {
-                        Text("¿No eres tú? Usar otra cuenta")
+                        Text("Olvidar cuentas de este iPhone")
                             .font(Theme.font(13, weight: .semibold, relativeTo: .footnote))
                             .foregroundStyle(.secondary)
                             .padding(.top, 4)
@@ -155,23 +171,25 @@ struct LoginView: View {
         }
         .sensoryFeedback(.error, trigger: app.loginError) { _, newValue in newValue != nil }
         .sheet(isPresented: $showPasswordLogin) {
-            PasswordLoginSheet()
+            AccountLoginSelectorSheet()
         }
         .sheet(isPresented: $showForgetConfirmation) {
             BankingConfirmationSheet(
                 icon: "person.crop.circle.badge.minus",
                 tint: Theme.negative,
-                title: "¿Usar otra cuenta en este iPhone?",
-                message: "Desvincularemos la cuenta actual de este dispositivo para que puedas ingresar o registrarte con otro número.",
-                confirmTitle: "Cambiar de cuenta",
+                title: "¿Olvidar las cuentas de este iPhone?",
+                message: "Desvincularemos las cuentas guardadas de este dispositivo para que puedas empezar desde cero.",
+                confirmTitle: "Olvidar cuentas",
                 cancelTitle: "Cancelar"
             ) {
                 await app.forgetDevice()
             }
         }
         .task {
+            await app.refreshSavedAccounts()
             guard !attemptedAutomatically else { return }
             attemptedAutomatically = true
+            guard app.savedAccounts.count < 2 else { return }
             try? await Task.sleep(for: .milliseconds(350))
             await app.loginWithFaceID()
         }

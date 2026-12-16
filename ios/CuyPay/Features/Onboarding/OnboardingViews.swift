@@ -148,7 +148,7 @@ struct WelcomeView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showPasswordLogin) {
-            PasswordLoginSheet()
+            AccountLoginSelectorSheet()
         }
         .onAppear {
             withAnimation(.smooth(duration: 0.8).delay(0.15)) { appeared = true }

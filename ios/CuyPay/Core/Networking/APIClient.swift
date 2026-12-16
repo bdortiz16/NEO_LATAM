@@ -618,6 +618,25 @@ actor APIClient: CuyPayAPI {
         return response
     }
 
+    func loginCollector(_ request: LoginCollectorRequest) async throws -> RegisterCollectorResponse {
+        let response: RegisterCollectorResponse = try await send(try .post("/collectors/login", body: request, auth: false))
+        try await tokens.store(response.authSession)
+        return response
+    }
+
+    func savedAccounts() async -> [SavedAccount] {
+        await tokens.savedAccounts()
+    }
+
+    func activateSavedAccount(_ account: SavedAccount) async throws -> User {
+        try await tokens.activateSavedAccount(account)
+        return try await me()
+    }
+
+    func removeSavedAccount(id: String) async {
+        await tokens.removeSavedAccount(id: id)
+    }
+
     func collectorMe() async throws -> CollectorMeResponse {
         try await send(.get("/collectors/me"))
     }

@@ -20,6 +20,7 @@ import {
   type Overview,
   type Payment,
 } from "@/lib/empresas/api";
+import { DispersionesCopPanel, RecaudadoresPanel } from "./EmpresasRecaudoTabs";
 import s from "./empresas.module.css";
 
 const msg = (e: unknown) => (e instanceof EmpresasApiError || e instanceof Error ? e.message : "Ocurrió un error inesperado.");
@@ -222,10 +223,12 @@ const STATUS_LABEL = {
   blocked: { t: "Bloqueada", c: s.pillBad },
 } as const;
 
-type TabId = "home" | "accounts" | "send" | "devices" | "cards";
+type TabId = "home" | "collectors" | "dispersions" | "accounts" | "send" | "devices" | "cards";
 
 const TAB_TITLES: Record<TabId, string> = {
   home: "Cuenta principal",
+  collectors: "Recaudadores y cobros",
+  dispersions: "Dispersiones COP (Dispersor Empresarial)",
   accounts: "Cuentas Bre-B",
   send: "Enviar dinero por Bre-B",
   devices: "Dispositivos · Neo Box",
@@ -322,6 +325,23 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
               <rect x="3" y="16" width="7" height="5" rx="1.5" />
             </svg>
             <span>Inicio</span>
+          </button>
+
+          <button type="button" className={`${s.sideItem} ${tab === "collectors" ? s.sideItemOn : ""}`} onClick={() => setTab("collectors")}>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+            </svg>
+            <span>Recaudadores</span>
+          </button>
+
+          <button type="button" className={`${s.sideItem} ${tab === "dispersions" ? s.sideItemOn : ""}`} onClick={() => setTab("dispersions")}>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+            </svg>
+            <span>Dispersiones COP</span>
           </button>
 
           <button type="button" className={`${s.sideItem} ${tab === "accounts" ? s.sideItemOn : ""}`} onClick={() => setTab("accounts")}>
@@ -509,6 +529,10 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
                 )}
               </section>
             </>
+          ) : tab === "collectors" ? (
+            <RecaudadoresPanel onChanged={load} />
+          ) : tab === "dispersions" ? (
+            <DispersionesCopPanel availableMinor={data.balance.availableMinor} onChanged={load} />
           ) : tab === "accounts" ? (
             feat.receiveBreb ? (
               <BrebAccountsPanel

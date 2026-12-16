@@ -411,6 +411,15 @@ struct CollectorHomeView: View {
                 }
             }
             Button {
+                Task { await app.openAccountSwitcher() }
+            } label: {
+                Image(systemName: "person.2.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.blueSolid)
+                    .padding(8)
+                    .background(Theme.blueSolid.opacity(0.10), in: .circle)
+            }
+            Button {
                 Task { await app.logout() }
             } label: {
                 Image(systemName: "rectangle.portrait.and.arrow.right")
