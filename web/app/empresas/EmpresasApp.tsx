@@ -417,15 +417,16 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
               width: 36,
               height: 36,
               borderRadius: 11,
-              background: "linear-gradient(135deg, #2554f5 0%, #143086 100%)",
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
               display: "inline-flex",
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,
-              boxShadow: "0 4px 12px rgba(37, 84, 245, 0.25)",
+              boxShadow: "0 3px 10px rgba(15, 23, 42, 0.06)",
             }}
           >
-            <Isotype size={20} />
+            <Isotype size={22} />
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 800, fontSize: 13.5, color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
