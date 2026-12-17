@@ -210,10 +210,10 @@ final class AppModel {
     // MARK: - Login con Face ID (desafío firmado)
 
     func loginWithFaceID() async {
-        guard !isBiometricPrompt else { return }
-        isBiometricPrompt = true
+        guard !isAuthenticating else { return }
+        isAuthenticating = true
         loginError = nil
-        defer { isBiometricPrompt = false }
+        defer { isAuthenticating = false }
 
         do {
             guard let deviceId = await api.storedDeviceId() else {
@@ -244,10 +244,10 @@ final class AppModel {
     }
 
     func loginWithPassword(phone: String, password: String) async -> PasswordLoginOutcome {
-        guard !isBiometricPrompt else { return .failed }
-        isBiometricPrompt = true
+        guard !isAuthenticating else { return .failed }
+        isAuthenticating = true
         loginError = nil
-        defer { isBiometricPrompt = false }
+        defer { isAuthenticating = false }
 
         do {
             var digits = phone.filter(\.isASCIIDigit)
@@ -387,10 +387,10 @@ final class AppModel {
 
     /// Cambia a otra cuenta guardada en este iPhone verificando Face ID / Touch ID o código.
     func switchToSavedAccount(_ account: SavedAccount) async {
-        guard !isBiometricPrompt else { return }
-        isBiometricPrompt = true
+        guard !isAuthenticating else { return }
+        isAuthenticating = true
         loginError = nil
-        defer { isBiometricPrompt = false }
+        defer { isAuthenticating = false }
 
         let context = LAContext()
         var authError: NSError?
