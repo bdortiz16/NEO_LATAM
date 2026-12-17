@@ -621,22 +621,64 @@ struct CollectorHomeView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                NeoLogo(size: 26)
-                Text(isPt ? "Modo Arrecadador" : "Modo Recaudador")
-                    .font(Theme.font(12, weight: .semibold, relativeTo: .caption))
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .trailing, spacing: 12) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    NeoLogo(size: 26)
+                    Text(isPt ? "Modo Arrecadador" : "Modo Recaudador")
+                        .font(Theme.font(12, weight: .semibold, relativeTo: .caption))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                NeoHeaderCircleButton(
+                    systemImage: unreadNotifications > 0 ? "bell.badge.fill" : "bell",
+                    showsBadge: unreadNotifications > 0,
+                    accessibility: "Notificaciones"
+                ) {
+                    openNotifications()
+                }
             }
-            Spacer()
-            NeoHeaderCircleButton(
-                systemImage: unreadNotifications > 0 ? "bell.badge.fill" : "bell",
-                showsBadge: unreadNotifications > 0,
-                accessibility: "Notificaciones"
-            ) {
-                openNotifications()
+            if let c = collector {
+                companyTile(c)
             }
         }
+    }
+
+    /// Cuadrito «Empresa» bajo la campana (a la derecha): estado del vínculo; al tocar abre la ventana de empresa.
+    private func companyTile(_ c: CollectorMeResponse) -> some View {
+        let linked = c.linkStatus == "approved"
+        let pending = c.linkStatus == "pending_approval"
+        let blocked = c.linkStatus == "blocked"
+        let color: Color = linked ? Theme.spruce : (blocked ? .red : (pending ? .orange : Theme.blueSolid))
+        let icon = linked ? "checkmark" : (blocked ? "hand.raised.fill" : (pending ? "clock.fill" : "building.2.fill"))
+        let name: String = c.linkStatus == "unlinked"
+            ? (isPt ? "Vincular" : "Vincular")
+            : (c.companyName ?? (isPt ? "Empresa" : "Empresa"))
+        return Button {
+            showCompanySheet = true
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(color, in: Circle())
+                Text(isPt ? "Empresa" : "Empresa")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(verbatim: name)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(8)
+            .frame(width: 98, height: 98)
+            .neoSurface(cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(isPt ? "Empresa vinculada" : "Empresa vinculada"))
     }
 
     // MARK: Inicio
@@ -656,8 +698,6 @@ struct CollectorHomeView: View {
         let identityApproved = (c.sumsubStatus ?? .notStarted) == .approved || c.kycStatus == .approved
         let identityRejected = (c.sumsubStatus ?? .notStarted) == .rejected
         let started = c.identityStarted == true
-        let linked = c.linkStatus == "approved"
-        let linkPending = c.linkStatus == "pending_approval"
 
         return VStack(alignment: .leading, spacing: 4) {
             Text(isPt ? "Ative seus recebimentos" : "Activa tus cobros")
@@ -684,21 +724,9 @@ struct CollectorHomeView: View {
 
             stepRow(
                 number: 2,
-                icon: "building.2.fill",
-                title: isPt ? "Empresa vinculada" : "Empresa vinculada",
-                subtitle: linked
-                    ? (c.companyName ?? "")
-                    : (linkPending ? (c.companyName ?? "") + (isPt ? " · aguardando aprovação" : " · esperando aprobación") : (isPt ? "Digite o código da empresa" : "Ingresa el código de la empresa")),
-                status: linked ? .done : (c.linkStatus == "blocked" ? .failed : (linkPending ? .pending : .todo))
-            ) { showCompanySheet = true }
-
-            Divider().padding(.leading, 56)
-
-            stepRow(
-                number: 3,
                 icon: "qrcode",
                 title: isPt ? "Cobranças PIX" : "Cobros PIX",
-                subtitle: isPt ? "Disponível ao concluir os passos 1 e 2" : "Disponible al completar los pasos 1 y 2",
+                subtitle: isPt ? "Disponível ao verificar a identidade e vincular a empresa" : "Disponible al verificar tu identidad y vincular la empresa",
                 status: .todo
             ) {}
             .disabled(true)
