@@ -99,6 +99,8 @@ final class AppModel {
     var isPrivacyCoverVisible = false
     /// Requiere Face ID para continuar (tras > `lockAfter` en segundo plano).
     var isLocked = false
+    /// Reproduce la animación del candado (arco que gira) antes de quitar el bloqueo.
+    var isUnlocking = false
     private var backgroundedAt: Date?
     var autoLockSeconds: TimeInterval {
         guard UserDefaults.standard.object(forKey: Self.autoLockKey) != nil else { return 60 }
@@ -502,9 +504,14 @@ final class AppModel {
     }
 
     func unlock() async {
+        guard !isUnlocking else { return }
         let ok = await BiometricAuthenticator.authenticate(reason: String(localized: "Desbloquea Neo"))
         if ok {
-            withAnimation(.smooth) { isLocked = false }
+            isUnlocking = true
+            // Deja correr la animación del candado antes de mostrar la app.
+            try? await Task.sleep(for: .milliseconds(1250))
+            withAnimation(.smooth(duration: 0.4)) { isLocked = false }
+            isUnlocking = false
             Task { await store.refreshAll() }
         }
     }

@@ -1199,6 +1199,26 @@
           }
         }
       }
+    },
+    "¡Bienvenido de nuevo!": {
+      "localizations": {
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bem-vindo de volta!"
+          }
+        }
+      }
+    },
+    "Cuenta desbloqueada": {
+      "localizations": {
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conta desbloqueada"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

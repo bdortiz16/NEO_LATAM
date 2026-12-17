@@ -109,68 +109,47 @@ struct SplashView: View {
     }
 }
 
+/// Fondo claro y limpio compartido por la cubierta de privacidad y el bloqueo.
+private struct NeoLockBackdrop: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color.white, Color(red: 233 / 255, green: 237 / 255, blue: 252 / 255)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            Circle()
+                .fill(RadialGradient(colors: [Theme.blueSolid.opacity(0.10), .clear], center: .center, startRadius: 10, endRadius: 260))
+                .frame(width: 520, height: 520)
+                .offset(y: -30)
+        }
+        .ignoresSafeArea()
+    }
+}
+
 /// Cubierta de privacidad cuando la app pasa a segundo plano (oculta saldos en el selector de apps).
 struct PrivacyCoverView: View {
     var body: some View {
         ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-            BrandBackground()
-                .opacity(0.88)
+            NeoLockBackdrop()
 
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [Theme.blue.opacity(0.14), .clear],
-                        center: .center,
-                        startRadius: 10,
-                        endRadius: 220
-                    )
-                )
-                .frame(width: 420, height: 420)
-                .offset(y: -40)
+            VStack(spacing: 18) {
+                NeoLogo(size: 34)
+                NeoPadlock(isUnlocked: false, size: 104, idleAnimation: false)
+                    .frame(height: 150)
 
-            VStack(spacing: 24) {
-                NeoLogo(size: 38)
-
-                ZStack {
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [Theme.blue.opacity(0.14), Theme.blue.opacity(0.05)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 58, height: 58)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Theme.blue.opacity(0.18), lineWidth: 1)
-                        )
-                        .shadow(color: Theme.blue.opacity(0.10), radius: 14, y: 6)
-
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 24, weight: .semibold))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(Theme.blue)
-                }
-
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(Theme.spruce)
-                        .frame(width: 6, height: 6)
+                HStack(spacing: 7) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Theme.blueSolid)
                     Text("Cuenta protegida")
                         .font(Theme.font(13, weight: .semibold, relativeTo: .footnote))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.inkDeepSolid.opacity(0.7))
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(.white.opacity(0.85), in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Theme.inkDeepSolid.opacity(0.06), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.04), radius: 8, y: 3)
+                .padding(.vertical, 8)
+                .background(.white, in: Capsule())
+                .shadow(color: Theme.inkDeepSolid.opacity(0.08), radius: 10, y: 4)
             }
         }
         .ignoresSafeArea()
@@ -185,23 +164,36 @@ struct LockView: View {
 
     var body: some View {
         ZStack {
-            Rectangle().fill(.regularMaterial).ignoresSafeArea()
-            VStack(spacing: 28) {
+            NeoLockBackdrop()
+            VStack(spacing: 22) {
                 Spacer()
                 NeoLogo(size: 30)
-                Image(systemName: "faceid")
-                    .font(.system(size: 64, weight: .light))
-                    .foregroundStyle(Theme.blue)
-                    .symbolEffect(.pulse, options: .repeating)
-                Text("Neo está bloqueado")
-                    .font(Theme.font(20, weight: .bold, relativeTo: .title3))
-                Text("Por tu seguridad, confirma que eres tú para continuar.")
-                    .font(Theme.font(15, weight: .regular, relativeTo: .subheadline))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+
+                NeoPadlock(isUnlocked: app.isUnlocking, size: 132)
+                    .frame(height: 190)
+
+                VStack(spacing: 8) {
+                    Text(LocalizedStringKey(app.isUnlocking ? "¡Bienvenido de nuevo!" : "Neo está bloqueado"))
+                        .font(Theme.font(22, weight: .extrabold, relativeTo: .title2))
+                        .foregroundStyle(Theme.ink)
+                        .contentTransition(.opacity)
+                    Text(LocalizedStringKey(app.isUnlocking
+                         ? "Cuenta desbloqueada"
+                         : "Por tu seguridad, confirma que eres tú para continuar."))
+                        .font(Theme.font(15, weight: .regular, relativeTo: .subheadline))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .contentTransition(.opacity)
+                }
+                .animation(.easeInOut(duration: 0.25), value: app.isUnlocking)
+
                 Spacer()
                 VStack(spacing: 12) {
-                    PrimaryButton(title: "Desbloquear con Face ID", systemImage: "faceid") {
+                    PrimaryButton(
+                        title: "Desbloquear con Face ID",
+                        systemImage: "faceid",
+                        isEnabled: !app.isUnlocking
+                    ) {
                         Task { await app.unlock() }
                     }
 
@@ -216,16 +208,19 @@ struct LockView: View {
                         .foregroundStyle(Theme.blue)
                         .padding(.vertical, 6)
                     }
+                    .disabled(app.isUnlocking)
 
                     Button("Cerrar sesión") {
                         Task { await app.logout() }
                     }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
+                    .disabled(app.isUnlocking)
                 }
             }
             .padding(24)
         }
+        .sensoryFeedback(.success, trigger: app.isUnlocking) { _, new in new }
         .sheet(isPresented: $showPasswordLogin) {
             PasswordLoginSheet()
         }
