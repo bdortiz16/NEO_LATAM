@@ -103,7 +103,7 @@ final class AppModel {
     var isUnlocking = false
     /// `true` mientras el diálogo de Face ID está abierto: el sistema pone la escena en `inactive`/`active`
     /// y eso NO debe re‑disparar el desbloqueo ni tapar la pantalla con la cubierta de privacidad.
-    private var isAuthenticating = false
+    private var isBiometricPrompt = false
     private var backgroundedAt: Date?
     var autoLockSeconds: TimeInterval {
         guard UserDefaults.standard.object(forKey: Self.autoLockKey) != nil else { return 60 }
@@ -210,10 +210,10 @@ final class AppModel {
     // MARK: - Login con Face ID (desafío firmado)
 
     func loginWithFaceID() async {
-        guard !isAuthenticating else { return }
-        isAuthenticating = true
+        guard !isBiometricPrompt else { return }
+        isBiometricPrompt = true
         loginError = nil
-        defer { isAuthenticating = false }
+        defer { isBiometricPrompt = false }
 
         do {
             guard let deviceId = await api.storedDeviceId() else {
@@ -244,10 +244,10 @@ final class AppModel {
     }
 
     func loginWithPassword(phone: String, password: String) async -> PasswordLoginOutcome {
-        guard !isAuthenticating else { return .failed }
-        isAuthenticating = true
+        guard !isBiometricPrompt else { return .failed }
+        isBiometricPrompt = true
         loginError = nil
-        defer { isAuthenticating = false }
+        defer { isBiometricPrompt = false }
 
         do {
             var digits = phone.filter(\.isASCIIDigit)
@@ -387,10 +387,10 @@ final class AppModel {
 
     /// Cambia a otra cuenta guardada en este iPhone verificando Face ID / Touch ID o código.
     func switchToSavedAccount(_ account: SavedAccount) async {
-        guard !isAuthenticating else { return }
-        isAuthenticating = true
+        guard !isBiometricPrompt else { return }
+        isBiometricPrompt = true
         loginError = nil
-        defer { isAuthenticating = false }
+        defer { isBiometricPrompt = false }
 
         let context = LAContext()
         var authError: NSError?
@@ -485,7 +485,7 @@ final class AppModel {
             }
             backgroundedAt = nil
             withAnimation(.easeOut(duration: 0.2)) { isPrivacyCoverVisible = false }
-            if isLocked && !isAuthenticating && !isUnlocking {
+            if isLocked && !isBiometricPrompt && !isUnlocking {
                 Task { await unlock() }
             } else if route == .main {
                 Task {
@@ -494,7 +494,7 @@ final class AppModel {
                 }
             }
         case .inactive:
-            if !isAuthenticating { isPrivacyCoverVisible = true }
+            if !isBiometricPrompt { isPrivacyCoverVisible = true }
         case .background:
             isPrivacyCoverVisible = true
             if backgroundedAt == nil { backgroundedAt = Date() }
@@ -507,10 +507,10 @@ final class AppModel {
     }
 
     func unlock() async {
-        guard !isUnlocking, !isAuthenticating else { return }
-        isAuthenticating = true
+        guard !isUnlocking, !isBiometricPrompt else { return }
+        isBiometricPrompt = true
         let ok = await BiometricAuthenticator.authenticate(reason: String(localized: "Desbloquea Neo"))
-        isAuthenticating = false
+        isBiometricPrompt = false
         withAnimation(.easeOut(duration: 0.2)) { isPrivacyCoverVisible = false }
         if ok {
             isUnlocking = true
