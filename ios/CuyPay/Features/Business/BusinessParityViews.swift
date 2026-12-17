@@ -771,6 +771,10 @@ struct BusinessBeneficiariesView: View {
     @State private var accountNumberOrKey = ""
     @State private var alias = ""
 
+    @State private var showForm = false
+    @State private var query = ""
+    @State private var pendingDelete: BusinessBeneficiaryItem?
+
     private var canSubmit: Bool {
         holderName.trimmingCharacters(in: .whitespaces).count >= 2
             && documentNumber.trimmingCharacters(in: .whitespaces).count >= 4
@@ -778,19 +782,179 @@ struct BusinessBeneficiariesView: View {
             && (destinationType == "breb" || bankName.trimmingCharacters(in: .whitespaces).count >= 2)
     }
 
+    private var filteredItems: [BusinessBeneficiaryItem] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return items }
+        return items.filter {
+            $0.holderName.localizedCaseInsensitiveContains(q)
+                || $0.accountNumberOrKey.localizedCaseInsensitiveContains(q)
+                || ($0.alias ?? "").localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private func initials(_ name: String) -> String {
+        let parts = name.split(separator: " ").prefix(2)
+        let letters = parts.compactMap { $0.first }.map { String($0) }.joined()
+        return letters.isEmpty ? "?" : letters.uppercased()
+    }
+
     var body: some View {
         ZStack {
-            BrandBackground()
+            NeoCleanBackground()
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if let errorMessage {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .center) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Beneficiarios")
+                                .font(Theme.font(30, weight: .extrabold, relativeTo: .largeTitle))
+                                .foregroundStyle(Theme.ink)
+                            Text("\(items.count) inscritos para enviar dinero")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            errorMessage = nil
+                            showForm = true
+                        } label: {
+                            Label("Nuevo", systemImage: "plus")
+                                .font(Theme.font(14, weight: .bold, relativeTo: .subheadline))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 11)
+                                .background(Theme.blueSolid, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let errorMessage, !showForm {
                         ErrorBanner(message: errorMessage)
                     }
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Inscribir beneficiario")
-                            .font(.headline)
-                            .foregroundStyle(Theme.ink)
+                    if items.count > 4 {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                            TextField("Buscar por nombre, llave o alias", text: $query)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .neoSurface(cornerRadius: 16)
+                    }
+
+                    if isLoading && items.isEmpty {
+                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
+                    } else if items.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "person.crop.circle.badge.plus")
+                                .font(.system(size: 40, weight: .semibold))
+                                .foregroundStyle(Theme.blueSolid)
+                            Text("Aún no tienes beneficiarios")
+                                .font(.headline)
+                                .foregroundStyle(Theme.ink)
+                            Text("Inscribe una llave Bre-B o una cuenta bancaria para enviar dinero rápido y seguro.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            PrimaryButton(title: "Inscribir beneficiario", systemImage: "person.badge.plus") {
+                                errorMessage = nil
+                                showForm = true
+                            }
+                        }
+                        .padding(22)
+                        .frame(maxWidth: .infinity)
+                        .neoSurface(cornerRadius: 26)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(filteredItems.enumerated()), id: \.element.id) { idx, item in
+                                if idx > 0 { Divider().padding(.leading, 62) }
+                                beneficiaryRow(item)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .neoSurface(cornerRadius: 26)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .scrollIndicators(.hidden)
+            .refreshable { await load() }
+        }
+        .navigationBarHidden(true)
+        .task { await load() }
+        .sheet(isPresented: $showForm) { formSheet }
+        .alert(
+            "¿Eliminar beneficiario?",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })
+        ) {
+            Button("Cancelar", role: .cancel) { pendingDelete = nil }
+            Button("Eliminar", role: .destructive) {
+                if let item = pendingDelete { Task { await deleteBeneficiary(item.id) } }
+                pendingDelete = nil
+            }
+        } message: {
+            Text("\(pendingDelete?.holderName ?? "") dejará de aparecer en tus beneficiarios inscritos.")
+        }
+    }
+
+    private func beneficiaryRow(_ item: BusinessBeneficiaryItem) -> some View {
+        HStack(spacing: 12) {
+            Text(initials(item.holderName))
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(Theme.blueSolid)
+                .frame(width: 46, height: 46)
+                .background(Theme.blueSolid.opacity(0.12), in: Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.alias ?? item.holderName)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                Text("\(item.bankName) · \(item.accountNumberOrKey)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text("\(item.holderName) · \(item.documentType) \(item.documentNumber)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Button {
+                pendingDelete = item
+            } label: {
+                Image(systemName: "trash")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .frame(width: 34, height: 34)
+                    .background(Color.red.opacity(0.09), in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 12)
+    }
+
+    private func formField<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(14)
+            .background(Theme.inkDeepSolid.opacity(0.05), in: .rect(cornerRadius: 14))
+    }
+
+    private var formSheet: some View {
+        NavigationStack {
+            ZStack {
+                NeoCleanBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let errorMessage {
+                            ErrorBanner(message: errorMessage)
+                        }
 
                         Picker("Tipo", selection: $destinationType) {
                             Text("Llave Bre-B").tag("breb")
@@ -807,52 +971,54 @@ struct BusinessBeneficiariesView: View {
                             }
                         }
 
-                        TextField("Nombre completo o razón social", text: $holderName)
-                            .padding(14)
-                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
-
-                        HStack(spacing: 10) {
-                            Picker("Doc", selection: $documentType) {
-                                Text("CC").tag("CC")
-                                Text("NIT").tag("NIT")
-                                Text("CE").tag("CE")
-                                Text("PA").tag("PA")
+                        VStack(spacing: 10) {
+                            formField {
+                                TextField("Nombre completo o razón social", text: $holderName)
                             }
-                            .pickerStyle(.menu)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 10)
-                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
 
-                            TextField("Número de documento", text: $documentNumber)
-                                .keyboardType(.numberPad)
-                                .padding(14)
-                                .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
-                        }
-
-                        if destinationType == "bank_account" {
-                            TextField("Banco (ej. Bancolombia, Davivienda)", text: $bankName)
-                                .padding(14)
-                                .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
-
-                            Picker("Tipo de cuenta", selection: $accountType) {
-                                Text("Ahorros").tag("savings")
-                                Text("Corriente").tag("checking")
+                            HStack(spacing: 10) {
+                                formField {
+                                    Picker("Doc", selection: $documentType) {
+                                        Text("CC").tag("CC")
+                                        Text("NIT").tag("NIT")
+                                        Text("CE").tag("CE")
+                                        Text("PA").tag("PA")
+                                    }
+                                    .pickerStyle(.menu)
+                                    .labelsHidden()
+                                }
+                                formField {
+                                    TextField("Número de documento", text: $documentNumber)
+                                        .keyboardType(.numberPad)
+                                }
                             }
-                            .pickerStyle(.segmented)
+
+                            if destinationType == "bank_account" {
+                                formField {
+                                    TextField("Banco (ej. Bancolombia, Davivienda)", text: $bankName)
+                                }
+                                Picker("Tipo de cuenta", selection: $accountType) {
+                                    Text("Ahorros").tag("savings")
+                                    Text("Corriente").tag("checking")
+                                }
+                                .pickerStyle(.segmented)
+                            }
+
+                            formField {
+                                TextField(
+                                    destinationType == "breb" ? "Llave Bre-B (@llave, celular o correo)" : "Número de cuenta bancaria",
+                                    text: $accountNumberOrKey
+                                )
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            }
+
+                            formField {
+                                TextField("Alias o etiqueta (opcional)", text: $alias)
+                            }
                         }
-
-                        TextField(
-                            destinationType == "breb" ? "Llave Bre-B (@llave, celular o correo)" : "Número de cuenta bancaria",
-                            text: $accountNumberOrKey
-                        )
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(14)
-                        .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
-
-                        TextField("Alias o etiqueta (opcional)", text: $alias)
-                            .padding(14)
-                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+                        .padding(16)
+                        .neoSurface(cornerRadius: 24)
 
                         PrimaryButton(
                             title: "Inscribir beneficiario",
@@ -863,61 +1029,18 @@ struct BusinessBeneficiariesView: View {
                             Task { await createBeneficiary() }
                         }
                     }
-                    .padding(16)
-                    .neoSurface(cornerRadius: 22)
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Beneficiarios inscritos (\(items.count))")
-                            .font(.headline)
-                            .foregroundStyle(Theme.ink)
-
-                        if isLoading && items.isEmpty {
-                            ProgressView().frame(maxWidth: .infinity).padding()
-                        } else if items.isEmpty {
-                            Text("Aún no tienes beneficiarios inscritos.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(items) { item in
-                                HStack(alignment: .top, spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.holderName)
-                                            .font(.subheadline.weight(.bold))
-                                            .foregroundStyle(Theme.ink)
-                                        Text("\(item.bankName) · \(item.accountNumberOrKey)")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(Theme.blueSolid)
-                                        Text("\(item.documentType) \(item.documentNumber)\(item.alias.map { " · \($0)" } ?? "")")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button(role: .destructive) {
-                                        Task { await deleteBeneficiary(item.id) }
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.subheadline)
-                                            .foregroundStyle(.red)
-                                            .padding(8)
-                                            .background(Color.red.opacity(0.09), in: .circle)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(12)
-                                .background(Color.white.opacity(0.82), in: .rect(cornerRadius: 14))
-                            }
-                        }
-                    }
-                    .padding(16)
-                    .neoSurface(cornerRadius: 22)
+                    .padding(20)
                 }
-                .padding(20)
             }
-            .refreshable { await load() }
+            .navigationTitle("Nuevo beneficiario")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cerrar") { showForm = false }
+                }
+            }
         }
-        .navigationTitle("Beneficiarios")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        .presentationDetents([.large])
     }
 
     private func load() async {
@@ -927,6 +1050,7 @@ struct BusinessBeneficiariesView: View {
             items = try await app.api.businessBeneficiaries().items
             errorMessage = nil
         } catch {
+            if error.isCancelledRequest { return }
             errorMessage = error.userMessage
         }
     }
@@ -951,6 +1075,7 @@ struct BusinessBeneficiariesView: View {
             documentNumber = ""
             accountNumberOrKey = ""
             alias = ""
+            showForm = false
             await load()
         } catch {
             errorMessage = error.userMessage

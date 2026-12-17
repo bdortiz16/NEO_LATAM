@@ -264,7 +264,7 @@ struct BusinessAuthView: View {
 struct BusinessHomeView: View {
     @Environment(AppModel.self) private var app
 
-    @State private var selectedTab = 0
+    @State private var selectedTab = "home"
     @State private var overview: BusinessOverviewResponse?
     @State private var companyCode: String = ""
     @State private var collectors: [CollectorMeResponse] = []
@@ -306,38 +306,42 @@ struct BusinessHomeView: View {
         return b.status != "approved" || !questionnaireComplete
     }
 
-    // Tarjetas superpuestas (Apple Wallet): "blue" = azul delante sobre blanca, "white" = blanca delante sobre azul
-    @State private var frontPocket: String = "blue"
+    // Bolsillo activo en la tarjeta de saldo: "white" = Cuenta Bre-B (Mono), "blue" = Recaudo LATAM (Dispersor)
+    @State private var frontPocket: String = "white"
 
-    // Selector de bolsillo al pulsar "Transferir" y confirmación al salir
-    @State private var showTransferPocketPicker = false
+    @State private var showReceiveSheet = false
     @State private var showBrebTransferSheet = false
     @State private var showRecaudoDispersionSheet = false
     @State private var showLogoutConfirm = false
 
+    private var tabItems: [NeoTabItem] {
+        [
+            NeoTabItem(id: "home", systemImage: "house.fill", label: "Inicio"),
+            NeoTabItem(id: "beneficiaries", systemImage: "person.2.fill", label: "Beneficiarios"),
+            NeoTabItem(id: "movements", systemImage: "arrow.left.arrow.right", label: "Movimientos"),
+            NeoTabItem(id: "more", systemImage: "square.grid.2x2.fill", label: "Más")
+        ]
+    }
+
     var body: some View {
-        TabView(selection: $selectedTab) {
-            homeTab
-                .tabItem { Label("Inicio", systemImage: "building.columns") }
-                .tag(0)
-
-            NavigationStack {
-                BusinessBeneficiariesView()
+        Group {
+            switch selectedTab {
+            case "beneficiaries":
+                NavigationStack {
+                    BusinessBeneficiariesView()
+                }
+            case "movements":
+                collectionsTab
+            case "more":
+                BusinessManagementHubView(collectorsView: AnyView(collectorsTab))
+            default:
+                homeTab
             }
-            .tabItem { Label("Beneficiarios", systemImage: "person.badge.plus") }
-            .tag(1)
-
-            collectionsTab
-                .tabItem { Label("Cobros", systemImage: "arrow.down.left.circle") }
-                .tag(2)
-
-            transferTab
-                .tabItem { Label("Transferir", systemImage: "arrow.up.right.circle") }
-                .tag(3)
-
-            BusinessManagementHubView(collectorsView: AnyView(collectorsTab))
-                .tabItem { Label("Más", systemImage: "square.grid.2x2") }
-                .tag(4)
+        }
+        .safeAreaInset(edge: .bottom) {
+            NeoFloatingTabBar(items: tabItems, selectedID: selectedTab) { item in
+                withAnimation(.snappy) { selectedTab = item.id }
+            }
         }
         .tint(Theme.blueSolid)
         .task { await loadAll() }
@@ -389,9 +393,9 @@ struct BusinessHomeView: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showTransferPocketPicker) {
-            transferPocketPickerSheet
-                .presentationDetents([.medium])
+        .sheet(isPresented: $showReceiveSheet) {
+            receiveSheet
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showBrebTransferSheet) {
@@ -416,131 +420,104 @@ struct BusinessHomeView: View {
         }
     }
 
-    // MARK: Tab 4 — Transferir (siempre pregunta desde qué bolsillo desea enviar)
+    // MARK: Enviar / Recibir
 
-    private var transferTab: some View {
+    /// «Enviar» sale directo del bolsillo seleccionado (sin selector intermedio).
+    private func startSend() {
+        if frontPocket == "white" {
+            showBrebTransferSheet = true
+        } else {
+            showRecaudoDispersionSheet = true
+        }
+    }
+
+    /// Ventana «Recibir»: llaves/QR de la Cuenta Bre-B y código de empresa para vincular recaudadores.
+    private var receiveSheet: some View {
         NavigationStack {
             ZStack {
-                BrandBackground()
+                NeoCleanBackground()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("¿Desde qué bolsillo deseas transferir?")
-                                .font(Theme.font(24, weight: .extrabold, relativeTo: .title2))
-                                .foregroundStyle(Theme.ink)
-                            Text("Tus dos bolsillos operan por separado: elige Cuenta Bre-B (Mono) o Recaudo LATAM (Dispersor).")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("¿Cómo quieres recibir?")
+                            .font(Theme.font(24, weight: .extrabold, relativeTo: .title2))
+                            .foregroundStyle(Theme.ink)
 
                         NavigationLink {
                             BusinessAccountsView()
                         } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: "key.horizontal.fill")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(Theme.blueSolid)
-                                    .frame(width: 48, height: 48)
-                                    .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 14))
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text("Cuenta Bre-B")
-                                            .font(.headline)
-                                            .foregroundStyle(Theme.ink)
-                                        Text("Mono")
-                                            .font(.caption2.weight(.bold))
-                                            .foregroundStyle(Theme.blueSolid)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(Theme.blueSolid.opacity(0.10), in: .capsule)
-                                    }
-                                    Text("Envíos por llave Bre-B y pagos locales en Colombia")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .multilineTextAlignment(.leading)
-                                    Text("Disponible: \(formatCop(overview?.balance.availableInt64 ?? 0))")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(Theme.blueSolid)
-                                        .monospacedDigit()
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(16)
-                            .background(Color.white, in: .rect(cornerRadius: 20))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .stroke(Color.black.opacity(0.07), lineWidth: 1)
+                            receiveRow(
+                                icon: "qrcode",
+                                tint: Theme.blueSolid,
+                                title: "Cuenta Bre-B",
+                                subtitle: "Llaves y códigos QR para cobrar en Colombia."
                             )
                         }
                         .buttonStyle(.plain)
 
-                        NavigationLink {
-                            BusinessDispersionsTabView()
-                        } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: "globe.americas.fill")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 48, height: 48)
-                                    .background(Color.white.opacity(0.18), in: .rect(cornerRadius: 14))
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text("Recaudo LATAM")
-                                            .font(.headline)
-                                            .foregroundStyle(.white)
-                                        Text("Dispersor")
-                                            .font(.caption2.weight(.bold))
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(Color.white.opacity(0.18), in: .capsule)
-                                    }
-                                    Text("Dispersión COP de fondos convertidos de recaudadores")
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.85))
-                                        .multilineTextAlignment(.leading)
-                                    Text("Disponible: \(formatCop(overview?.recaudoBalance?.availableInt64 ?? 0))")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(.white)
-                                        .monospacedDigit()
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
-                            .padding(16)
-                            .background(
-                                LinearGradient(
-                                    colors: [Theme.blueSolid, Color(red: 0.08, green: 0.19, blue: 0.52)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                in: .rect(cornerRadius: 20)
+                        if companyCode.isEmpty {
+                            receiveRow(
+                                icon: "person.2.fill",
+                                tint: Theme.spruce,
+                                title: "Recaudo LATAM",
+                                subtitle: "Cargando tu código de empresa…"
                             )
-                            .shadow(color: Theme.blueSolid.opacity(0.24), radius: 14, y: 6)
+                        } else {
+                            ShareLink(item: "Código de empresa Neo: \(companyCode)") {
+                                receiveRow(
+                                    icon: "person.2.fill",
+                                    tint: Theme.spruce,
+                                    title: "Recaudo LATAM",
+                                    subtitle: "Comparte tu código \(companyCode) para que tus recaudadores se vinculen."
+                                )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(20)
                 }
             }
-            .navigationTitle("Transferir")
+            .navigationTitle("Recibir")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cerrar") { showReceiveSheet = false }
+                }
+            }
         }
     }
 
-    // MARK: Tab 1 — Inicio (Tarjetas superpuestas Blanca + Azul + Botón Transferir)
+    private func receiveRow(icon: String, tint: Color, title: String, subtitle: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 48, height: 48)
+                .background(tint.opacity(0.12), in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: 22)
+    }
+
+    // MARK: Inicio (tarjeta de saldo única con Enviar / Recibir)
 
     private var homeTab: some View {
         NavigationStack {
             ZStack {
-                BrandBackground()
+                NeoCleanBackground()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         businessHeader
@@ -557,64 +534,91 @@ struct BusinessHomeView: View {
                             if needsBusinessVerification {
                                 verificationBanner
                             }
-
-                            // Tarjetas superpuestas estilo Wallet con animación 3D fluida (Blanca = Cuenta Bre-B, Azul = Recaudo LATAM)
-                            ZStack(alignment: .top) {
-                                monoPocketCard
-                                    .scaleEffect(frontPocket == "white" ? 1.0 : 0.96, anchor: .top)
-                                    .rotation3DEffect(
-                                        .degrees(frontPocket == "white" ? 0 : -4),
-                                        axis: (x: 1, y: 0, z: 0),
-                                        perspective: 0.6
-                                    )
-                                    .offset(y: frontPocket == "white" ? 90 : 0)
-                                    .zIndex(frontPocket == "white" ? 2 : 1)
-                                    .onTapGesture {
-                                        if frontPocket != "white" {
-                                            withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
-                                                frontPocket = "white"
-                                            }
-                                        }
-                                    }
-
-                                recaudoPocketCard
-                                    .scaleEffect(frontPocket == "blue" ? 1.0 : 0.96, anchor: .top)
-                                    .rotation3DEffect(
-                                        .degrees(frontPocket == "blue" ? 0 : -4),
-                                        axis: (x: 1, y: 0, z: 0),
-                                        perspective: 0.6
-                                    )
-                                    .offset(y: frontPocket == "blue" ? 90 : 0)
-                                    .zIndex(frontPocket == "blue" ? 2 : 1)
-                                    .onTapGesture {
-                                        if frontPocket != "blue" {
-                                            withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
-                                                frontPocket = "blue"
-                                            }
-                                        }
-                                    }
-                            }
-                            .padding(.bottom, 90)
-                            .sensoryFeedback(.selection, trigger: frontPocket)
-
-                            // Botón Transferir → pregunta desde qué bolsillo desea enviar
-                            PrimaryButton(
-                                title: "Transferir",
-                                systemImage: "arrow.up.right.circle.fill"
-                            ) {
-                                showTransferPocketPicker = true
-                            }
-
-                            companyCodeCard
+                            walletCard
                             recentCollectionsCard
                         }
                     }
-                    .padding(20)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
                 }
+                .scrollIndicators(.hidden)
                 .refreshable { await loadAll() }
             }
             .navigationBarHidden(true)
         }
+    }
+
+    private func pocketChip(_ title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .bold))
+                Text(title)
+                    .font(Theme.font(13, weight: .bold, relativeTo: .footnote))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? Color.white : Theme.ink)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(selected ? Theme.inkDeepSolid : Theme.inkDeepSolid.opacity(0.07), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Tarjeta de saldo blanca: selector de bolsillo (Cuenta Bre-B / Recaudo LATAM) + Enviar y Recibir.
+    private var walletCard: some View {
+        let isBreb = frontPocket == "white"
+        let amount = isBreb ? (overview?.balance.availableInt64 ?? 0) : (overview?.recaudoBalance?.availableInt64 ?? 0)
+        let activeCollectors = collectors.filter { $0.linkStatus == "approved" }.count
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 8) {
+                pocketChip("Cuenta Bre-B", icon: "key.horizontal.fill", selected: isBreb) {
+                    withAnimation(.snappy) { frontPocket = "white" }
+                }
+                pocketChip("Recaudo LATAM", icon: "globe.americas.fill", selected: !isBreb) {
+                    withAnimation(.snappy) { frontPocket = "blue" }
+                }
+                Spacer(minLength: 0)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(isBreb ? "Saldo disponible · Operativa (Mono)" : "Saldo disponible · Swaps (Dispersor)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(formatCop(amount))
+                    .font(Theme.font(38, weight: .extrabold, relativeTo: .largeTitle))
+                    .foregroundStyle(Theme.ink)
+                    .monospacedDigit()
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
+                if isBreb {
+                    Text("Llaves Bre-B, cuentas locales y tarjetas corporativas.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 12) {
+                        Label("\(activeCollectors) recaudadores activos", systemImage: "person.2")
+                        if let pending = collectionsResponse?.pendingSettlementCount, pending > 0 {
+                            Label("\(pending) pendientes", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 14) {
+                NeoRoundAction(title: "Enviar", systemImage: "arrow.up.right") { startSend() }
+                NeoRoundAction(title: "Recibir", systemImage: "arrow.down.left") { showReceiveSheet = true }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: 28)
+        .sensoryFeedback(.selection, trigger: frontPocket)
     }
 
     /// Barra naranja sobre las billeteras: avisa que falta completar la verificación de la empresa.
@@ -737,312 +741,93 @@ struct BusinessHomeView: View {
     }
 
     private var businessHeader: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
                 NeoLogo(size: 24)
                 Text(overview?.business.legalName ?? "Neo Empresas")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if let st = overview?.business.status {
-                pill(
-                    text: st == "approved" ? "Activa" : "En revisión",
-                    color: st == "approved" ? Theme.spruce : .orange
-                )
-            }
-            Button {
-                showLogoutConfirm = true
-            } label: {
-                Image(systemName: "rectangle.portrait.and.arrow.right")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(8)
-                    .background(Color.white.opacity(0.85), in: .circle)
-            }
-        }
-    }
-
-    /// Tarjeta 1 (Blanca): Cuenta Bre-B (Mono) — llaves Bre-B, cuentas locales y tarjetas.
-    private var monoPocketCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "key.horizontal.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(Theme.blueSolid)
-                    Text("Cuenta Bre-B")
-                        .font(Theme.font(15, weight: .bold, relativeTo: .headline))
-                        .foregroundStyle(Theme.ink)
-                }
-                Spacer()
-                Text("Operativa · Mono")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(Theme.blueSolid)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Theme.blueSolid.opacity(0.09), in: .capsule)
-            }
-
-            Text(formatCop(overview?.balance.availableInt64 ?? 0))
-                .font(Theme.font(30, weight: .extrabold, relativeTo: .largeTitle))
-                .foregroundStyle(Theme.ink)
-                .monospacedDigit()
-
-            Text("Llaves Bre-B, cuentas locales y tarjetas corporativas.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(Color.white)
-                .shadow(color: Color.black.opacity(0.06), radius: 14, y: 6)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(Color.black.opacity(0.06), lineWidth: 1)
-        )
-    }
-
-    /// Tarjeta 2 (Azul): Recaudo LATAM — fondos convertidos de swaps de recaudadores (Dispersor COP).
-    private var recaudoPocketCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "globe.americas.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.95))
-                    Text("Recaudo LATAM")
-                        .font(Theme.font(15, weight: .bold, relativeTo: .headline))
-                        .foregroundStyle(.white)
-                }
-                Spacer()
-                Text("Swaps · Dispersor")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.18), in: .capsule)
-            }
-
-            Text(formatCop(overview?.recaudoBalance?.availableInt64 ?? 0))
-                .font(Theme.font(30, weight: .extrabold, relativeTo: .largeTitle))
-                .foregroundStyle(.white)
-                .monospacedDigit()
-
-            HStack(spacing: 14) {
-                Label("\(collectors.filter { $0.linkStatus == "approved" }.count) recaudadores activos", systemImage: "person.2")
-                if let pending = collectionsResponse?.pendingSettlementCount, pending > 0 {
-                    Label("\(pending) pendientes", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.yellow)
-                }
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.white.opacity(0.86))
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [Theme.blueSolid, Color(red: 0.08, green: 0.19, blue: 0.52)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: 24, style: .continuous)
-        )
-        .shadow(color: Theme.blueSolid.opacity(0.28), radius: 16, y: 8)
-    }
-
-    /// Selector modal al tocar "Transferir": elige Cuenta Bre-B (blanca) o Recaudo LATAM (azul).
-    private var transferPocketPickerSheet: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("¿Desde qué bolsillo deseas transferir?")
-                        .font(Theme.font(21, weight: .extrabold, relativeTo: .title3))
-                        .foregroundStyle(Theme.ink)
-                    Text("Tus dos bolsillos operan por separado: elige si envías desde Cuenta Bre-B (Mono) o desde Recaudo LATAM (Dispersor).")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                // Opción 1: Cuenta Bre-B (Blanca)
-                Button {
-                    showTransferPocketPicker = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        showBrebTransferSheet = true
-                    }
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "key.horizontal.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(Theme.blueSolid)
-                            .frame(width: 46, height: 46)
-                            .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 14))
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Cuenta Bre-B")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(Theme.ink)
-                            Text("Envíos por llave Bre-B y pagos locales (Mono)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text("Disponible: \(formatCop(overview?.balance.availableInt64 ?? 0))")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.blueSolid)
-                                .monospacedDigit()
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(14)
-                    .background(Color.white, in: .rect(cornerRadius: 18))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(Color.black.opacity(0.08), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-
-                // Opción 2: Recaudo LATAM (Azul)
-                Button {
-                    showTransferPocketPicker = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        showRecaudoDispersionSheet = true
-                    }
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "globe.americas.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 46, height: 46)
-                            .background(Color.white.opacity(0.18), in: .rect(cornerRadius: 14))
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Recaudo LATAM")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(.white)
-                            Text("Dispersión COP de swaps convertidos (Dispersor)")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.85))
-                            Text("Disponible: \(formatCop(overview?.recaudoBalance?.availableInt64 ?? 0))")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white)
-                                .monospacedDigit()
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
-                    .padding(14)
-                    .background(
-                        LinearGradient(
-                            colors: [Theme.blueSolid, Color(red: 0.08, green: 0.19, blue: 0.52)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        in: .rect(cornerRadius: 18)
-                    )
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 0)
-            }
-            .padding(20)
-            .background(BrandBackground())
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") { showTransferPocketPicker = false }
-                }
-            }
-        }
-    }
-
-    private var companyCodeCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Código de Empresa", systemImage: "number.square.fill")
-                    .font(.headline)
+                    .font(Theme.font(15, weight: .bold, relativeTo: .subheadline))
                     .foregroundStyle(Theme.ink)
-                Spacer()
-                Text("Código fijo")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                companyCodeChip
             }
-
-            Text("Comparte este código con tus recaudadores para que soliciten vincularse a tu empresa.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-            Text(companyCode.isEmpty ? "—" : companyCode)
-                .font(.system(size: 26, weight: .heavy, design: .monospaced))
-                .foregroundStyle(Theme.blueSolid)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(Theme.blueSolid.opacity(0.08), in: .rect(cornerRadius: 14))
-
-            if !companyCode.isEmpty {
-                HStack(spacing: 10) {
-                    Button {
-                        UIPasteboard.general.string = companyCode
-                        copiedCode = true
-                    } label: {
-                        Label(copiedCode ? "¡Copiado!" : "Copiar código", systemImage: copiedCode ? "checkmark" : "doc.on.doc")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Theme.blueSolid, in: .rect(cornerRadius: 12))
-                    }
-
-                    ShareLink(item: "Código de empresa Neo: \(companyCode)") {
-                        Label("Compartir", systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.blueSolid)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 11)
-                            .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 12))
-                    }
+            Spacer(minLength: 8)
+            HStack(spacing: 10) {
+                if let st = overview?.business.status {
+                    pill(
+                        text: st == "approved" ? "Activa" : "En revisión",
+                        color: st == "approved" ? Theme.spruce : .orange
+                    )
+                }
+                NeoHeaderCircleButton(systemImage: "rectangle.portrait.and.arrow.right", accessibility: "Salir") {
+                    showLogoutConfirm = true
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neoSurface(cornerRadius: 22)
+    }
+
+    /// Código de empresa compacto bajo el nombre: tocar copia, el icono comparte.
+    @ViewBuilder
+    private var companyCodeChip: some View {
+        if !companyCode.isEmpty {
+            HStack(spacing: 6) {
+                Button {
+                    UIPasteboard.general.string = companyCode
+                    copiedCode = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copiedCode = false }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: copiedCode ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(copiedCode ? "¡Copiado!" : companyCode)
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    }
+                    .foregroundStyle(Theme.blueSolid)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Theme.blueSolid.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                ShareLink(item: "Código de empresa Neo: \(companyCode)") {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Theme.blueSolid)
+                        .padding(6)
+                        .background(Theme.blueSolid.opacity(0.10), in: Circle())
+                }
+            }
+            .sensoryFeedback(.success, trigger: copiedCode)
+        }
     }
 
     private var recentCollectionsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Últimos cobros recibidos")
-                    .font(.headline)
+                Text("Últimos movimientos")
+                    .font(Theme.font(17, weight: .bold, relativeTo: .headline))
                     .foregroundStyle(Theme.ink)
                 Spacer()
-                Button("Ver todos") { selectedTab = 2 }
+                Button("Ver todos") { withAnimation(.snappy) { selectedTab = "movements" } }
                     .font(.caption.weight(.bold))
                     .foregroundStyle(Theme.blueSolid)
             }
 
             let items = collectionsResponse?.collections ?? []
             if items.isEmpty {
-                Text("Aún no has recibido cobros de tus recaudadores.")
+                Text("Aún no tienes movimientos. Aparecerán aquí cuando tus recaudadores cobren.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 8)
             } else {
-                ForEach(items.prefix(5)) { col in
-                    collectionRow(col)
+                ForEach(Array(items.prefix(5).enumerated()), id: \.element.id) { idx, col in
+                    if idx > 0 { Divider() }
+                    collectionRow(col, framed: false)
                 }
             }
         }
-        .padding(16)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neoSurface(cornerRadius: 22)
+        .neoSurface(cornerRadius: 24)
     }
 
     // MARK: Tab 2 — Gestión de Recaudadores
@@ -1178,124 +963,196 @@ struct BusinessHomeView: View {
         }
     }
 
+    private func filterChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(Theme.font(13, weight: .semibold, relativeTo: .footnote))
+                .foregroundStyle(selected ? Color.white : Theme.ink)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(selected ? Theme.blueSolid : Theme.inkDeepSolid.opacity(0.07), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var countryFilterLabel: String {
+        switch countryFilter {
+        case "BR": return "🇧🇷 Brasil"
+        case "PE": return "🇵🇪 Perú"
+        case "CL": return "🇨🇱 Chile"
+        case "MX": return "🇲🇽 México"
+        default: return "Todos los países"
+        }
+    }
+
     private var collectionsTab: some View {
         NavigationStack {
             ZStack {
-                BrandBackground()
+                NeoCleanBackground()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Total acreditado en COP")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Movimientos")
+                                .font(Theme.font(30, weight: .extrabold, relativeTo: .largeTitle))
+                                .foregroundStyle(Theme.ink)
+                            Text("Cobros de tus recaudadores acreditados en COP.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Total acreditado")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                 Text(formatCop(collectionsResponse?.totalCopMinor ?? 0))
-                                    .font(.title2.weight(.heavy))
+                                    .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
                                     .foregroundStyle(Theme.spruce)
+                                    .monospacedDigit()
+                                    .minimumScaleFactor(0.6)
+                                    .lineLimit(1)
                             }
                             Spacer()
+                            Text("\(filteredCollections.count) movimientos")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Theme.blueSolid)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Theme.blueSolid.opacity(0.10), in: Capsule())
                         }
-                        .padding(16)
-                        .neoSurface(cornerRadius: 18)
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .neoSurface(cornerRadius: 24)
 
-                        HStack(spacing: 10) {
-                            Picker("País", selection: $countryFilter) {
-                                Text("Todos los países").tag("all")
-                                Text("🇧🇷 Brasil").tag("BR")
-                                Text("🇵🇪 Perú").tag("PE")
-                                Text("🇨🇱 Chile").tag("CL")
-                                Text("🇲🇽 México").tag("MX")
-                            }
-                            .pickerStyle(.menu)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 12))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                filterChip("Todos", selected: collectionStatusFilter == "all") { collectionStatusFilter = "all" }
+                                filterChip("Pagados", selected: collectionStatusFilter == "paid") { collectionStatusFilter = "paid" }
+                                filterChip("Por liquidar", selected: collectionStatusFilter == "pending_settlement") { collectionStatusFilter = "pending_settlement" }
+                                filterChip("Pendientes", selected: collectionStatusFilter == "pending") { collectionStatusFilter = "pending" }
+                                filterChip("Vencidos", selected: collectionStatusFilter == "expired") { collectionStatusFilter = "expired" }
 
-                            Picker("Estado", selection: $collectionStatusFilter) {
-                                Text("Todos").tag("all")
-                                Text("Pagados").tag("paid")
-                                Text("Pend. liquidación").tag("pending_settlement")
-                                Text("Pendientes").tag("pending")
-                                Text("Vencidos").tag("expired")
+                                Menu {
+                                    Picker("País", selection: $countryFilter) {
+                                        Text("Todos los países").tag("all")
+                                        Text("🇧🇷 Brasil").tag("BR")
+                                        Text("🇵🇪 Perú").tag("PE")
+                                        Text("🇨🇱 Chile").tag("CL")
+                                        Text("🇲🇽 México").tag("MX")
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(countryFilterLabel)
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 10, weight: .bold))
+                                    }
+                                    .font(Theme.font(13, weight: .semibold, relativeTo: .footnote))
+                                    .foregroundStyle(countryFilter == "all" ? Theme.ink : Color.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .background(countryFilter == "all" ? Theme.inkDeepSolid.opacity(0.07) : Theme.blueSolid, in: Capsule())
+                                }
                             }
-                            .pickerStyle(.menu)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 12))
                         }
 
                         if filteredCollections.isEmpty {
-                            Text("No hay cobros para los filtros seleccionados.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 32)
+                            VStack(spacing: 10) {
+                                Image(systemName: "tray")
+                                    .font(.system(size: 30, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                                Text("No hay movimientos para los filtros seleccionados.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 36)
                         } else {
                             ForEach(filteredCollections) { col in
                                 collectionRow(col)
                             }
                         }
                     }
-                    .padding(20)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
                 }
+                .scrollIndicators(.hidden)
                 .refreshable { await loadAll() }
             }
-            .navigationTitle("Cobros recibidos")
+            .navigationBarHidden(true)
         }
     }
 
-    private func collectionRow(_ col: CollectorCollectionItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(flag(col.country)) \(col.collectorName)")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Theme.ink)
-                    Text(col.createdAt.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(formatCop(col.copAmountMinor))
-                        .font(.subheadline.weight(.heavy))
-                        .foregroundStyle(col.status == "paid" ? Theme.spruce : Theme.ink)
-                    Text("\(formatOriginal(col.originalAmountMinor, col.originalCurrency)) · Tasa \(String(format: "%.2f", col.appliedRate))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
+    @ViewBuilder
+    private func collectionRow(_ col: CollectorCollectionItem, framed: Bool = true) -> some View {
+        let content = HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "arrow.down.left")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(col.status == "paid" ? Theme.spruce : Theme.blueSolid)
+                .frame(width: 40, height: 40)
+                .background((col.status == "paid" ? Theme.spruce : Theme.blueSolid).opacity(0.12), in: Circle())
 
-            HStack {
-                pill(text: statusLabel(col.status), color: statusColor(col.status))
-                if let ref = col.endToEndId ?? col.depositSn {
-                    Text("Ref: \(ref)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if col.status == "pending_settlement" {
-                    Button("Reintentar") {
-                        Task { await retryCollection(col.id) }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(flag(col.country)) \(col.collectorName)")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(1)
+                        Text(col.createdAt.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.orange, in: .capsule)
+                    Spacer(minLength: 6)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("+ \(formatCop(col.copAmountMinor))")
+                            .font(.subheadline.weight(.heavy))
+                            .foregroundStyle(col.status == "paid" ? Theme.spruce : Theme.ink)
+                            .monospacedDigit()
+                        Text("\(formatOriginal(col.originalAmountMinor, col.originalCurrency)) · Tasa \(String(format: "%.2f", col.appliedRate))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-            }
 
-            if let reason = col.failureReason, !reason.isEmpty {
-                Text("Motivo: \(reason)")
-                    .font(.caption2)
-                    .foregroundStyle(.red)
+                HStack(spacing: 8) {
+                    pill(text: statusLabel(col.status), color: statusColor(col.status))
+                    if let ref = col.endToEndId ?? col.depositSn {
+                        Text("Ref: \(ref)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if col.status == "pending_settlement" {
+                        Button("Reintentar") {
+                            Task { await retryCollection(col.id) }
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.orange, in: .capsule)
+                    }
+                }
+
+                if let reason = col.failureReason, !reason.isEmpty {
+                    Text("Motivo: \(reason)")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.75), in: .rect(cornerRadius: 14))
+
+        if framed {
+            content
+                .padding(14)
+                .neoSurface(cornerRadius: 22)
+        } else {
+            content.padding(.vertical, 6)
+        }
     }
 
     // MARK: Sheets (Límites / Aprobación y Bloqueo)
@@ -1507,6 +1364,8 @@ struct BusinessHomeView: View {
             collectionsResponse = try await hist
             errorMessage = nil
         } catch {
+            // Una petición cancelada por SwiftUI (refresh, cambio de pestaña) no es un error real.
+            if error.isCancelledRequest { return }
             errorMessage = error.userMessage
         }
     }
@@ -1684,3 +1543,13 @@ private struct CollectorSelfieAvatarView: View {
     }
 }
 
+
+
+extension Error {
+    /// `true` si el error es una tarea/petición cancelada (p. ej. `NSURLErrorCancelled` = -999).
+    var isCancelledRequest: Bool {
+        if self is CancellationError { return true }
+        if let api = self as? APIError, case .network(let raw) = api { return raw == NSURLErrorCancelled }
+        return (self as? URLError)?.code == .cancelled
+    }
+}
