@@ -686,7 +686,7 @@ struct CollectorHomeView: View {
                 showQuestionnaireSheet = collector?.questionnaireCompleted != true
             }
         } catch {
-            errorMessage = error.userMessage
+            if !Self.isCancellation(error) { errorMessage = error.userMessage }
             await loadCollector()
         }
     }
@@ -1149,8 +1149,16 @@ struct CollectorHomeView: View {
             }
             errorMessage = nil
         } catch {
+            // Una tarea cancelada por SwiftUI (pull-to-refresh, cambio de pantalla) no es un error real.
+            if Self.isCancellation(error) { return }
             errorMessage = error.userMessage
         }
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let api = error as? APIError, case .network(let raw) = api { return raw == NSURLErrorCancelled }
+        return (error as? URLError)?.code == .cancelled
     }
 
     private func generatePix() async {
