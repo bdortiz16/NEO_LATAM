@@ -454,8 +454,88 @@ struct CollectorHomeView: View {
     @State private var selectedTab = "home"
     @State private var showAccountSheet = false
     @State private var showCompanySheet = false
+    @State private var showNotifications = false
+    @State private var notifLastRead: Date = .distantPast
+    @State private var notifSheetBaseline: Date = .distantPast
 
     private var isPt: Bool { (collector?.language ?? "es") == "pt" }
+
+    // MARK: Notificaciones (campana)
+
+    private var notificationItems: [NeoNotificationItem] {
+        guard let c = collector else { return [] }
+        var out: [NeoNotificationItem] = []
+        let company = c.companyName ?? (isPt ? "a empresa" : "la empresa")
+        switch c.linkStatus {
+        case "approved":
+            out.append(NeoNotificationItem(
+                id: "link-approved",
+                systemImage: "checkmark.seal.fill",
+                tint: Theme.spruce,
+                title: isPt ? "Você foi aprovado!" : "¡Fuiste aprobado!",
+                detail: isPt ? "\(company) aprovou você. Já pode gerar cobranças." : "\(company) te aprobó. Ya puedes generar cobros.",
+                date: c.approvedAt
+            ))
+        case "pending_approval":
+            out.append(NeoNotificationItem(
+                id: "link-pending",
+                systemImage: "clock.fill",
+                tint: .orange,
+                title: isPt ? "Aguardando aprovação" : "Esperando aprobación",
+                detail: isPt
+                    ? "\(company) precisa aprovar sua solicitação. Avisaremos quando acontecer."
+                    : "\(company) debe aprobar tu solicitud. Te avisaremos cuando lo haga.",
+                date: c.linkedAt
+            ))
+        case "blocked":
+            out.append(NeoNotificationItem(
+                id: "link-blocked",
+                systemImage: "hand.raised.fill",
+                tint: .red,
+                title: isPt ? "Acesso bloqueado" : "Acceso bloqueado",
+                detail: c.blockReason ?? (isPt ? "A empresa bloqueou seu acesso." : "La empresa bloqueó tu acceso."),
+                date: c.blockedAt
+            ))
+        default:
+            break
+        }
+        if (c.sumsubStatus ?? .notStarted) == .rejected {
+            out.append(NeoNotificationItem(
+                id: "kyc-rejected",
+                systemImage: "exclamationmark.shield.fill",
+                tint: .red,
+                title: isPt ? "Verificação rejeitada" : "Verificación rechazada",
+                detail: isPt ? "Revise seus dados na aba Conta e tente novamente." : "Revisa tus datos en la pestaña Cuenta y vuelve a intentarlo.",
+                date: nil,
+                actionable: true,
+                action: { showAccountSheet = true }
+            ))
+        }
+        for col in collections.prefix(12) where col.status == "paid" {
+            out.append(NeoNotificationItem(
+                id: "paid-\(col.id)",
+                systemImage: "arrow.down.left.circle.fill",
+                tint: Theme.spruce,
+                title: isPt ? "Cobrança recebida" : "Cobro acreditado",
+                detail: isPt ? "Seu Pix de \(formatBrl(col.originalAmountMinor)) foi pago." : "Tu Pix de \(formatBrl(col.originalAmountMinor)) fue pagado.",
+                date: col.paidAt ?? col.createdAt
+            ))
+        }
+        return out.sorted { a, b in
+            if a.actionable != b.actionable { return a.actionable }
+            return (a.date ?? .distantPast) > (b.date ?? .distantPast)
+        }
+    }
+
+    private var unreadNotifications: Int {
+        NeoNotificationStore.unreadCount(notificationItems, lastRead: notifLastRead)
+    }
+
+    private func openNotifications() {
+        notifSheetBaseline = notifLastRead
+        notifLastRead = NeoNotificationStore.markRead(for: app.user?.id ?? "")
+        showNotifications = true
+    }
 
     var body: some View {
         NavigationStack {
@@ -497,7 +577,27 @@ struct CollectorHomeView: View {
                 }
             }
             .navigationBarHidden(true)
-            .task { await loadCollector() }
+            .task {
+                notifLastRead = NeoNotificationStore.lastRead(for: app.user?.id ?? "")
+                await loadCollector()
+            }
+            // Mientras la empresa no apruebe, revisa cada 15 s para avisar en cuanto lo haga.
+            .task(id: collector?.linkStatus) {
+                guard collector?.linkStatus == "pending_approval" else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(15))
+                    if Task.isCancelled { break }
+                    await loadCollector()
+                }
+            }
+            .sheet(isPresented: $showNotifications) {
+                NeoNotificationsSheet(
+                    title: isPt ? "Notificações" : "Notificaciones",
+                    emptyText: isPt ? "Aqui você verá a aprovação da empresa e seus pagamentos." : "Aquí verás la aprobación de la empresa y tus pagos.",
+                    items: notificationItems,
+                    lastRead: notifSheetBaseline
+                ) { showNotifications = false }
+            }
             .task(id: activeCollection?.id) {
                 await pollActiveCollectionLoop()
             }
@@ -529,6 +629,13 @@ struct CollectorHomeView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            NeoHeaderCircleButton(
+                systemImage: unreadNotifications > 0 ? "bell.badge.fill" : "bell",
+                showsBadge: unreadNotifications > 0,
+                accessibility: "Notificaciones"
+            ) {
+                openNotifications()
+            }
         }
     }
 

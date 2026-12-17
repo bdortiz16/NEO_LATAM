@@ -142,6 +142,37 @@ export class PushNotificationService {
     );
   }
 
+  /**
+   * Push genérico (best-effort) a todos los dispositivos activos de un usuario.
+   * Lo usan Empresas y Recaudadores (solicitud de vínculo, aprobación, bloqueo…).
+   */
+  async notifyUser(
+    userId: string,
+    title: string,
+    body: string,
+    type: string,
+    collapseId: string,
+    extra: Record<string, string> = {},
+  ): Promise<void> {
+    if (!this.isApnsConfigured) return;
+    const devices = (await this.d.repos.devices.listByUser(userId)).filter(
+      (dev) => !dev.revokedAt && Boolean(dev.pushToken),
+    );
+    if (devices.length === 0) return;
+    const payload = JSON.stringify({
+      aps: { alert: { title, body }, sound: 'default' },
+      type,
+      ...extra,
+    });
+    await Promise.all(
+      devices.map((dev) =>
+        this.sendApns(dev.pushToken!, dev.pushEnvironment ?? 'production', payload, collapseId).catch((err) => {
+          this.d.logger.warn({ err: (err as Error).message, deviceId: dev.id, type }, 'APNs user push failed');
+        }),
+      ),
+    );
+  }
+
   private sendApns(
     deviceToken: string,
     environment: 'sandbox' | 'production',

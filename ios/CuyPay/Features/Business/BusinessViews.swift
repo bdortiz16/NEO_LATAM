@@ -310,6 +310,9 @@ struct BusinessHomeView: View {
     @State private var frontPocket: String = "white"
 
     @State private var showReceiveSheet = false
+    @State private var showNotifications = false
+    @State private var notifLastRead: Date = .distantPast
+    @State private var notifSheetBaseline: Date = .distantPast
     @State private var showBrebTransferSheet = false
     @State private var showRecaudoDispersionSheet = false
     @State private var showLogoutConfirm = false
@@ -344,7 +347,26 @@ struct BusinessHomeView: View {
             }
         }
         .tint(Theme.blueSolid)
-        .task { await loadAll() }
+        .task {
+            notifLastRead = NeoNotificationStore.lastRead(for: app.user?.id ?? "")
+            await loadAll()
+        }
+        // Refresco periódico para que lleguen solicitudes de recaudadores y cobros sin tener que cerrar la app.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                if Task.isCancelled { break }
+                await loadAll()
+            }
+        }
+        .sheet(isPresented: $showNotifications) {
+            NeoNotificationsSheet(
+                title: "Notificaciones",
+                emptyText: "Aquí verás solicitudes de recaudadores, cobros y avisos de tu empresa.",
+                items: notificationItems,
+                lastRead: notifSheetBaseline
+            ) { showNotifications = false }
+        }
         .alert("¿Salir de tu cuenta?", isPresented: $showLogoutConfirm) {
             Button("Cancelar", role: .cancel) {}
             Button("Salir", role: .destructive) {
@@ -418,6 +440,72 @@ struct BusinessHomeView: View {
                     }
             }
         }
+    }
+
+    // MARK: Notificaciones (campana)
+
+    private var notificationItems: [NeoNotificationItem] {
+        var out: [NeoNotificationItem] = []
+        for col in collectors where col.linkStatus == "pending_approval" {
+            let name = "\(col.firstName) \(col.lastName)".trimmingCharacters(in: .whitespaces)
+            out.append(NeoNotificationItem(
+                id: "link-\(col.userId)",
+                systemImage: "person.badge.plus",
+                tint: .orange,
+                title: "Solicitud de recaudador",
+                detail: "\(flag(col.country)) \(name) quiere vincularse a tu empresa. Toca para revisar su identidad y aprobarlo.",
+                date: col.linkedAt,
+                actionable: true,
+                action: { openLimitsSheet(col, approving: true) }
+            ))
+        }
+        if needsBusinessVerification {
+            out.append(NeoNotificationItem(
+                id: "kyb",
+                systemImage: "exclamationmark.shield.fill",
+                tint: .orange,
+                title: "Completa la verificación de tu empresa",
+                detail: "Falta terminar el KYB o el origen de fondos para activar tu cuenta.",
+                date: nil,
+                actionable: true,
+                action: { showVerificationSheet = true }
+            ))
+        }
+        for col in (collectionsResponse?.collections ?? []).prefix(12) {
+            if col.status == "paid" {
+                out.append(NeoNotificationItem(
+                    id: "paid-\(col.id)",
+                    systemImage: "arrow.down.left.circle.fill",
+                    tint: Theme.spruce,
+                    title: "Cobro recibido",
+                    detail: "\(col.collectorName) cobró y se acreditaron \(formatCop(col.copAmountMinor)).",
+                    date: col.paidAt ?? col.createdAt
+                ))
+            } else if col.status == "pending_settlement" {
+                out.append(NeoNotificationItem(
+                    id: "pending-\(col.id)",
+                    systemImage: "clock.badge.exclamationmark.fill",
+                    tint: .orange,
+                    title: "Cobro por liquidar",
+                    detail: "\(col.collectorName): \(formatCop(col.copAmountMinor)) están pendientes de liquidación.",
+                    date: col.createdAt
+                ))
+            }
+        }
+        return out.sorted { a, b in
+            if a.actionable != b.actionable { return a.actionable }
+            return (a.date ?? .distantPast) > (b.date ?? .distantPast)
+        }
+    }
+
+    private var unreadNotifications: Int {
+        NeoNotificationStore.unreadCount(notificationItems, lastRead: notifLastRead)
+    }
+
+    private func openNotifications() {
+        notifSheetBaseline = notifLastRead
+        notifLastRead = NeoNotificationStore.markRead(for: app.user?.id ?? "")
+        showNotifications = true
     }
 
     // MARK: Enviar / Recibir
@@ -757,6 +845,13 @@ struct BusinessHomeView: View {
                         text: st == "approved" ? "Activa" : "En revisión",
                         color: st == "approved" ? Theme.spruce : .orange
                     )
+                }
+                NeoHeaderCircleButton(
+                    systemImage: unreadNotifications > 0 ? "bell.badge.fill" : "bell",
+                    showsBadge: unreadNotifications > 0,
+                    accessibility: "Notificaciones"
+                ) {
+                    openNotifications()
                 }
                 NeoHeaderCircleButton(systemImage: "rectangle.portrait.and.arrow.right", accessibility: "Salir") {
                     showLogoutConfirm = true

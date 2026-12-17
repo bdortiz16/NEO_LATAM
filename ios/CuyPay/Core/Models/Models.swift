@@ -1454,6 +1454,10 @@ struct CollectorMeResponse: Codable, Hashable, Sendable {
     var blockReason: String?
     var limitPerCollectionMinor: Int64?
     var limitDailyMinor: Int64?
+    /// Fechas del vínculo con la empresa (para las notificaciones dentro de la app).
+    var linkedAt: Date?
+    var approvedAt: Date?
+    var blockedAt: Date?
     /// Registro por pasos: correo confirmado / identidad iniciada / falta CPF-CNPJ para Foxbit.
     var emailVerified: Bool?
     var identityStarted: Bool?

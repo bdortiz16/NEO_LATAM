@@ -1160,6 +1160,18 @@ export class CollectorService {
       { collectorId: user.id, companyId: company.companyId, companyName: company.legalName },
     );
 
+    // Aviso push a la Empresa: hay un recaudador esperando aprobación (best-effort).
+    void this.push
+      .notifyUser(
+        company.companyId,
+        'Nueva solicitud de recaudador',
+        `${user.firstName} ${user.lastName} quiere vincularse a tu empresa. Revisa su identidad y apruébalo.`,
+        'collector.link_requested',
+        `collector-link-${user.id}`,
+        { collectorId: user.id },
+      )
+      .catch((err) => this.d.logger.warn({ err, collectorId: user.id }, 'push link request failed'));
+
     return this.presentCollectorMe(user);
   }
 
@@ -1308,6 +1320,19 @@ export class CollectorService {
       },
     );
 
+    const ptApproved = collectorUser.collector.language === 'pt';
+    void this.push
+      .notifyUser(
+        collectorUser.id,
+        ptApproved ? 'Você foi aprovado!' : '¡Fuiste aprobado!',
+        ptApproved
+          ? `${businessUser.business?.legalName ?? 'A empresa'} aprovou você. Já pode gerar cobranças.`
+          : `${businessUser.business?.legalName ?? 'La empresa'} te aprobó. Ya puedes generar cobros.`,
+        'collector.approved',
+        `collector-approved-${collectorUser.id}`,
+      )
+      .catch((err) => this.d.logger.warn({ err, collectorId: collectorUser.id }, 'push approve failed'));
+
     return this.presentCollectorMe(collectorUser);
   }
 
@@ -1339,6 +1364,18 @@ export class CollectorService {
       { linkStatus: prevStatus },
       { linkStatus: 'blocked', blockReason: collectorUser.collector.blockReason },
     );
+
+    const ptBlocked = collectorUser.collector.language === 'pt';
+    void this.push
+      .notifyUser(
+        collectorUser.id,
+        ptBlocked ? 'Acesso bloqueado' : 'Acceso bloqueado',
+        collectorUser.collector.blockReason ??
+          (ptBlocked ? 'A empresa bloqueou seu acesso.' : 'La empresa bloqueó tu acceso.'),
+        'collector.blocked',
+        `collector-blocked-${collectorUser.id}`,
+      )
+      .catch((err) => this.d.logger.warn({ err, collectorId: collectorUser.id }, 'push block failed'));
 
     return this.presentCollectorMe(collectorUser);
   }
