@@ -638,7 +638,8 @@ struct CollectorHomeView: View {
                     openNotifications()
                 }
             }
-            if let c = collector {
+            // En Movimientos no se muestra el cuadro de la empresa.
+            if let c = collector, selectedTab != "movements" {
                 companyTile(c)
             }
         }
