@@ -668,7 +668,7 @@ struct BusinessSendWizardView: View {
             VStack(spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("$")
-                        .font(Theme.font(34, weight: .heavy, relativeTo: .largeTitle))
+                        .font(Theme.font(34, weight: .extrabold, relativeTo: .largeTitle))
                         .foregroundStyle(Theme.blueSolid)
                     TextField("0", text: $amountText)
                         .keyboardType(.numberPad)
