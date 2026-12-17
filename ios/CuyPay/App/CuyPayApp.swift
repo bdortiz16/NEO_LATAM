@@ -112,17 +112,20 @@ struct SplashView: View {
 /// Fondo claro y limpio compartido por la cubierta de privacidad y el bloqueo.
 private struct NeoLockBackdrop: View {
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color.white, Color(red: 233 / 255, green: 237 / 255, blue: 252 / 255)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+        // El resplandor va en `overlay` para que NO amplíe el ancho del contenedor
+        // (antes un círculo de 520 pt hacía que el botón se saliera de la pantalla).
+        LinearGradient(
+            colors: [Color.white, Color(red: 233 / 255, green: 237 / 255, blue: 252 / 255)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .overlay {
             Circle()
                 .fill(RadialGradient(colors: [Theme.blueSolid.opacity(0.10), .clear], center: .center, startRadius: 10, endRadius: 260))
                 .frame(width: 520, height: 520)
                 .offset(y: -30)
         }
+        .clipped()
         .ignoresSafeArea()
     }
 }
@@ -135,8 +138,7 @@ struct PrivacyCoverView: View {
 
             VStack(spacing: 18) {
                 NeoLogo(size: 34)
-                NeoPadlock(isUnlocked: false, size: 104, idleAnimation: false)
-                    .frame(height: 150)
+                NeoLockOrb(isUnlocked: false, size: 120, idleAnimation: false)
 
                 HStack(spacing: 7) {
                     Image(systemName: "checkmark.shield.fill")
@@ -169,8 +171,7 @@ struct LockView: View {
                 Spacer()
                 NeoLogo(size: 30)
 
-                NeoPadlock(isUnlocked: app.isUnlocking, size: 132)
-                    .frame(height: 190)
+                NeoLockOrb(isUnlocked: app.isUnlocking, size: 160)
 
                 VStack(spacing: 8) {
                     Text(LocalizedStringKey(app.isUnlocking ? "¡Bienvenido de nuevo!" : "Neo está bloqueado"))
@@ -219,6 +220,7 @@ struct LockView: View {
                 }
             }
             .padding(24)
+            .frame(maxWidth: .infinity)
         }
         .sensoryFeedback(.success, trigger: app.isUnlocking) { _, new in new }
         .sheet(isPresented: $showPasswordLogin) {

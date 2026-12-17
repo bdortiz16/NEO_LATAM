@@ -101,6 +101,9 @@ final class AppModel {
     var isLocked = false
     /// Reproduce la animación del candado (arco que gira) antes de quitar el bloqueo.
     var isUnlocking = false
+    /// `true` mientras el diálogo de Face ID está abierto: el sistema pone la escena en `inactive`/`active`
+    /// y eso NO debe re‑disparar el desbloqueo ni tapar la pantalla con la cubierta de privacidad.
+    private var isAuthenticating = false
     private var backgroundedAt: Date?
     var autoLockSeconds: TimeInterval {
         guard UserDefaults.standard.object(forKey: Self.autoLockKey) != nil else { return 60 }
@@ -482,7 +485,7 @@ final class AppModel {
             }
             backgroundedAt = nil
             withAnimation(.easeOut(duration: 0.2)) { isPrivacyCoverVisible = false }
-            if isLocked {
+            if isLocked && !isAuthenticating && !isUnlocking {
                 Task { await unlock() }
             } else if route == .main {
                 Task {
@@ -491,7 +494,7 @@ final class AppModel {
                 }
             }
         case .inactive:
-            isPrivacyCoverVisible = true
+            if !isAuthenticating { isPrivacyCoverVisible = true }
         case .background:
             isPrivacyCoverVisible = true
             if backgroundedAt == nil { backgroundedAt = Date() }
@@ -504,8 +507,11 @@ final class AppModel {
     }
 
     func unlock() async {
-        guard !isUnlocking else { return }
+        guard !isUnlocking, !isAuthenticating else { return }
+        isAuthenticating = true
         let ok = await BiometricAuthenticator.authenticate(reason: String(localized: "Desbloquea Neo"))
+        isAuthenticating = false
+        withAnimation(.easeOut(duration: 0.2)) { isPrivacyCoverVisible = false }
         if ok {
             isUnlocking = true
             // Deja correr la animación del candado antes de mostrar la app.

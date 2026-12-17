@@ -854,14 +854,10 @@ struct BusinessBeneficiariesView: View {
                             Text("Aún no tienes beneficiarios")
                                 .font(.headline)
                                 .foregroundStyle(Theme.ink)
-                            Text("Inscribe una llave Bre-B o una cuenta bancaria para enviar dinero rápido y seguro.")
+                            Text("Toca «Nuevo» para inscribir una llave Bre-B o una cuenta bancaria y enviar dinero rápido y seguro.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
-                            PrimaryButton(title: "Inscribir beneficiario", systemImage: "person.badge.plus") {
-                                errorMessage = nil
-                                showForm = true
-                            }
                         }
                         .padding(22)
                         .frame(maxWidth: .infinity)
