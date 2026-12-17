@@ -143,6 +143,13 @@ export interface LiveSumsubOptions {
   fetchImpl?: typeof fetch;
 }
 
+/** Sumsub exige ISO 3166-1 alpha-3 (BRA, PER, COL...). */
+const ALPHA2_TO_3: Record<string, string> = { CO: 'COL', BR: 'BRA', PE: 'PER', MX: 'MEX', AR: 'ARG', CL: 'CHL', EC: 'ECU', US: 'USA' };
+function toAlpha3(country: string): string {
+  const c = country.trim().toUpperCase();
+  return c.length === 2 ? (ALPHA2_TO_3[c] ?? c) : c;
+}
+
 export class LiveSumsubProvider implements KycProvider {
   private readonly fetchImpl: typeof fetch;
   constructor(private readonly opts: LiveSumsubOptions) {
@@ -200,7 +207,7 @@ export class LiveSumsubProvider implements KycProvider {
     const cleanFirst = input.firstName.trim();
     const cleanLast = input.lastName.trim();
     const fixedInfo: Record<string, string> = {
-      country: input.country === 'CO' ? 'COL' : input.country,
+      country: toAlpha3(input.country),
     };
     if (cleanFirst && cleanFirst.toLowerCase() !== 'usuario') fixedInfo.firstName = cleanFirst;
     if (cleanLast && cleanLast.toLowerCase() !== 'cuypay') fixedInfo.lastName = cleanLast;
