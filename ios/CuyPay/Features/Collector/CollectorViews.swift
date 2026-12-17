@@ -453,7 +453,6 @@ struct CollectorHomeView: View {
     @State private var hideTotals = false
     @State private var selectedTab = "home"
     @State private var showAccountSheet = false
-    @State private var showVerificationSheet = false
     @State private var showCompanySheet = false
 
     private var isPt: Bool { (collector?.language ?? "es") == "pt" }
@@ -466,7 +465,7 @@ struct CollectorHomeView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         headerBar
 
-                        if let errorMessage, !showVerificationSheet {
+                        if let errorMessage, !showAccountSheet {
                             ErrorBanner(message: errorMessage)
                         }
 
@@ -491,7 +490,6 @@ struct CollectorHomeView: View {
                 .safeAreaInset(edge: .bottom) {
                     NeoFloatingTabBar(items: tabItems, selectedID: selectedTab) { item in
                         switch item.id {
-                        case "verification": showVerificationSheet = true
                         case "account": showAccountSheet = true
                         default: withAnimation(.snappy) { selectedTab = item.id }
                         }
@@ -502,9 +500,6 @@ struct CollectorHomeView: View {
             .task { await loadCollector() }
             .task(id: activeCollection?.id) {
                 await pollActiveCollectionLoop()
-            }
-            .sheet(isPresented: $showVerificationSheet) {
-                verificationSheet
             }
             .sheet(isPresented: $showCompanySheet) {
                 companySheet
@@ -521,7 +516,6 @@ struct CollectorHomeView: View {
         [
             NeoTabItem(id: "home", systemImage: "house.fill", label: "Inicio"),
             NeoTabItem(id: "movements", systemImage: "list.bullet.rectangle.fill", label: "Movimientos"),
-            NeoTabItem(id: "verification", systemImage: "person.badge.shield.checkmark.fill", label: "Verificación"),
             NeoTabItem(id: "account", systemImage: "person.crop.circle.fill", label: "Cuenta"),
         ]
     }
@@ -577,7 +571,7 @@ struct CollectorHomeView: View {
                     ? (isPt ? "Identidade verificada" : "Identidad verificada")
                     : (started ? (isPt ? "Em análise ou incompleta" : "En revisión o incompleta") : (isPt ? "Pessoa ou empresa" : "Persona o empresa")),
                 status: identityApproved ? .done : (identityRejected ? .failed : (started ? .pending : .todo))
-            ) { showVerificationSheet = true }
+            ) { showAccountSheet = true }
 
             Divider().padding(.leading, 56)
 
@@ -683,7 +677,7 @@ struct CollectorHomeView: View {
                     withAnimation(.snappy) { selectedTab = "movements" }
                 }
                 NeoRoundAction(title: "Verificación", systemImage: "person.badge.shield.checkmark") {
-                    showVerificationSheet = true
+                    showAccountSheet = true
                 }
                 NeoRoundAction(title: "Empresa", systemImage: "building.2") {
                     showCompanySheet = true
@@ -718,58 +712,7 @@ struct CollectorHomeView: View {
         }
     }
 
-    // MARK: Ventana «Verificación» (datos de la persona o empresa)
-
-    private var verificationSheet: some View {
-        NavigationStack {
-            ZStack {
-                NeoCleanBackground()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let errorMessage {
-                            ErrorBanner(message: errorMessage)
-                        }
-                        if let c = collector {
-                            verificationDataCard(c)
-                            kycCard(c)
-                        } else {
-                            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
-                        }
-                    }
-                    .padding(Theme.horizontalPadding)
-                }
-                .scrollIndicators(.hidden)
-            }
-            .navigationTitle(isPt ? "Verificação" : "Verificación")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    CloseToolbarButton { showVerificationSheet = false }
-                }
-            }
-            // Las hojas de identidad/cuestionario cuelgan de esta ventana para poder abrirse encima.
-            .sheet(isPresented: $showIdentitySheet) {
-                IdentityTypeSheet(isPt: isPt, errorMessage: errorMessage) { entityType in
-                    await startSumsubVerification(entityType: entityType, closeSheetFirst: true)
-                }
-                .presentationDetents([.large])
-            }
-            .sheet(isPresented: $showQuestionnaireSheet) {
-                if let c = collector {
-                    SourceOfFundsSheet(
-                        isCompany: c.entityType == "company",
-                        isPt: isPt,
-                        needsTaxId: c.needsTaxId == true,
-                        isBrazil: c.country == "BR"
-                    ) { req in
-                        let updated = try await app.api.submitCollectorQuestionnaire(req)
-                        collector = updated
-                    }
-                }
-            }
-        }
-        .presentationDragIndicator(.visible)
-    }
+    // MARK: Datos de verificación (dentro de la ventana «Cuenta»)
 
     private func verificationDataCard(_ c: CollectorMeResponse) -> some View {
         let isCompany = c.entityType == "company"
@@ -884,6 +827,9 @@ struct CollectorHomeView: View {
                 NeoCleanBackground()
                 ScrollView {
                     VStack(spacing: 16) {
+                        if let errorMessage {
+                            ErrorBanner(message: errorMessage)
+                        }
                         if let c = collector {
                             VStack(spacing: 10) {
                                 AvatarView(
@@ -908,6 +854,9 @@ struct CollectorHomeView: View {
                             .frame(maxWidth: .infinity)
                             .padding(20)
                             .neoSurface(cornerRadius: Theme.cardRadius)
+
+                            verificationDataCard(c)
+                            kycCard(c)
 
                             VStack(alignment: .leading, spacing: 10) {
                                 Text(isPt ? "Idioma" : "Idioma")
@@ -958,6 +907,26 @@ struct CollectorHomeView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     CloseToolbarButton { showAccountSheet = false }
+                }
+            }
+            // Las hojas de identidad/cuestionario cuelgan de esta ventana para poder abrirse encima.
+            .sheet(isPresented: $showIdentitySheet) {
+                IdentityTypeSheet(isPt: isPt, errorMessage: errorMessage) { entityType in
+                    await startSumsubVerification(entityType: entityType, closeSheetFirst: true)
+                }
+                .presentationDetents([.large])
+            }
+            .sheet(isPresented: $showQuestionnaireSheet) {
+                if let c = collector {
+                    SourceOfFundsSheet(
+                        isCompany: c.entityType == "company",
+                        isPt: isPt,
+                        needsTaxId: c.needsTaxId == true,
+                        isBrazil: c.country == "BR"
+                    ) { req in
+                        let updated = try await app.api.submitCollectorQuestionnaire(req)
+                        collector = updated
+                    }
                 }
             }
         }
