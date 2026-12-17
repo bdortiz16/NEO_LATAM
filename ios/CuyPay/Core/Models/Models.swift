@@ -1458,6 +1458,17 @@ struct CollectorMeResponse: Codable, Hashable, Sendable {
     var emailVerified: Bool?
     var identityStarted: Bool?
     var needsTaxId: Bool?
+    /// Datos para la ventana «Verificación» (CPF/CNPJ enmascarado).
+    var taxIdMasked: String?
+    var birthDate: String?
+    var companyTradeName: String?
+    var addressLine: String?
+    var occupation: String?
+    var sourceOfFunds: String?
+    var monthlyIncomeRange: String?
+    var isPep: Bool?
+    var isUsPerson: Bool?
+    var beneficialOwnersCount: Int?
     var permissions: CollectorPermissions
 }
 

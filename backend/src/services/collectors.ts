@@ -77,6 +77,22 @@ export interface RegisterCollectorInput {
   devicePublicKey?: string;
 }
 
+/** CPF/CNPJ visible solo en sus últimos 3 dígitos. */
+function maskTaxId(raw: string | null | undefined): string | null {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  if (digits.length < 4) return null;
+  return `${'•'.repeat(digits.length - 3)}${digits.slice(-3)}`;
+}
+
+function formatCollectorAddress(a: CollectorProfile['address'] | undefined): string | null {
+  if (!a) return null;
+  const line1 = [a.street, a.number].filter(Boolean).join(', ');
+  const line2 = [a.complement, a.neighborhood].filter(Boolean).join(' · ');
+  const line3 = [a.city, a.state].filter(Boolean).join(' - ');
+  const out = [line1, line2, line3, a.zipCode].filter((x) => x && String(x).trim()).join(' · ');
+  return out || null;
+}
+
 export interface CollectorMeView {
   userId: string;
   firstName: string;
@@ -114,6 +130,17 @@ export interface CollectorMeView {
   identityStarted: boolean;
   /** Falta CPF/CNPJ para crear la cuenta en Foxbit (Sumsub no lo entregó). */
   needsTaxId: boolean;
+  /** Datos de la persona/empresa para la ventana «Verificación» (CPF/CNPJ enmascarado). */
+  taxIdMasked: string | null;
+  birthDate: string | null;
+  companyTradeName: string | null;
+  addressLine: string | null;
+  occupation: string | null;
+  sourceOfFunds: string | null;
+  monthlyIncomeRange: string | null;
+  isPep: boolean | null;
+  isUsPerson: boolean | null;
+  beneficialOwnersCount: number;
   permissions: {
     canCollect: boolean;
     canTransfer: false;
@@ -622,6 +649,16 @@ export class CollectorService {
       emailVerified: !c.emailPending,
       identityStarted: Boolean(c.sumsubApplicantId),
       needsTaxId: this.needsTaxId(c),
+      taxIdMasked: maskTaxId(c.taxIdNumber),
+      birthDate: c.birthDate?.trim() ? c.birthDate : null,
+      companyTradeName: c.companyTradeName ?? null,
+      addressLine: formatCollectorAddress(c.address),
+      occupation: c.questionnaire?.occupationOrActivity ?? null,
+      sourceOfFunds: c.questionnaire?.sourceOfFunds ?? null,
+      monthlyIncomeRange: c.questionnaire?.monthlyIncomeOrRevenueRange ?? null,
+      isPep: c.questionnaire ? c.questionnaire.isPep : null,
+      isUsPerson: c.questionnaire ? c.questionnaire.isUsPerson : null,
+      beneficialOwnersCount: c.questionnaire?.beneficialOwners?.length ?? 0,
       permissions: {
         canCollect,
         canTransfer: false,

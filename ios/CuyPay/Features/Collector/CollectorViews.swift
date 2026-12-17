@@ -452,7 +452,9 @@ struct CollectorHomeView: View {
     @State private var showIdentitySheet = false
     @State private var hideTotals = false
     @State private var selectedTab = "home"
-    @State private var showAccountDialog = false
+    @State private var showAccountSheet = false
+    @State private var showVerificationSheet = false
+    @State private var showCompanySheet = false
 
     private var isPt: Bool { (collector?.language ?? "es") == "pt" }
 
@@ -460,109 +462,68 @@ struct CollectorHomeView: View {
         NavigationStack {
             ZStack {
                 NeoCleanBackground()
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            headerBar
-                                .id("home")
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        headerBar
 
-                            if let errorMessage {
-                                ErrorBanner(message: errorMessage)
-                            }
-
-                            if isLoading && collector == nil {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 40)
-                            } else if let c = collector {
-                                if c.permissions.canCollect {
-                                    collectorBalanceCard(proxy: proxy)
-                                    pixGeneratorCard(c)
-                                        .id("collect")
-                                    collectorTotalsAndHistoryCard
-                                        .id("history")
-                                }
-                                kycCard(c)
-                                    .id("identity")
-                                companyLinkCard(c)
-                                    .id("company")
-                                if !c.permissions.canCollect {
-                                    collectionStatusCard(c)
-                                }
-                            }
+                        if let errorMessage, !showVerificationSheet {
+                            ErrorBanner(message: errorMessage)
                         }
-                        .padding(.horizontal, Theme.horizontalPadding)
-                        .padding(.top, 8)
-                        .padding(.bottom, 24)
-                    }
-                    .scrollIndicators(.hidden)
-                    .refreshable { await loadCollector() }
-                    .safeAreaInset(edge: .bottom) {
-                        NeoFloatingTabBar(
-                            items: tabItems,
-                            selectedID: selectedTab
-                        ) { item in
-                            if item.id == "account" {
-                                showAccountDialog = true
+
+                        if isLoading && collector == nil {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 40)
+                        } else if let c = collector {
+                            if selectedTab == "movements" {
+                                collectorMovementsContent(c)
                             } else {
-                                selectedTab = item.id
-                                withAnimation(.snappy) { proxy.scrollTo(item.id, anchor: .top) }
+                                collectorHomeContent(c)
                             }
                         }
                     }
+                    .padding(.horizontal, Theme.horizontalPadding)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
                 }
-            }
-            .confirmationDialog(
-                isPt ? "Minha conta" : "Mi cuenta",
-                isPresented: $showAccountDialog,
-                titleVisibility: .visible
-            ) {
-                Button(isPt ? "Trocar de conta" : "Cambiar de cuenta") {
-                    Task { await app.openAccountSwitcher() }
+                .scrollIndicators(.hidden)
+                .refreshable { await loadCollector() }
+                .safeAreaInset(edge: .bottom) {
+                    NeoFloatingTabBar(items: tabItems, selectedID: selectedTab) { item in
+                        switch item.id {
+                        case "verification": showVerificationSheet = true
+                        case "account": showAccountSheet = true
+                        default: withAnimation(.snappy) { selectedTab = item.id }
+                        }
+                    }
                 }
-                Button(isPt ? "Cerrar sesión" : "Cerrar sesión", role: .destructive) {
-                    Task { await app.logout() }
-                }
-                Button(isPt ? "Cancelar" : "Cancelar", role: .cancel) {}
             }
             .navigationBarHidden(true)
             .task { await loadCollector() }
             .task(id: activeCollection?.id) {
                 await pollActiveCollectionLoop()
             }
-            .sheet(isPresented: $showIdentitySheet) {
-                IdentityTypeSheet(isPt: isPt, errorMessage: errorMessage) { entityType in
-                    await startSumsubVerification(entityType: entityType, closeSheetFirst: true)
-                }
-                .presentationDetents([.large])
+            .sheet(isPresented: $showVerificationSheet) {
+                verificationSheet
             }
-            .sheet(isPresented: $showQuestionnaireSheet) {
-                if let c = collector {
-                    SourceOfFundsSheet(
-                        isCompany: c.entityType == "company",
-                        isPt: isPt,
-                        needsTaxId: c.needsTaxId == true,
-                        isBrazil: c.country == "BR"
-                    ) { req in
-                        let updated = try await app.api.submitCollectorQuestionnaire(req)
-                        collector = updated
-                    }
-                }
+            .sheet(isPresented: $showCompanySheet) {
+                companySheet
+            }
+            .sheet(isPresented: $showAccountSheet) {
+                accountSheet
             }
         }
     }
 
+    // MARK: Pestañas
+
     private var tabItems: [NeoTabItem] {
-        var items = [NeoTabItem(id: "home", systemImage: "house.fill", label: "Inicio")]
-        if collector?.permissions.canCollect == true {
-            items.append(NeoTabItem(id: "collect", systemImage: "qrcode", label: "Cobrar"))
-            items.append(NeoTabItem(id: "history", systemImage: "clock.arrow.circlepath", label: "Historial"))
-        } else {
-            items.append(NeoTabItem(id: "identity", systemImage: "person.badge.shield.checkmark.fill", label: "Identidad"))
-            items.append(NeoTabItem(id: "company", systemImage: "building.2.fill", label: "Empresa"))
-        }
-        items.append(NeoTabItem(id: "account", systemImage: "person.crop.circle.fill", label: "Cuenta"))
-        return items
+        [
+            NeoTabItem(id: "home", systemImage: "house.fill", label: "Inicio"),
+            NeoTabItem(id: "movements", systemImage: "list.bullet.rectangle.fill", label: "Movimientos"),
+            NeoTabItem(id: "verification", systemImage: "person.badge.shield.checkmark.fill", label: "Verificación"),
+            NeoTabItem(id: "account", systemImage: "person.crop.circle.fill", label: "Cuenta"),
+        ]
     }
 
     private var headerBar: some View {
@@ -574,29 +535,116 @@ struct CollectorHomeView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if let c = collector {
-                Button {
-                    let next = c.language == "pt" ? "es" : "pt"
-                    Task { await switchLanguage(next) }
-                } label: {
-                    Text(c.language.uppercased())
-                        .font(Theme.font(13, weight: .bold, relativeTo: .footnote))
-                        .foregroundStyle(Theme.ink)
-                        .frame(width: 46, height: 46)
-                        .background(Color.white, in: Circle())
-                        .overlay(Circle().strokeBorder(Theme.inkDeepSolid.opacity(0.05), lineWidth: 1))
-                        .shadow(color: Theme.inkDeepSolid.opacity(0.07), radius: 10, x: 0, y: 4)
-                }
-                .buttonStyle(.plain)
-            }
-            NeoHeaderCircleButton(systemImage: "person.2", accessibility: "Cambiar de cuenta") {
-                Task { await app.openAccountSwitcher() }
-            }
         }
     }
 
+    // MARK: Inicio
+
+    @ViewBuilder
+    private func collectorHomeContent(_ c: CollectorMeResponse) -> some View {
+        if c.permissions.canCollect {
+            collectorBalanceCard
+            pixGeneratorCard(c)
+        } else {
+            activationCard(c)
+        }
+    }
+
+    /// Una sola tarjeta con los pasos para activar los cobros (en vez de varias tarjetas juntas).
+    private func activationCard(_ c: CollectorMeResponse) -> some View {
+        let identityApproved = (c.sumsubStatus ?? .notStarted) == .approved || c.kycStatus == .approved
+        let identityRejected = (c.sumsubStatus ?? .notStarted) == .rejected
+        let started = c.identityStarted == true
+        let linked = c.linkStatus == "approved"
+        let linkPending = c.linkStatus == "pending_approval"
+
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(isPt ? "Ative seus recebimentos" : "Activa tus cobros")
+                .font(Theme.font(22, weight: .extrabold, relativeTo: .title2))
+                .foregroundStyle(Theme.ink)
+            Text(isPt
+                 ? "Complete estes passos, um de cada vez."
+                 : "Completa estos pasos, uno a la vez.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 10)
+
+            stepRow(
+                number: 1,
+                icon: "person.badge.shield.checkmark.fill",
+                title: isPt ? "Verificação de identidade" : "Verificación de identidad",
+                subtitle: identityApproved
+                    ? (isPt ? "Identidade verificada" : "Identidad verificada")
+                    : (started ? (isPt ? "Em análise ou incompleta" : "En revisión o incompleta") : (isPt ? "Pessoa ou empresa" : "Persona o empresa")),
+                status: identityApproved ? .done : (identityRejected ? .failed : (started ? .pending : .todo))
+            ) { showVerificationSheet = true }
+
+            Divider().padding(.leading, 56)
+
+            stepRow(
+                number: 2,
+                icon: "building.2.fill",
+                title: isPt ? "Empresa vinculada" : "Empresa vinculada",
+                subtitle: linked
+                    ? (c.companyName ?? "")
+                    : (linkPending ? (c.companyName ?? "") + (isPt ? " · aguardando aprovação" : " · esperando aprobación") : (isPt ? "Digite o código da empresa" : "Ingresa el código de la empresa")),
+                status: linked ? .done : (c.linkStatus == "blocked" ? .failed : (linkPending ? .pending : .todo))
+            ) { showCompanySheet = true }
+
+            Divider().padding(.leading, 56)
+
+            stepRow(
+                number: 3,
+                icon: "qrcode",
+                title: isPt ? "Cobranças PIX" : "Cobros PIX",
+                subtitle: isPt ? "Disponível ao concluir os passos 1 e 2" : "Disponible al completar los pasos 1 y 2",
+                status: .todo
+            ) {}
+            .disabled(true)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: Theme.cardRadius)
+    }
+
+    private enum StepState { case todo, pending, done, failed }
+
+    private func stepRow(number: Int, icon: String, title: String, subtitle: String, status: StepState, action: @escaping () -> Void) -> some View {
+        let color: Color = switch status {
+        case .done: Theme.spruce
+        case .failed: .red
+        case .pending: .orange
+        case .todo: Theme.blueSolid
+        }
+        return Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: status == .done ? "checkmark" : icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 42, height: 42)
+                    .background(color, in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(Theme.font(16, weight: .bold, relativeTo: .headline))
+                        .foregroundStyle(Theme.ink)
+                    Text(subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     /// Tarjeta de saldo estilo Neo: total recaudado + acciones circulares.
-    private func collectorBalanceCard(proxy: ScrollViewProxy) -> some View {
+    private var collectorBalanceCard: some View {
         let total = formatBrl(summary?.totalPaidMinor ?? 0)
         return VStack(alignment: .leading, spacing: 18) {
             HStack {
@@ -631,23 +679,312 @@ struct CollectorHomeView: View {
             }
 
             HStack(spacing: 12) {
-                NeoRoundAction(title: "Cobrar", systemImage: "qrcode") {
-                    selectedTab = "collect"
-                    withAnimation(.snappy) { proxy.scrollTo("collect", anchor: .top) }
+                NeoRoundAction(title: "Movimientos", systemImage: "list.bullet.rectangle") {
+                    withAnimation(.snappy) { selectedTab = "movements" }
                 }
-                NeoRoundAction(title: "Historial", systemImage: "clock.arrow.circlepath") {
-                    selectedTab = "history"
-                    withAnimation(.snappy) { proxy.scrollTo("history", anchor: .top) }
+                NeoRoundAction(title: "Verificación", systemImage: "person.badge.shield.checkmark") {
+                    showVerificationSheet = true
                 }
                 NeoRoundAction(title: "Empresa", systemImage: "building.2") {
-                    selectedTab = "company"
-                    withAnimation(.snappy) { proxy.scrollTo("company", anchor: .top) }
+                    showCompanySheet = true
                 }
             }
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neoSurface(cornerRadius: Theme.cardRadius)
+    }
+
+    // MARK: Movimientos
+
+    @ViewBuilder
+    private func collectorMovementsContent(_ c: CollectorMeResponse) -> some View {
+        if c.permissions.canCollect {
+            collectorTotalsAndHistoryCard
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(isPt ? "Histórico de cobranças" : "Historial de cobros")
+                    .font(Theme.font(17, weight: .extrabold, relativeTo: .headline))
+                    .foregroundStyle(Theme.ink)
+                Text(isPt
+                     ? "Seus recebimentos PIX aparecerão aqui quando sua conta estiver ativa."
+                     : "Tus cobros PIX aparecerán aquí cuando tu cuenta esté activa.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .neoSurface(cornerRadius: Theme.cardRadius)
+        }
+    }
+
+    // MARK: Ventana «Verificación» (datos de la persona o empresa)
+
+    private var verificationSheet: some View {
+        NavigationStack {
+            ZStack {
+                NeoCleanBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if let errorMessage {
+                            ErrorBanner(message: errorMessage)
+                        }
+                        if let c = collector {
+                            verificationDataCard(c)
+                            kycCard(c)
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
+                        }
+                    }
+                    .padding(Theme.horizontalPadding)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .navigationTitle(isPt ? "Verificação" : "Verificación")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    CloseToolbarButton { showVerificationSheet = false }
+                }
+            }
+            // Las hojas de identidad/cuestionario cuelgan de esta ventana para poder abrirse encima.
+            .sheet(isPresented: $showIdentitySheet) {
+                IdentityTypeSheet(isPt: isPt, errorMessage: errorMessage) { entityType in
+                    await startSumsubVerification(entityType: entityType, closeSheetFirst: true)
+                }
+                .presentationDetents([.large])
+            }
+            .sheet(isPresented: $showQuestionnaireSheet) {
+                if let c = collector {
+                    SourceOfFundsSheet(
+                        isCompany: c.entityType == "company",
+                        isPt: isPt,
+                        needsTaxId: c.needsTaxId == true,
+                        isBrazil: c.country == "BR"
+                    ) { req in
+                        let updated = try await app.api.submitCollectorQuestionnaire(req)
+                        collector = updated
+                    }
+                }
+            }
+        }
+        .presentationDragIndicator(.visible)
+    }
+
+    private func verificationDataCard(_ c: CollectorMeResponse) -> some View {
+        let isCompany = c.entityType == "company"
+        let started = c.identityStarted == true
+        let flag = c.country == "BR" ? "🇧🇷" : (c.country == "PE" ? "🇵🇪" : "🌎")
+        let countryName = c.country == "BR" ? "Brasil" : (c.country == "PE" ? "Perú" : c.country)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: isCompany ? "building.2.fill" : "person.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(Theme.blueSolid, in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(started
+                         ? (isCompany ? (isPt ? "Dados da empresa" : "Datos de la empresa") : (isPt ? "Dados da pessoa" : "Datos de la persona"))
+                         : (isPt ? "Seus dados" : "Tus datos"))
+                        .font(Theme.font(18, weight: .extrabold, relativeTo: .headline))
+                        .foregroundStyle(Theme.ink)
+                    Text(started
+                         ? (isCompany ? (isPt ? "Cadastro como empresa (KYB)" : "Registro como empresa (KYB)") : (isPt ? "Cadastro como pessoa (KYC)" : "Registro como persona (KYC)"))
+                         : (isPt ? "Escolha pessoa ou empresa para começar" : "Elige persona o empresa para comenzar"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            if isCompany && started {
+                dataRow(isPt ? "Razão social" : "Razón social", c.companyLegalName)
+                dataRow(isPt ? "Nome fantasia" : "Nombre comercial", c.companyTradeName)
+                dataRow(c.country == "BR" ? "CNPJ" : "RUC", c.taxIdMasked)
+                dataRow(isPt ? "Data de constituição" : "Fecha de constitución", c.birthDate)
+                dataRow(isPt ? "Representante" : "Representante", "\(c.firstName) \(c.lastName)".trimmingCharacters(in: .whitespaces))
+                dataRow(isPt ? "Sócios / beneficiários finais" : "Socios / beneficiarios finales", (c.beneficialOwnersCount ?? 0) > 0 ? "\(c.beneficialOwnersCount ?? 0)" : nil)
+            } else {
+                dataRow(isPt ? "Nome completo" : "Nombre completo", "\(c.firstName) \(c.lastName)".trimmingCharacters(in: .whitespaces))
+                if started {
+                    dataRow(c.country == "BR" ? "CPF" : (isPt ? "Documento" : "Documento"), c.taxIdMasked)
+                    dataRow(isPt ? "Data de nascimento" : "Fecha de nacimiento", c.birthDate)
+                }
+            }
+            dataRow(isPt ? "Endereço" : "Dirección", c.addressLine)
+            dataRow(isPt ? "E-mail" : "Correo", c.email)
+            dataRow(isPt ? "Telefone" : "Teléfono", c.phone)
+            dataRow(isPt ? "País" : "País", "\(flag) \(countryName)")
+
+            if c.questionnaireCompleted == true {
+                Divider()
+                dataRow(isPt ? "Atividade" : "Actividad", c.occupation)
+                dataRow(isPt ? "Origem dos fundos" : "Origen de fondos", c.sourceOfFunds)
+                dataRow(isCompany ? (isPt ? "Faturamento mensal" : "Facturación mensual") : (isPt ? "Renda mensal" : "Ingreso mensual"), c.monthlyIncomeRange)
+                dataRow(isPt ? "Pessoa politicamente exposta" : "Persona expuesta políticamente", c.isPep.map { $0 ? (isPt ? "Sim" : "Sí") : "No" })
+                dataRow(isPt ? "US Person" : "US Person", c.isUsPerson.map { $0 ? (isPt ? "Sim" : "Sí") : "No" })
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: Theme.cardRadius)
+    }
+
+    @ViewBuilder
+    private func dataRow(_ title: String, _ value: String?) -> some View {
+        if let value, !value.trimmingCharacters(in: .whitespaces).isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                Text(verbatim: value)
+                    .font(Theme.font(15, weight: .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(Theme.ink)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+    }
+
+    // MARK: Ventana «Empresa»
+
+    private var companySheet: some View {
+        NavigationStack {
+            ZStack {
+                NeoCleanBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if let c = collector {
+                            companyLinkCard(c)
+                        }
+                    }
+                    .padding(Theme.horizontalPadding)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .navigationTitle(isPt ? "Empresa" : "Empresa")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    CloseToolbarButton { showCompanySheet = false }
+                }
+            }
+        }
+        .presentationDragIndicator(.visible)
+    }
+
+    // MARK: Ventana «Cuenta» (cambiar de cuenta / cerrar sesión)
+
+    private var accountSheet: some View {
+        NavigationStack {
+            ZStack {
+                NeoCleanBackground()
+                ScrollView {
+                    VStack(spacing: 16) {
+                        if let c = collector {
+                            VStack(spacing: 10) {
+                                AvatarView(
+                                    initials: String("\(c.firstName.prefix(1))\(c.lastName.prefix(1))").uppercased(),
+                                    size: 76,
+                                    seed: c.userId,
+                                    solidBlue: true
+                                )
+                                Text(verbatim: "\(c.firstName) \(c.lastName)".trimmingCharacters(in: .whitespaces))
+                                    .font(Theme.font(20, weight: .extrabold, relativeTo: .title3))
+                                    .foregroundStyle(Theme.ink)
+                                Text(verbatim: c.email)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Text(isPt ? "Arrecadador" : "Recaudador")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(Theme.blueSolid)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(Theme.blueSolid.opacity(0.10), in: .capsule)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(20)
+                            .neoSurface(cornerRadius: Theme.cardRadius)
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(isPt ? "Idioma" : "Idioma")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Picker("", selection: Binding(
+                                    get: { c.language },
+                                    set: { newValue in Task { await switchLanguage(newValue) } }
+                                )) {
+                                    Text("Español").tag("es")
+                                    Text("Português").tag("pt")
+                                }
+                                .pickerStyle(.segmented)
+                            }
+                            .padding(18)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .neoSurface(cornerRadius: Theme.cardRadius)
+                        }
+
+                        VStack(spacing: 0) {
+                            accountAction(
+                                icon: "person.2.fill",
+                                title: isPt ? "Trocar de conta" : "Cambiar de cuenta",
+                                tint: Theme.blueSolid
+                            ) {
+                                showAccountSheet = false
+                                Task { await app.openAccountSwitcher() }
+                            }
+                            Divider().padding(.leading, 60)
+                            accountAction(
+                                icon: "rectangle.portrait.and.arrow.right",
+                                title: isPt ? "Sair" : "Cerrar sesión",
+                                tint: .red
+                            ) {
+                                showAccountSheet = false
+                                Task { await app.logout() }
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .neoSurface(cornerRadius: Theme.cardRadius)
+                    }
+                    .padding(Theme.horizontalPadding)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .navigationTitle(isPt ? "Minha conta" : "Mi cuenta")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    CloseToolbarButton { showAccountSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func accountAction(icon: String, title: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(tint, in: Circle())
+                Text(title)
+                    .font(Theme.font(16, weight: .bold, relativeTo: .headline))
+                    .foregroundStyle(tint == .red ? Color.red : Theme.ink)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func kycCard(_ c: CollectorMeResponse) -> some View {
@@ -795,7 +1132,7 @@ struct CollectorHomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label(
-                    isPt ? "2. Empresa vinculada" : "2. Empresa vinculada",
+                    isPt ? "Empresa vinculada" : "Empresa vinculada",
                     systemImage: "building.2.fill"
                 )
                 .font(.headline)

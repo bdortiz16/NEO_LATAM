@@ -1189,6 +1189,16 @@
           }
         }
       }
+    },
+    "Verificación": {
+      "localizations": {
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificação"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
