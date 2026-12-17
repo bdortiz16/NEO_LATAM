@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
+import { isIa2PayOrderPaid, normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
 import { presentTransaction } from '../domain/presenters.js';
 import type { PixKey, PixKeyType, PixOrder, Transaction, User } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
@@ -509,10 +509,11 @@ export class PixService {
         'ia2pay order status observed',
       );
     }
-    // El PIX ya está pagado cuando Ia2Pay marca «payment confirmed» (processing) o «completed»: acreditamos de inmediato.
-    if (nextStatus !== 'completed' && nextStatus !== 'processing') {
+    // Solo se acredita con un estado que confirma el pago (lista cerrada): «payment confirmed», «retrieving crypto» o «completed».
+    // Cualquier otro estado (incluso desconocido) NO acredita.
+    if (!isIa2PayOrderPaid(remote.status)) {
       // Si el usuario canceló localmente, mantenemos 'canceled' (un pago real llega por la rama de acreditación).
-      const shouldUpdate = order.status === 'canceled' ? false : nextStatus !== order.status;
+      const shouldUpdate = order.status === 'canceled' ? false : nextStatus !== order.status && nextStatus !== 'completed';
       if (shouldUpdate) {
         order.status = nextStatus;
         order.updatedAt = this.d.clock.now();

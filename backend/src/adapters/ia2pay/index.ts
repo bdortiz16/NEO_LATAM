@@ -37,35 +37,36 @@ export interface Ia2PayGateway {
   cancelOrder(orderId: string): Promise<Ia2PayOrder | null>;
 }
 
+const IA2PAY_COMPLETED = ['completed', 'complete', 'paid', 'finished', 'settled', 'closed', 'success', 'successful'];
 /**
- * Normaliza el estado textual de Ia2Pay a estados internos de Neo.
- * Ia2Pay documenta los estados «open → payment confirmed → completed» (más «retrieving crypto»):
- * «payment confirmed» ya significa que el PIX fue pagado, por eso cuenta como `processing`
- * (Neo acredita desde ahí, sin esperar la entrega final del USDT).
+ * Estados que SOLO existen cuando el PIX ya fue pagado (lista cerrada y exacta, nunca por coincidencia parcial):
+ * «payment confirmed» (documentado por Ia2Pay) y «retrieving crypto» (observado en órdenes reales ya pagadas).
  */
+const IA2PAY_PIX_PAID = ['payment_confirmed', 'payment_received', 'retrieving_crypto'];
+
+function ia2payKey(raw: string | null | undefined): string {
+  return (raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+}
+
+/** ¿Ia2Pay confirma que el PIX fue pagado? Coincidencia exacta: ante un estado desconocido NO se acredita. */
+export function isIa2PayOrderPaid(raw: string | null | undefined): boolean {
+  const s = ia2payKey(raw);
+  return IA2PAY_COMPLETED.includes(s) || IA2PAY_PIX_PAID.includes(s);
+}
+
+/** Normaliza el estado textual de Ia2Pay a estados internos de Neo (solo para mostrar; acreditar usa `isIa2PayOrderPaid`). */
 export function normalizeIa2PayOrderStatus(
   raw: string | null | undefined,
 ): 'open' | 'processing' | 'completed' | 'canceled' | 'expired' | 'failed' {
-  const s = (raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-  if (['completed', 'complete', 'paid', 'finished', 'settled', 'closed', 'success', 'successful', 'done'].includes(s)) {
-    return 'completed';
+  const s = ia2payKey(raw);
+  if (IA2PAY_COMPLETED.includes(s)) return 'completed';
+  if (IA2PAY_PIX_PAID.includes(s)) return 'processing';
+  if (s === 'processing' || s === 'confirming' || s === 'in_progress' || s === 'sending' || s.includes('retrieving') || s.includes('awaiting_crypto')) {
+    return 'processing';
   }
   if (s.includes('cancel')) return 'canceled';
   if (s.includes('expir')) return 'expired';
-  if (['failed', 'rejected', 'error', 'refunded'].includes(s) || s.startsWith('fail')) return 'failed';
-  if (
-    s.includes('confirm') ||
-    s.includes('processing') ||
-    s.includes('in_progress') ||
-    s.includes('sending') ||
-    s.includes('retriev') ||
-    s.includes('crypto') ||
-    s.includes('received') ||
-    s.includes('payment_made') ||
-    s.includes('paid')
-  ) {
-    return 'processing';
-  }
+  if (s === 'failed' || s === 'rejected' || s === 'error') return 'failed';
   return 'open';
 }
 

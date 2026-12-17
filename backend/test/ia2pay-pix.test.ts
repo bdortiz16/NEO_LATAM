@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { pino } from 'pino';
-import { LiveIa2PayGateway, MockIa2PayGateway, normalizeIa2PayOrderStatus, signIa2PayRequest } from '../src/adapters/ia2pay/index.js';
+import { LiveIa2PayGateway, MockIa2PayGateway, isIa2PayOrderPaid, normalizeIa2PayOrderStatus, signIa2PayRequest } from '../src/adapters/ia2pay/index.js';
 import { approveKyc, makeEnv, registerUser } from './helpers.js';
 
 describe('Ia2Pay Crypto API v2 · Recepción PIX (Neo Personas)', () => {
@@ -175,6 +175,33 @@ describe('Ia2Pay Crypto API v2 · Recepción PIX (Neo Personas)', () => {
       // Ya acreditada: el job no vuelve a acreditar
       env.clock.advance(20_000);
       expect(await env.container.services.pix.reconcilePendingOrders()).toBe(0);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('NUNCA acredita con estados de orden no pagada o desconocidos (solo lista cerrada de pago confirmado)', async () => {
+    for (const raw of ['Open', 'Awaiting Payment', 'Pending', 'Pending Confirmation', 'Waiting Payment Confirmation', 'Unpaid', 'Not Paid', 'Processing', 'Confirming', 'In Progress', 'Sending', 'Created', 'Unknown', '']) {
+      expect(isIa2PayOrderPaid(raw), raw).toBe(false);
+    }
+    for (const raw of ['Payment Confirmed', 'Retrieving Crypto', 'Completed']) expect(isIa2PayOrderPaid(raw), raw).toBe(true);
+
+    const env = await makeEnv();
+    const ia2pay = env.container.deps.ia2pay as MockIa2PayGateway;
+    try {
+      const client = await registerUser(env, { firstName: 'Mario', lastName: 'Gil' });
+      await approveKyc(env, client);
+      const order = (await client.call('POST', '/v1/pix/orders', { amountBrlMinor: 25000 })).body;
+      for (const st of ['Awaiting Payment', 'Pending Confirmation', 'Unpaid', 'Processing']) {
+        ia2pay.orders.get(order.providerOrderId)!.status = st;
+        const got = await client.call('GET', `/v1/pix/orders/${order.id}`);
+        expect(got.body.status, st).not.toBe('completed');
+        expect(await env.container.services.pix.reconcilePendingOrders()).toBe(0);
+        env.clock.advance(20_000);
+      }
+      const bal = await client.call('GET', '/v1/wallets');
+      const cop = (bal.body.items as Array<{ currency: string; availableMinor: number }>).find((w) => w.currency === 'COP');
+      expect(cop?.availableMinor ?? 0).toBe(0);
     } finally {
       await env.close();
     }

@@ -26,7 +26,7 @@ import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { LedgerService } from './ledger.js';
 import type { PushNotificationService } from './push.js';
 import { getFxSettings, getPixRouting, resolvePixProvider, type PixProviderId } from './runtime-config.js';
-import { normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
+import { isIa2PayOrderPaid, normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -1923,7 +1923,7 @@ export class CollectorService {
       const remote = await this.d.ia2pay.getOrder(col.providerRequestId);
       if (remote) {
         const st = normalizeIa2PayOrderStatus(remote.status);
-        if (st === 'completed' || st === 'processing') {
+        if (isIa2PayOrderPaid(remote.status)) {
           // «payment confirmed» ya implica PIX pagado: se acredita sin esperar la entrega final del USDT.
           await this.settlePaidCollection(col, { depositSn: remote.orderId, endToEndId: null });
         } else if (st === 'failed') {
