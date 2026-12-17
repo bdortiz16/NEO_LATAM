@@ -74,6 +74,9 @@ jobs:
           IA2PAY_API_KEY: ${{ secrets.IA2PAY_API_KEY }}
           IA2PAY_API_SECRET: ${{ secrets.IA2PAY_API_SECRET }}
           IA2PAY_WEBHOOK_SECRET: ${{ secrets.IA2PAY_WEBHOOK_SECRET }}
+          APNS_KEY_ID: ${{ secrets.APNS_KEY_ID }}
+          APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID || 'YRFDF3T7CQ' }}
+          APNS_PRIVATE_KEY: ${{ secrets.APNS_PRIVATE_KEY }}
           CULQI_BASE_URL: ${{ vars.CULQI_BASE_URL }}
           CULQI_PUBLIC_KEY: ${{ secrets.CULQI_PUBLIC_KEY }}
           CULQI_SECRET_KEY: ${{ secrets.CULQI_SECRET_KEY }}
@@ -151,6 +154,12 @@ jobs:
           fi
           if [ -n "$IA2PAY_WEBHOOK_SECRET" ]; then
             echo "IA2PAY_WEBHOOK_SECRET=$IA2PAY_WEBHOOK_SECRET" >> .env.runtime
+          fi
+          if [ -n "$APNS_KEY_ID" ] && [ -n "$APNS_PRIVATE_KEY" ]; then
+            echo "APNS_KEY_ID=$APNS_KEY_ID" >> .env.runtime
+            echo "APNS_TEAM_ID=$APNS_TEAM_ID" >> .env.runtime
+            # La llave .p8 (multilínea) se guarda en una sola línea con \n literales; push.ts la restaura.
+            echo "APNS_PRIVATE_KEY=$(printf '%s' "$APNS_PRIVATE_KEY" | awk 'BEGIN{ORS="\\n"}1')" >> .env.runtime
           fi
           if [ -n "$CULQI_BASE_URL" ]; then
             echo "CULQI_BASE_URL=$CULQI_BASE_URL" >> .env.runtime

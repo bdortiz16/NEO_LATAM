@@ -35,8 +35,15 @@ export class PushNotificationService {
     });
   }
 
+  private warnedNotConfigured = false;
+
   private get isApnsConfigured(): boolean {
-    return Boolean(this.d.config.APNS_KEY_ID && this.d.config.APNS_TEAM_ID && this.d.config.APNS_PRIVATE_KEY);
+    const ok = Boolean(this.d.config.APNS_KEY_ID && this.d.config.APNS_TEAM_ID && this.d.config.APNS_PRIVATE_KEY);
+    if (!ok && !this.warnedNotConfigured) {
+      this.warnedNotConfigured = true;
+      this.d.logger.warn('APNs NO configurado (APNS_KEY_ID/APNS_TEAM_ID/APNS_PRIVATE_KEY): no se envían notificaciones push con la app cerrada');
+    }
+    return ok;
   }
 
   private buildApnsJwt(): string {
@@ -51,7 +58,10 @@ export class PushNotificationService {
       JSON.stringify({ iss: this.d.config.APNS_TEAM_ID, iat: nowSec }),
     ).toString('base64url');
     const signingInput = `${header}.${claims}`;
-    const pem = this.d.config.APNS_PRIVATE_KEY!.replace(/\\n/g, '\n');
+    let raw = this.d.config.APNS_PRIVATE_KEY!.trim();
+    // Acepta el .p8 tal cual, con «\n» literales o codificado en base64.
+    if (!raw.includes('BEGIN')) raw = Buffer.from(raw, 'base64').toString('utf8');
+    const pem = raw.replace(/\\n/g, '\n');
     const key = createPrivateKey(pem);
     const sig = sign('sha256', Buffer.from(signingInput, 'utf8'), {
       key,
@@ -67,7 +77,10 @@ export class PushNotificationService {
     const devices = (await this.d.repos.devices.listByUser(txn.userId)).filter(
       (dev) => !dev.revokedAt && Boolean(dev.pushToken),
     );
-    if (devices.length === 0) return;
+    if (devices.length === 0) {
+      this.d.logger.info({ userId: txn.userId, txnId: txn.id }, 'push omitido: el usuario no tiene dispositivo con token APNs registrado');
+      return;
+    }
 
     const formattedAmount = formatCopAmount(txn.amountMinor);
     const senderTrimmed = txn.title.trim();
@@ -83,7 +96,10 @@ export class PushNotificationService {
       ? `Recibiste ${formattedAmount} de ${senderTrimmed} en tu cuenta Neo.`
       : `Recibiste ${formattedAmount} por Bre-B en tu cuenta Neo.`;
 
-    if (isSavingsMaturity) {
+    if (txn.providerRef?.startsWith('ia2pay:')) {
+      title = '¡PIX acreditado!';
+      body = `Tu pago PIX fue confirmado: ya tienes ${formattedAmount} disponibles en tu cuenta Neo.`;
+    } else if (isSavingsMaturity) {
       title = `¡Recibiste ${formattedAmount}!`;
       body = `Se reintegró tu Bolsillo de Ahorro (capital + intereses) por ${formattedAmount} en tu cuenta Neo.`;
     } else if (isLoanDisbursement) {
@@ -103,14 +119,14 @@ export class PushNotificationService {
 
     await Promise.all(
       devices.map((dev) =>
-        this.sendApns(dev.pushToken!, dev.pushEnvironment ?? 'production', payload, `deposit-${txn.id}`).catch(
-          (err) => {
+        this.sendApns(dev.pushToken!, dev.pushEnvironment ?? 'production', payload, `deposit-${txn.id}`)
+          .then(() => this.d.logger.info({ deviceId: dev.id, txnId: txn.id }, 'APNs push sent'))
+          .catch((err) => {
             this.d.logger.warn(
               { err: (err as Error).message, deviceId: dev.id, txnId: txn.id },
               'APNs push send failed',
             );
-          },
-        ),
+          }),
       ),
     );
   }

@@ -58,6 +58,11 @@ targets:
         # Team ID de Apple Developer (no es secreto).
         DEVELOPMENT_TEAM: YRFDF3T7CQ
         SUPPORTS_MACCATALYST: NO
+    entitlements:
+      path: CuyPay/Resources/CuyPay.entitlements
+      properties:
+        # Notificaciones push (APNs): sin esto el iPhone no recibe token y no llegan avisos con la app cerrada.
+        aps-environment: development
     info:
       path: CuyPay/Resources/Info.plist
       properties:
