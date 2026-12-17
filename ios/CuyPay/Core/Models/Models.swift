@@ -1454,6 +1454,10 @@ struct CollectorMeResponse: Codable, Hashable, Sendable {
     var blockReason: String?
     var limitPerCollectionMinor: Int64?
     var limitDailyMinor: Int64?
+    /// Registro por pasos: correo confirmado / identidad iniciada / falta CPF-CNPJ para Foxbit.
+    var emailVerified: Bool?
+    var identityStarted: Bool?
+    var needsTaxId: Bool?
     var permissions: CollectorPermissions
 }
 
@@ -1502,6 +1506,9 @@ struct SourceOfFundsRequest: Encodable, Sendable {
     var usPersonNumber: String?
     var sameTitularConfirmed: Bool
     var beneficialOwners: [BeneficialOwnerInput]?
+    /// CPF/CNPJ y fecha (AAAA-MM-DD) cuando Sumsub no los entregó (necesarios para Foxbit).
+    var taxIdNumber: String? = nil
+    var birthDate: String? = nil
 }
 
 struct QuestionnaireSubmitResponse: Codable, Hashable, Sendable {
@@ -1533,6 +1540,32 @@ struct RegisterCollectorResponse: Codable, Sendable {
             user: user
         )
     }
+}
+
+/// Registro de Recaudador por pasos: país + correo + contraseña → OTP al correo.
+struct CollectorSignupRequest: Encodable, Sendable {
+    var email: String
+    var password: String
+    var country: String
+    var language: String
+}
+
+struct CollectorSignupVerifyRequest: Encodable, Sendable {
+    var otpId: String
+    var code: String
+    var deviceName: String?
+}
+
+/// «Verificar identidad»: Persona (`individual`) o Empresa (`company`) → token del SDK de Sumsub.
+struct CollectorIdentityStartRequest: Encodable, Sendable {
+    var entityType: String
+}
+
+struct CollectorIdentityStartResponse: Codable, Hashable, Sendable {
+    var token: String
+    var levelName: String
+    var applicantId: String?
+    var entityType: String
 }
 
 struct CompanyCodeLookupRequest: Encodable, Sendable {

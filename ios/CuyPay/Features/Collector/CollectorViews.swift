@@ -158,263 +158,266 @@ struct BusinessOnboardingInfoView: View {
     }
 }
 
-// MARK: - Registro de Recaudador (ES / PT · Foxbit sub-member)
+// MARK: - Registro de Recaudador por pasos (1 País · 2 Correo + contraseña · 3 Verificar correo)
 
+/// Registro corto en varias ventanas. La identidad (Persona/Empresa, documento, selfie, formularios)
+/// se completa después, dentro de la app, con el botón «Verificar identidad» (Sumsub).
 struct CollectorRegistrationView: View {
     @Environment(AppModel.self) private var app
     let onRegistered: (User) -> Void
 
-    @State private var language: String = "es"
-    @State private var country: String = "BR"
-    @State private var entityType: String = "individual" // "individual" (PF) | "company" (PJ)
+    private enum Step: Int { case country = 0, credentials, verifyEmail }
 
-    // Cuenta por correo (Gmail) + contraseña (como en web)
+    @State private var step: Step = .country
+    @State private var country: String = "BR"
+
     @State private var email = ""
     @State private var password = ""
-    @State private var phone = ""
 
-    // Datos PF o Representante Legal (PJ)
-    @State private var firstName = ""
-    @State private var lastName = ""
-    @State private var taxIdNumber = "" // CPF (11) o CNPJ (14)
-    @State private var birthDate = "1995-01-01"
-
-    // Datos exclusivos PJ (Empresa recaudadora)
-    @State private var companyLegalName = ""
-    @State private var companyTradeName = ""
-
-    // Dirección residencial / sede (requisito Foxbit_Requisitos_KYC.pdf)
-    @State private var zipCode = ""
-    @State private var street = ""
-    @State private var streetNumber = ""
-    @State private var neighborhood = ""
-    @State private var city = ""
-    @State private var stateCode = ""
+    @State private var otpChallenge: BusinessOtpChallengeResponse?
+    @State private var otpCode = ""
+    @State private var otpPhase: NeoOTPVerificationCard.VerificationPhase = .typing
 
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
+    private var language: String { country == "BR" ? "pt" : "es" }
     private var isPt: Bool { language == "pt" }
-    private var isCompany: Bool { entityType == "company" }
 
-    private var requiredTaxDigits: Int {
-        if country == "BR" { return isCompany ? 14 : 11 }
-        return 6
+    private var passwordValid: Bool {
+        password.count >= 8
+            && password.contains(where: { $0.isLetter })
+            && password.contains(where: { $0.isNumber })
     }
 
-    private var canSubmit: Bool {
-        let baseOk =
-            !firstName.trimmingCharacters(in: .whitespaces).isEmpty
-            && !lastName.trimmingCharacters(in: .whitespaces).isEmpty
-            && email.contains("@")
-            && taxIdNumber.filter(\.isASCIIDigit).count >= requiredTaxDigits
-            && password.count >= 6
-        if isCompany {
-            return baseOk && companyLegalName.trimmingCharacters(in: .whitespaces).count >= 2
-        }
-        return baseOk
+    private var canSubmitCredentials: Bool {
+        let e = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        return e.contains("@") && e.contains(".") && passwordValid
     }
 
     var body: some View {
         ZStack {
             BrandBackground()
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    // Idioma ES / PT
-                    HStack {
-                        Text(isPt ? "Idioma do aplicativo" : "Idioma de la app")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Picker("Idioma", selection: $language) {
-                            Text("Español").tag("es")
-                            Text("Português").tag("pt")
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 190)
+                VStack(alignment: .leading, spacing: 20) {
+                    progressHeader
+
+                    switch step {
+                    case .country: countryStep
+                    case .credentials: credentialsStep
+                    case .verifyEmail: verifyStep
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(isPt ? "Cadastro de Arrecadador" : "Registro de Recaudador")
-                            .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
-                            .foregroundStyle(Theme.ink)
-                        Text(
-                            isPt
-                                ? "1) Escolha o país e se é Pessoa Física ou Empresa, 2) crie sua conta com e-mail e senha, 3) conclua a verificação Sumsub e o questionário de origem de fundos."
-                                : "1) Elige el país del recaudo y si eres Persona o Empresa, 2) crea tu cuenta con correo electrónico y contraseña, 3) completa Sumsub y el cuestionario de origen de fondos."
-                        )
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    }
-
-                    // Paso 1: País del recaudo (antes de la verificación)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(isPt ? "1. De qual país é a arrecadação?" : "1. ¿De qué país es el recaudo?")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(Theme.ink)
-                        Picker("País", selection: $country) {
-                            Text("🇧🇷 Brasil (PIX)").tag("BR")
-                            Text("🇵🇪 Perú (Culqi)").tag("PE")
-                        }
-                        .pickerStyle(.segmented)
-                        .onChange(of: country) { _, newValue in
-                            if newValue == "BR" { language = "pt" }
-                            else if newValue == "PE" { language = "es" }
-                        }
-                    }
-
-                    // Paso 2: Persona Natural (PF) o Empresa (PJ)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(isPt ? "2. Tipo de arrecadador" : "2. Tipo de recaudador")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(Theme.ink)
-                        Picker("Tipo", selection: $entityType) {
-                            Text(isPt ? "Pessoa Física (PF)" : "Persona Natural (PF)").tag("individual")
-                            Text(isPt ? "Empresa (PJ)" : "Empresa (PJ)").tag("company")
-                        }
-                        .pickerStyle(.segmented)
-                    }
-
-                    // Paso 3: Cuenta por correo electrónico + contraseña
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(isPt ? "3. Conta de acesso (e-mail)" : "3. Cuenta de acceso (correo electrónico)")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(Theme.ink)
-
-                        fieldRow(isPt ? "E-mail" : "Correo electrónico", text: $email, keyboard: .emailAddress, autocap: .never)
-                        SecureField(isPt ? "Criar senha (mín. 6 caracteres)" : "Crear contraseña (mín. 6 caracteres)", text: $password)
-                            .padding(14)
-                            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
-                        fieldRow(isPt ? "Telefone com DDD (opcional, ex. +5511...)" : "Teléfono con indicativo (opcional, ej. +55...)", text: $phone, keyboard: .phonePad, autocap: .never)
-                    }
-
-                    // Paso 4: Datos del titular (PF) o empresa (PJ)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(
-                            isCompany
-                                ? (isPt ? "4. Dados da Empresa (PJ) e Representante" : "4. Datos de la Empresa (PJ) y Representante")
-                                : (isPt ? "4. Dados Pessoais (PF)" : "4. Datos Personales (PF)")
-                        )
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(Theme.ink)
-
-                        if isCompany {
-                            fieldRow(isPt ? "Razão Social" : "Razón Social", text: $companyLegalName)
-                            fieldRow(isPt ? "Nome Fantasia (opcional)" : "Nombre comercial (opcional)", text: $companyTradeName)
-                        }
-
-                        fieldRow(isCompany ? (isPt ? "Nome do representante legal" : "Nombre del representante") : (isPt ? "Nome" : "Nombre"), text: $firstName)
-                        fieldRow(isCompany ? (isPt ? "Sobrenome do representante" : "Apellido del representante") : (isPt ? "Sobrenome" : "Apellido"), text: $lastName)
-                        fieldRow(
-                            country == "BR"
-                                ? (isCompany ? "CNPJ (14 dígitos)" : "CPF (11 dígitos)")
-                                : (isPt ? "Documento / NIF" : "Documento / RUC"),
-                            text: $taxIdNumber,
-                            keyboard: .numberPad,
-                            autocap: .never
-                        )
-                        fieldRow(
-                            isCompany
-                                ? (isPt ? "Data de constituição (AAAA-MM-DD)" : "Fecha de constitución (AAAA-MM-DD)")
-                                : (isPt ? "Data de nascimento (AAAA-MM-DD)" : "Fecha de nacimiento (AAAA-MM-DD)"),
-                            text: $birthDate,
-                            autocap: .never
-                        )
-                    }
-
-                    // Paso 5: Dirección completa (requisito Foxbit)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(isPt ? "5. Endereço completo" : "5. Dirección completa")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(Theme.ink)
-                        HStack(spacing: 10) {
-                            fieldRow(isPt ? "CEP" : "Código postal", text: $zipCode, keyboard: .numberPad, autocap: .never)
-                            fieldRow(isPt ? "Estado (ex. SP)" : "Estado / Depto", text: $stateCode, autocap: .characters)
-                        }
-                        fieldRow(isPt ? "Rua / Avenida" : "Calle / Avenida", text: $street)
-                        HStack(spacing: 10) {
-                            fieldRow(isPt ? "Número" : "Número", text: $streetNumber, autocap: .never)
-                            fieldRow(isPt ? "Bairro" : "Barrio", text: $neighborhood)
-                        }
-                        fieldRow(isPt ? "Cidade" : "Ciudad", text: $city)
-                    }
-
-                    if let errorMessage {
+                    if let errorMessage, step != .verifyEmail {
                         ErrorBanner(message: errorMessage)
-                    }
-
-                    PrimaryButton(
-                        title: LocalizedStringKey(isPt ? "Continuar para verificação Sumsub" : "Continuar a verificación Sumsub"),
-                        systemImage: "checkmark.shield.fill",
-                        isLoading: isSubmitting,
-                        isEnabled: canSubmit
-                    ) {
-                        Task { await submit() }
                     }
                 }
                 .padding(20)
+                .animation(.snappy, value: step)
             }
         }
         .navigationTitle(isPt ? "Arrecadador" : "Recaudador")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func fieldRow(
-        _ placeholder: String,
-        text: Binding<String>,
-        keyboard: UIKeyboardType = .default,
-        autocap: TextInputAutocapitalization = .words
-    ) -> some View {
-        TextField(placeholder, text: text)
-            .keyboardType(keyboard)
-            .textInputAutocapitalization(autocap)
-            .autocorrectionDisabled()
-            .padding(14)
-            .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+    // MARK: Cabecera de progreso
+
+    private var progressHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                ForEach(0..<3, id: \.self) { index in
+                    Capsule()
+                        .fill(index <= step.rawValue ? Theme.blueSolid : Theme.blueSolid.opacity(0.15))
+                        .frame(height: 5)
+                }
+            }
+            Text(isPt ? "Passo \(step.rawValue + 1) de 3" : "Paso \(step.rawValue + 1) de 3")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
     }
 
-    private func submit() async {
+    // MARK: Paso 1 · País
+
+    private var countryStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("¿De qué país vas a recaudar?")
+                    .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
+                    .foregroundStyle(Theme.ink)
+                Text("Elegimos el método de cobro y el idioma según tu país.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
+            countryCard(code: "BR", flag: "🇧🇷", name: "Brasil", detail: "Cobros con PIX · Português")
+            countryCard(code: "PE", flag: "🇵🇪", name: "Perú", detail: "Cobros con Yape / Plin · Español")
+
+            PrimaryButton(title: "Continuar", systemImage: "arrow.right") {
+                errorMessage = nil
+                step = .credentials
+            }
+            .padding(.top, 6)
+        }
+    }
+
+    private func countryCard(code: String, flag: String, name: String, detail: String) -> some View {
+        let selected = country == code
+        return Button {
+            country = code
+        } label: {
+            HStack(spacing: 14) {
+                Text(flag).font(.system(size: 34))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name)
+                        .font(Theme.font(18, weight: .bold, relativeTo: .headline))
+                        .foregroundStyle(Theme.ink)
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(selected ? Theme.blueSolid : Color.secondary.opacity(0.4))
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .neoSurface(cornerRadius: 20)
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(selected ? Theme.blueSolid : Color.clear, lineWidth: 2)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Paso 2 · Correo + contraseña
+
+    private var credentialsStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(isPt ? "Crie sua conta" : "Crea tu cuenta")
+                    .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
+                    .foregroundStyle(Theme.ink)
+                Text(isPt
+                     ? "Use seu e-mail e uma senha. Enviaremos um código para confirmar o e-mail."
+                     : "Usa tu correo electrónico y una contraseña. Te enviaremos un código para confirmar el correo.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
+            TextField(isPt ? "E-mail" : "Correo electrónico", text: $email)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textContentType(.emailAddress)
+                .padding(14)
+                .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+
+            VStack(alignment: .leading, spacing: 6) {
+                SecureField(isPt ? "Senha (mín. 8, letras e números)" : "Contraseña (mín. 8, letras y números)", text: $password)
+                    .textContentType(.newPassword)
+                    .padding(14)
+                    .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
+                if !password.isEmpty && !passwordValid {
+                    Text(isPt ? "Mínimo 8 caracteres, com letras e números." : "Mínimo 8 caracteres, con letras y números.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            PrimaryButton(
+                title: LocalizedStringKey(isPt ? "Criar conta e enviar código" : "Crear cuenta y enviar código"),
+                systemImage: "envelope.badge.fill",
+                isLoading: isSubmitting,
+                isEnabled: canSubmitCredentials
+            ) {
+                Task { await sendCode() }
+            }
+            .padding(.top, 4)
+
+            Button(isPt ? "Voltar" : "Volver") {
+                errorMessage = nil
+                step = .country
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    // MARK: Paso 3 · Verificar correo
+
+    private var verifyStep: some View {
+        VStack(spacing: 18) {
+            if let challenge = otpChallenge {
+                NeoOTPVerificationCard(
+                    title: isPt ? "Confirme seu e-mail" : "Confirma tu correo",
+                    subtitle: isPt ? "Enviamos um código de 6 dígitos para" : "Enviamos un código de 6 dígitos a",
+                    destination: challenge.maskedEmail,
+                    code: $otpCode,
+                    phase: otpPhase,
+                    onCodeCompleted: { _ in
+                        Task { await verify(challenge.otpId) }
+                    },
+                    onResend: {
+                        Task { await sendCode() }
+                    }
+                )
+                .padding(.top, 6)
+            }
+
+            Button(isPt ? "Alterar e-mail" : "Cambiar correo") {
+                otpChallenge = nil
+                otpCode = ""
+                otpPhase = .typing
+                errorMessage = nil
+                step = .credentials
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    // MARK: Acciones
+
+    private func sendCode() async {
         isSubmitting = true
         errorMessage = nil
+        otpPhase = .typing
+        otpCode = ""
         defer { isSubmitting = false }
-
         do {
-            let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
-            let addr: CollectorAddressInput? =
-                !zipCode.isEmpty && !street.isEmpty && !city.isEmpty
-                    ? CollectorAddressInput(
-                        zipCode: zipCode.filter(\.isASCIIDigit),
-                        street: street.trimmingCharacters(in: .whitespacesAndNewlines),
-                        number: streetNumber.isEmpty ? "S/N" : streetNumber.trimmingCharacters(in: .whitespacesAndNewlines),
-                        complement: nil,
-                        neighborhood: neighborhood.isEmpty ? "Centro" : neighborhood.trimmingCharacters(in: .whitespacesAndNewlines),
-                        city: city.trimmingCharacters(in: .whitespacesAndNewlines),
-                        state: stateCode.isEmpty ? "SP" : stateCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-                        country: country
-                    )
-                    : nil
-
-            let request = RegisterCollectorRequest(
-                phone: cleanPhone.hasPrefix("+") && cleanPhone.count >= 10 ? cleanPhone : nil,
-                email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                firstName: firstName.trimmingCharacters(in: .whitespacesAndNewlines),
-                lastName: lastName.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: password,
-                country: country,
-                entityType: entityType,
-                language: language,
-                taxIdNumber: taxIdNumber.filter(\.isASCIIDigit),
-                birthDate: birthDate.trimmingCharacters(in: .whitespacesAndNewlines),
-                nationality: country,
-                companyLegalName: isCompany ? companyLegalName.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-                companyTradeName: isCompany && !companyTradeName.isEmpty ? companyTradeName.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-                address: addr,
-                deviceName: UIDevice.current.name,
-                devicePublicKey: nil
+            let challenge = try await app.api.collectorSignup(
+                CollectorSignupRequest(
+                    email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                    password: password,
+                    country: country,
+                    language: language
+                )
             )
-            let response = try await app.api.registerCollector(request)
+            otpChallenge = challenge
+            step = .verifyEmail
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func verify(_ otpId: String) async {
+        guard otpPhase != .checking && otpPhase != .success else { return }
+        errorMessage = nil
+        otpPhase = .checking
+        do {
+            let response = try await app.api.collectorSignupVerify(
+                CollectorSignupVerifyRequest(otpId: otpId, code: otpCode, deviceName: UIDevice.current.name)
+            )
+            otpPhase = .success
+            try? await Task.sleep(for: .milliseconds(650))
             onRegistered(response.user)
         } catch {
+            otpPhase = .error(error.userMessage)
             errorMessage = error.userMessage
         }
     }
@@ -446,6 +449,7 @@ struct CollectorHomeView: View {
     @State private var nowTick = Date()
     @State private var showQuestionnaireSheet = false
     @State private var isLaunchingSumsub = false
+    @State private var showIdentitySheet = false
 
     private var isPt: Bool { (collector?.language ?? "es") == "pt" }
 
@@ -486,11 +490,20 @@ struct CollectorHomeView: View {
             .task(id: activeCollection?.id) {
                 await pollActiveCollectionLoop()
             }
+            .sheet(isPresented: $showIdentitySheet) {
+                IdentityTypeSheet(isPt: isPt) { entityType in
+                    showIdentitySheet = false
+                    Task { await startSumsubVerification(entityType: entityType) }
+                }
+                .presentationDetents([.large])
+            }
             .sheet(isPresented: $showQuestionnaireSheet) {
                 if let c = collector {
                     SourceOfFundsSheet(
                         isCompany: c.entityType == "company",
-                        isPt: isPt
+                        isPt: isPt,
+                        needsTaxId: c.needsTaxId == true,
+                        isBrazil: c.country == "BR"
                     ) { req in
                         let updated = try await app.api.submitCollectorQuestionnaire(req)
                         collector = updated
@@ -544,74 +557,81 @@ struct CollectorHomeView: View {
     }
 
     private func kycCard(_ c: CollectorMeResponse) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(
-                    isPt ? "1. Verificação Sumsub + Origem de Fundos" : "1. Verificación Sumsub + Origen de Fondos",
-                    systemImage: c.kycStatus == .approved ? "checkmark.seal.fill" : "person.text.rectangle.fill"
-                )
-                .font(.headline)
-                .foregroundStyle(Theme.ink)
-                Spacer()
+        let identityApproved = (c.sumsubStatus ?? .notStarted) == .approved || c.kycStatus == .approved
+        let identityRejected = (c.sumsubStatus ?? .notStarted) == .rejected
+        let started = c.identityStarted == true
+        let isBr = c.country == "BR"
+        let accent: Color = identityApproved ? Theme.spruce : (identityRejected ? .red : Theme.blueSolid)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: identityApproved ? "checkmark.seal.fill" : "person.badge.shield.checkmark.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(accent, in: .rect(cornerRadius: 14))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(identityApproved
+                         ? (isPt ? "Identidade verificada" : "Identidad verificada")
+                         : (isPt ? "Verifique sua identidade" : "Verifica tu identidad"))
+                        .font(Theme.font(17, weight: .bold, relativeTo: .headline))
+                        .foregroundStyle(Theme.ink)
+                    Text(kycSubtitle(c, approved: identityApproved, rejected: identityRejected, started: started, isBr: isBr))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
                 statusPill(
-                    text: kycStatusLabel(c.kycStatus),
-                    color: c.kycStatus == .approved ? Theme.spruce : (c.kycStatus == .rejected ? .red : .orange)
+                    text: identityApproved
+                        ? (isPt ? "Aprovado" : "Aprobado")
+                        : identityRejected
+                            ? (isPt ? "Rejeitado" : "Rechazado")
+                            : started ? (isPt ? "Em análise" : "En revisión") : (isPt ? "Pendente" : "Pendiente"),
+                    color: identityApproved ? Theme.spruce : (identityRejected ? .red : .orange)
                 )
             }
 
-            if c.kycStatus == .approved && (c.questionnaireCompleted == true) {
-                Text(
-                    isPt
-                        ? "Sua verificação e questionário foram aprovados e sincronizados com a Foxbit."
-                        : "Tu verificación y cuestionario están aprobados y sincronizados por API con Foxbit."
-                )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            } else {
-                Text(
-                    isPt
-                        ? "Conclua sua verificação de identidade no Sumsub e preencha o questionário de origem de fundos. Enviamos tudo automaticamente para a Foxbit via API."
-                        : "Completa tu verificación en Sumsub y el cuestionario de origen de fondos. Neo envía tu información automáticamente por API a Foxbit."
-                )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-                VStack(spacing: 10) {
-                    Button {
-                        Task { await startSumsubVerification() }
-                    } label: {
-                        HStack {
-                            if isLaunchingSumsub { ProgressView().tint(.white).controlSize(.small) }
-                            Label(
-                                c.entityType == "company"
-                                    ? (isPt ? "Verificar Empresa (Sumsub KYB)" : "Verificar Empresa (Sumsub KYB)")
-                                    : (isPt ? "Verificar Identidade (Sumsub)" : "Verificar Identidad (Sumsub)"),
-                                systemImage: "person.badge.shield.checkmark.fill"
-                            )
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(Theme.blueSolid, in: .rect(cornerRadius: 12))
+            if !identityApproved {
+                Button {
+                    if started {
+                        Task { await startSumsubVerification(entityType: c.entityType ?? "individual") }
+                    } else {
+                        showIdentitySheet = true
                     }
-                    .disabled(isLaunchingSumsub)
-
-                    Button {
-                        showQuestionnaireSheet = true
-                    } label: {
-                        Label(
-                            c.questionnaireCompleted == true
-                                ? (isPt ? "Questionário enviado ✓ (Editar)" : "Cuestionario enviado ✓ (Editar)")
-                                : (isPt ? "Preencher Origem de Fundos (Foxbit)" : "Completar Origen de Fondos (Foxbit)"),
-                            systemImage: c.questionnaireCompleted == true ? "checkmark.circle.fill" : "doc.text.fill"
-                        )
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(c.questionnaireCompleted == true ? Theme.spruce : Theme.blueSolid)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background((c.questionnaireCompleted == true ? Theme.spruce : Theme.blueSolid).opacity(0.10), in: .rect(cornerRadius: 12))
+                } label: {
+                    HStack(spacing: 8) {
+                        if isLaunchingSumsub { ProgressView().tint(.white).controlSize(.small) }
+                        Image(systemName: "person.badge.shield.checkmark.fill")
+                        Text(started
+                             ? (isPt ? "Continuar verificação" : "Continuar verificación")
+                             : (isPt ? "Verificar identidade" : "Verificar identidad"))
                     }
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Theme.blueSolid, in: .rect(cornerRadius: 14))
+                }
+                .disabled(isLaunchingSumsub)
+            }
+
+            if started {
+                Button {
+                    showQuestionnaireSheet = true
+                } label: {
+                    let done = c.questionnaireCompleted == true && c.needsTaxId != true
+                    Label(
+                        done
+                            ? (isPt ? "Dados financeiros enviados ✓ (Editar)" : "Datos financieros enviados ✓ (Editar)")
+                            : (isPt ? "Preencher origem de fundos e declarações" : "Completar origen de fondos y declaraciones"),
+                        systemImage: done ? "checkmark.circle.fill" : "doc.text.fill"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(done ? Theme.spruce : Theme.blueSolid)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background((done ? Theme.spruce : Theme.blueSolid).opacity(0.10), in: .rect(cornerRadius: 12))
                 }
             }
         }
@@ -620,15 +640,41 @@ struct CollectorHomeView: View {
         .neoSurface(cornerRadius: 22)
     }
 
-    private func startSumsubVerification() async {
+    private func kycSubtitle(_ c: CollectorMeResponse, approved: Bool, rejected: Bool, started: Bool, isBr: Bool) -> String {
+        if approved {
+            if c.needsTaxId == true {
+                return isPt
+                    ? "Falta informar seu CPF/CNPJ para ativar a conta de cobrança."
+                    : "Falta tu CPF/CNPJ para activar la cuenta de cobro."
+            }
+            return isPt
+                ? "Tudo certo. Agora vincule sua empresa com o código."
+                : "Todo en orden. Ahora vincula tu empresa con el código."
+        }
+        if rejected {
+            return isPt
+                ? "Sua verificação não foi aprovada. Toque para tentar novamente."
+                : "Tu verificación no fue aprobada. Toca para intentarlo de nuevo."
+        }
+        if started {
+            return isPt
+                ? "Se você já enviou tudo, estamos analisando. Caso contrário, continue de onde parou."
+                : "Si ya enviaste todo, estamos revisando. Si no, continúa donde quedaste."
+        }
+        return isPt
+            ? "Documento, selfie (prova de vida) e dados. Leva uns 3 minutos."
+            : "Documento, selfie (prueba de vida) y datos. Toma unos 3 minutos."
+    }
+
+    private func startSumsubVerification(entityType: String) async {
         isLaunchingSumsub = true
         errorMessage = nil
         defer { isLaunchingSumsub = false }
         do {
-            let tok = try await app.api.collectorSumsubToken()
+            let started = try await app.api.collectorStartIdentity(entityType: entityType)
             let apiRef = app.api
             _ = try await KYCService.runFaceCheck(
-                token: tok.token,
+                token: started.token,
                 refresh: {
                     let fresh = try await apiRef.collectorSumsubToken()
                     return fresh.token
@@ -636,8 +682,12 @@ struct CollectorHomeView: View {
                 simulate: app.environment.isMock
             )
             await loadCollector()
+            if collector?.identityStarted == true {
+                showQuestionnaireSheet = collector?.questionnaireCompleted != true
+            }
         } catch {
             errorMessage = error.userMessage
+            await loadCollector()
         }
     }
 
@@ -1190,5 +1240,114 @@ struct CollectorHomeView: View {
         } catch {
             errorMessage = error.userMessage
         }
+    }
+}
+
+
+// MARK: - «Verificar identidad»: ¿Persona o Empresa? → Continuar → Sumsub
+
+struct IdentityTypeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let isPt: Bool
+    let onContinue: (String) -> Void
+
+    @State private var selection: String = "individual"
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                BrandBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(isPt ? "Você é pessoa ou empresa?" : "¿Eres persona o empresa?")
+                                .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
+                                .foregroundStyle(Theme.ink)
+                            Text(isPt
+                                 ? "Isso define quais documentos vamos pedir na verificação."
+                                 : "Esto define qué documentos te pediremos en la verificación.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        typeCard(
+                            value: "individual",
+                            icon: "person.fill",
+                            title: isPt ? "Pessoa" : "Persona",
+                            detail: isPt
+                                ? "Documento com foto (RG, CNH ou passaporte), selfie com prova de vida e comprovante de endereço."
+                                : "Documento con foto (cédula, CNH o pasaporte), selfie con prueba de vida y comprobante de domicilio."
+                        )
+                        typeCard(
+                            value: "company",
+                            icon: "building.2.fill",
+                            title: isPt ? "Empresa" : "Empresa",
+                            detail: isPt
+                                ? "Cartão CNPJ, contrato social, composição societária, sócios/beneficiários finais (≥ 25%) e representantes."
+                                : "Registro de la empresa (CNPJ/RUC), estatutos, composición societaria, socios/beneficiarios finales (≥ 25%) y representantes."
+                        )
+
+                        PrimaryButton(
+                            title: LocalizedStringKey(isPt ? "Continuar" : "Continuar"),
+                            systemImage: "arrow.right"
+                        ) {
+                            onContinue(selection)
+                        }
+                        .padding(.top, 6)
+
+                        Text(isPt
+                             ? "A verificação é feita com a Sumsub, nossa parceira de identidade. Seus dados são protegidos conforme a LGPD."
+                             : "La verificación la realiza Sumsub, nuestro aliado de identidad. Tus datos están protegidos.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(20)
+                }
+            }
+            .navigationTitle(isPt ? "Verificar identidade" : "Verificar identidad")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(isPt ? "Fechar" : "Cerrar") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func typeCard(value: String, icon: String, title: String, detail: String) -> some View {
+        let selected = selection == value
+        return Button {
+            selection = value
+        } label: {
+            HStack(alignment: .top, spacing: 14) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.blueSolid, in: .rect(cornerRadius: 13))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(Theme.font(17, weight: .bold, relativeTo: .headline))
+                        .foregroundStyle(Theme.ink)
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(selected ? Theme.blueSolid : Color.secondary.opacity(0.4))
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .neoSurface(cornerRadius: 20)
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(selected ? Theme.blueSolid : Color.clear, lineWidth: 2)
+            )
+        }
+        .buttonStyle(.plain)
     }
 }

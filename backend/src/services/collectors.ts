@@ -11,6 +11,7 @@ import type {
   User,
 } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
+import { assertDeliverableEmail } from '../lib/email-validator.js';
 import { AppError } from '../lib/errors.js';
 import { applySpread, convertMinor, parseRate, rateToNumber, toSafeNumber } from '../lib/money.js';
 import {
@@ -107,6 +108,12 @@ export interface CollectorMeView {
   approvedAt?: string | null;
   blockedAt?: string | null;
   hasPhoto?: boolean;
+  /** Correo confirmado con OTP (registro por pasos). */
+  emailVerified: boolean;
+  /** El recaudador ya eligió Persona/Empresa y abrió Sumsub. */
+  identityStarted: boolean;
+  /** Falta CPF/CNPJ para crear la cuenta en Foxbit (Sumsub no lo entregó). */
+  needsTaxId: boolean;
   permissions: {
     canCollect: boolean;
     canTransfer: false;
@@ -418,6 +425,125 @@ export class CollectorService {
     };
   }
 
+  /**
+   * Paso 2 del registro por pasos: país + correo + contraseña. Crea la cuenta mínima
+   * (sin datos de identidad) y envía el código OTP al correo. La identidad se verifica
+   * después, dentro de la app, con Sumsub («Verificar identidad»).
+   */
+  async signupStart(input: {
+    email: string;
+    password: string;
+    country: Exclude<SupportedCountryCode, 'CO'>;
+    language?: CollectorLanguage;
+  }): Promise<{ otpId: string; maskedEmail: string; expiresAt: Date }> {
+    const countryCfg = getCollectorCountryConfig(input.country);
+    if (!countryCfg) throw new AppError('VALIDATION_ERROR', 'País no soportado para recaudadores');
+    if (!countryCfg.enabled) {
+      throw new AppError('VALIDATION_ERROR', `El recaudo en ${countryCfg.nameEs} aún no está habilitado`);
+    }
+    if (input.password.length < 8 || !/[A-Za-z]/.test(input.password) || !/\d/.test(input.password)) {
+      throw new AppError('VALIDATION_ERROR', 'La contraseña debe tener mínimo 8 caracteres, con letras y números.', {
+        field: 'password',
+      });
+    }
+    const email = await assertDeliverableEmail(input.email.trim().toLowerCase(), {
+      isLive: this.d.config.PROVIDERS_MODE === 'live',
+    });
+    const language: CollectorLanguage = input.language ?? (input.country === 'BR' ? 'pt' : 'es');
+    const now = this.d.clock.now();
+    const existing = await this.d.repos.users.byEmail(email);
+    let user: User;
+    if (existing) {
+      if (existing.accountType !== 'collector' || !existing.collector || !existing.collector.emailPending) {
+        throw new AppError('CONFLICT', 'Ya existe una cuenta registrada con este correo electrónico');
+      }
+      user = existing;
+      user.collector!.country = input.country;
+      user.collector!.language = language;
+      user.country = input.country;
+    } else {
+      const userId = newId('usr', now);
+      const collector: CollectorProfile = {
+        country: input.country,
+        entityType: 'individual',
+        language,
+        emailPending: true,
+        taxIdNumber: '',
+        birthDate: '',
+        nationality: input.country,
+        companyLegalName: null,
+        companyTradeName: null,
+        address: null,
+        sumsubApplicantId: null,
+        sumsubStatus: 'not_started',
+        questionnaire: null,
+        foxbitSubMemberSn: null,
+        foxbitKycLevel: null,
+        foxbitVerificationUrl: null,
+        foxbitSyncedAt: null,
+        companyId: null,
+        companyName: null,
+        linkStatus: 'unlinked',
+        linkedAt: null,
+        approvedAt: null,
+        approvedBy: null,
+        blockedAt: null,
+        blockedBy: null,
+        blockReason: null,
+        limitPerCollectionMinor: null,
+        limitDailyMinor: null,
+      };
+      user = {
+        id: userId,
+        phone: `+5500${randomBytes(4).readUInt32BE(0).toString().padStart(10, '0').slice(0, 10)}`,
+        email,
+        firstName: email.split('@')[0]!.slice(0, 40),
+        lastName: '',
+        country: input.country,
+        accountType: 'collector',
+        kycStatus: 'not_started',
+        tier: 'basic',
+        phoneVerifiedAt: now,
+        emailVerifiedAt: null,
+        collector,
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+    user.passwordHash = this.auth.passwordHashFor(user.id, input.password);
+    user.updatedAt = now;
+    if (existing) await this.d.repos.users.update(user);
+    else await this.d.repos.users.create(user);
+    return this.auth.sendEmailCode(user, 'email_verify');
+  }
+
+  /** Confirma el código del correo y abre la sesión: el recaudador entra a la app sin identidad verificada. */
+  async signupVerify(input: {
+    otpId: string;
+    code: string;
+    deviceName?: string;
+    devicePublicKey?: string;
+  }): Promise<{ session: AuthSessionResult; collector: CollectorMeView }> {
+    const otp = await this.auth.consumeEmailCode(input.otpId, input.code, 'email_verify');
+    const user = otp.userId ? await this.d.repos.users.byId(otp.userId) : null;
+    if (!user || user.accountType !== 'collector' || !user.collector) {
+      throw new AppError('NOT_FOUND', 'Cuenta no encontrada');
+    }
+    const now = this.d.clock.now();
+    user.collector.emailPending = false;
+    user.emailVerifiedAt = now;
+    user.updatedAt = now;
+    await this.d.repos.users.update(user);
+    await this.recordUserAudit(user, 'collector.registered', 'user', user.id, `Registro recaudador ${user.collector.country} (correo verificado)`, null, {
+      country: user.collector.country,
+    });
+    const session =
+      input.deviceName && input.devicePublicKey
+        ? await this.auth.issueDeviceSession(user, input.deviceName, input.devicePublicKey)
+        : await this.auth.issueWebSession(user);
+    return { session, collector: this.presentCollectorMe(user) };
+  }
+
   /** Inicia sesión de una cuenta de Recaudador por correo o celular + contraseña. */
   async loginCollector(input: {
     identifier: string;
@@ -436,6 +562,12 @@ export class CollectorService {
     if (!user || user.accountType !== 'collector' || !user.collector || !this.auth.checkPassword(user, input.password)) {
       throw new AppError('UNAUTHORIZED', 'Correo/teléfono o contraseña incorrectos');
     }
+    if (user.collector.emailPending) {
+      throw new AppError(
+        'FORBIDDEN',
+        'Tu correo aún no está verificado. Toca «Crear cuenta» con el mismo correo para recibir un nuevo código.',
+      );
+    }
     const session =
       input.deviceName && input.devicePublicKey
         ? await this.auth.issueDeviceSession(user, input.deviceName, input.devicePublicKey)
@@ -450,7 +582,12 @@ export class CollectorService {
   presentCollectorMe(user: User): CollectorMeView {
     this.requireCollector(user);
     const c = user.collector;
-    const canCollect = user.kycStatus === 'approved' && c.linkStatus === 'approved' && Boolean(c.companyId);
+    const needsFoxbit = getCollectorCountryConfig(c.country)?.collectionProvider === 'foxbit';
+    const canCollect =
+      user.kycStatus === 'approved' &&
+      c.linkStatus === 'approved' &&
+      Boolean(c.companyId) &&
+      (!needsFoxbit || Boolean(c.foxbitSubMemberSn));
     return {
       userId: user.id,
       firstName: user.firstName,
@@ -482,6 +619,9 @@ export class CollectorService {
       approvedAt: c.approvedAt ? c.approvedAt.toISOString() : null,
       blockedAt: c.blockedAt ? c.blockedAt.toISOString() : null,
       hasPhoto: Boolean(c.sumsubApplicantId || c.sumsubStatus === 'approved' || user.kycStatus === 'approved'),
+      emailVerified: !c.emailPending,
+      identityStarted: Boolean(c.sumsubApplicantId),
+      needsTaxId: this.needsTaxId(c),
       permissions: {
         canCollect,
         canTransfer: false,
@@ -491,10 +631,18 @@ export class CollectorService {
     };
   }
 
+  /** Nivel de Sumsub según el tipo de cuenta (KYC PF / KYB PJ). */
+  private collectorLevelName(entityType: 'individual' | 'company'): string {
+    const cfg = this.d.config;
+    if (entityType === 'company') return cfg.SUMSUB_KYB_LEVEL_NAME || cfg.SUMSUB_LEVEL_NAME;
+    return cfg.SUMSUB_COLLECTOR_LEVEL_NAME || cfg.SUMSUB_LEVEL_NAME;
+  }
+
   /** Genera token del SDK de Sumsub para verificación KYC (PF) o KYB (PJ) del Recaudador. */
   async getCollectorSumsubToken(user: User): Promise<{ token: string; levelName: string; applicantId: string | null }> {
     this.requireCollector(user);
-    const levelName = this.d.config.SUMSUB_LEVEL_NAME;
+    const entityType = user.collector.entityType ?? 'individual';
+    const levelName = this.collectorLevelName(entityType);
     if (!user.collector.sumsubApplicantId) {
       const appRes = await this.d.kyc.createApplicant({
         externalUserId: user.id,
@@ -504,6 +652,7 @@ export class CollectorService {
         firstName: user.firstName,
         lastName: user.lastName,
         country: user.collector.country,
+        applicantType: entityType,
       });
       user.collector.sumsubApplicantId = appRes.applicantId;
       user.updatedAt = this.d.clock.now();
@@ -515,6 +664,165 @@ export class CollectorService {
       ttlInSecs: this.d.config.SUMSUB_TOKEN_TTL_SECONDS,
     });
     return { token, levelName, applicantId: user.collector.sumsubApplicantId ?? null };
+  }
+
+  /**
+   * «Verificar identidad»: el recaudador elige Persona (KYC) o Empresa (KYB) y pasa a Sumsub.
+   * Una vez creado el applicant, el tipo ya no se puede cambiar (Sumsub separa KYC y KYB).
+   */
+  async startIdentityVerification(
+    user: User,
+    entityType: 'individual' | 'company',
+  ): Promise<{ token: string; levelName: string; applicantId: string | null; entityType: 'individual' | 'company' }> {
+    this.requireCollector(user);
+    if (user.collector.emailPending) {
+      throw new AppError('FORBIDDEN', 'Primero verifica tu correo electrónico.');
+    }
+    if (user.collector.sumsubApplicantId && user.collector.entityType !== entityType) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        `Ya iniciaste la verificación como ${user.collector.entityType === 'company' ? 'Empresa' : 'Persona'}. Escríbenos a soporte si necesitas cambiarlo.`,
+      );
+    }
+    if (user.collector.entityType !== entityType) {
+      user.collector.entityType = entityType;
+      user.updatedAt = this.d.clock.now();
+      await this.d.repos.users.update(user);
+    }
+    const res = await this.getCollectorSumsubToken(user);
+    return { ...res, entityType };
+  }
+
+  private needsTaxId(c: CollectorProfile): boolean {
+    return (
+      getCollectorCountryConfig(c.country)?.collectionProvider === 'foxbit' &&
+      !c.foxbitSubMemberSn &&
+      c.sumsubStatus === 'approved' &&
+      !c.taxIdNumber
+    );
+  }
+
+  private readonly lastSumsubSync = new Map<string, number>();
+
+  /**
+   * Consulta Sumsub (respaldo del webhook), actualiza `sumsubStatus` y, cuando la identidad queda
+   * aprobada en Brasil, crea el sub-member de Foxbit con los datos verificados por Sumsub.
+   */
+  async syncIdentityFromSumsub(user: User, force = false): Promise<void> {
+    this.requireCollector(user);
+    const c = user.collector;
+    if (!c.sumsubApplicantId || c.emailPending) return;
+    const nowMs = Date.now();
+    if (!force && nowMs - (this.lastSumsubSync.get(user.id) ?? 0) < 5_000) return;
+    this.lastSumsubSync.set(user.id, nowMs);
+    if ((c.sumsubStatus !== 'approved' || !c.taxIdNumber || !c.birthDate) && this.d.kyc.getApplicantProfile) {
+      try {
+        const profile = await this.d.kyc.getApplicantProfile({ applicantId: c.sumsubApplicantId, externalUserId: user.id });
+        if (profile) {
+          const answer = String(profile.reviewAnswer ?? '').toUpperCase();
+          const next: KycStatus =
+            answer === 'GREEN' ? 'approved' : answer === 'RED' ? 'rejected' : c.sumsubStatus === 'approved' ? 'approved' : 'pending';
+          if (next !== c.sumsubStatus) c.sumsubStatus = next;
+          if (next === 'approved') {
+            if (!profile.isSandboxMockDocument) {
+              const first = profile.firstName.trim();
+              const last = profile.lastName.trim();
+              if (first && c.entityType !== 'company') user.firstName = first;
+              if (last && c.entityType !== 'company') user.lastName = last;
+            }
+            const taxFromSumsub = (profile.taxId ?? '').replace(/\D/g, '');
+            const docDigits = (profile.documentNumber ?? '').replace(/\D/g, '');
+            const expected = c.entityType === 'company' ? 14 : 11;
+            if (!c.taxIdNumber) {
+              if (taxFromSumsub.length >= 6) c.taxIdNumber = taxFromSumsub;
+              else if (c.country === 'BR' && docDigits.length === expected) c.taxIdNumber = docDigits;
+              else if (c.country !== 'BR' && docDigits.length >= 6) c.taxIdNumber = docDigits;
+            }
+            if (!c.birthDate && profile.birthdate) c.birthDate = profile.birthdate;
+            if (!c.nationality && profile.nationality) c.nationality = profile.nationality;
+            if (!c.address && profile.address?.streetName) {
+              c.address = {
+                zipCode: (profile.address.zipCode ?? '').replace(/\D/g, ''),
+                street: profile.address.streetName ?? '',
+                number: profile.address.streetNumber ?? 'S/N',
+                neighborhood: profile.address.district ?? '',
+                city: profile.address.city ?? '',
+                state: profile.address.province ?? '',
+                country: c.country,
+              } as CollectorAddress;
+            }
+            if (profile.phone && /^\+\d{8,15}$/.test(profile.phone) && user.phone.startsWith('+5500')) {
+              const owner = await this.d.repos.users.byPhone(profile.phone);
+              if (!owner || owner.id === user.id) user.phone = profile.phone;
+            }
+            if (user.kycStatus !== 'approved' && getCollectorCountryConfig(c.country)?.collectionProvider !== 'foxbit') {
+              user.kycStatus = 'approved';
+              user.tier = 'full';
+            }
+          } else if (next === 'rejected') {
+            user.kycStatus = 'rejected';
+          } else if (user.kycStatus === 'not_started') {
+            user.kycStatus = 'pending';
+          }
+          user.updatedAt = this.d.clock.now();
+          await this.d.repos.users.update(user);
+        }
+      } catch (err) {
+        this.d.logger.warn({ userId: user.id, err: (err as Error).message }, 'collector sumsub sync failed');
+      }
+    }
+    await this.ensureFoxbitSubMember(user);
+  }
+
+  /** Crea el sub-member de Foxbit una vez Sumsub aprobó la identidad y se conoce el CPF/CNPJ. */
+  async ensureFoxbitSubMember(user: User): Promise<void> {
+    this.requireCollector(user);
+    const c = user.collector;
+    const cfg = getCollectorCountryConfig(c.country);
+    if (cfg?.collectionProvider !== 'foxbit' || c.foxbitSubMemberSn) return;
+    if (c.sumsubStatus !== 'approved' || !c.taxIdNumber || !c.birthDate) return;
+    const clean = c.taxIdNumber.replace(/\D/g, '');
+    const expected = c.entityType === 'company' ? 14 : 11;
+    if (clean.length !== expected) return;
+    try {
+      const addr = c.address ?? {
+        zipCode: '01310100',
+        street: 'Av. Paulista',
+        number: '1000',
+        neighborhood: 'Bela Vista',
+        city: 'Sao Paulo',
+        state: 'SP',
+        country: 'BR',
+      };
+      const name =
+        c.entityType === 'company' && c.companyLegalName ? c.companyLegalName : `${user.firstName} ${user.lastName}`.trim();
+      const sub = await this.d.foxbit.createSubMember({
+        externalId: user.id,
+        email: user.email,
+        name,
+        taxIdNumber: clean,
+        birthDate: c.birthDate,
+        phoneNumber: user.phone,
+        address: addr,
+      });
+      c.foxbitSubMemberSn = sub.sn;
+      c.foxbitKycLevel = sub.kycLevel;
+      user.kycStatus = mapFoxbitKycLevelToStatus(sub.kycLevel);
+      if (user.kycStatus !== 'approved') {
+        const ver = await this.d.foxbit.getVerificationUrl(sub.sn);
+        c.foxbitVerificationUrl = ver.url;
+      } else {
+        user.tier = 'full';
+      }
+      user.updatedAt = this.d.clock.now();
+      await this.d.repos.users.update(user);
+      await this.recordUserAudit(user, 'collector.foxbit_member_created', 'user', user.id, 'Sub-member Foxbit creado tras aprobar Sumsub', null, {
+        foxbitSubMemberSn: sub.sn,
+        kycStatus: user.kycStatus,
+      });
+    } catch (err) {
+      this.d.logger.warn({ userId: user.id, err: (err as Error).message }, 'foxbit sub-member creation after sumsub failed');
+    }
   }
 
   /**
@@ -532,6 +840,9 @@ export class CollectorService {
       isUsPerson: boolean;
       usPersonNumber?: string;
       sameTitularConfirmed: boolean;
+      /** CPF/CNPJ y fecha (YYYY-MM-DD) cuando Sumsub no los entregó (necesarios para Foxbit). */
+      taxIdNumber?: string;
+      birthDate?: string;
       beneficialOwners?: Array<{
         fullName: string;
         taxIdNumber: string;
@@ -544,6 +855,18 @@ export class CollectorService {
     },
   ): Promise<CollectorMeView> {
     this.requireCollector(user);
+    if (input.taxIdNumber) {
+      const clean = input.taxIdNumber.replace(/\D/g, '');
+      const expected = user.collector.entityType === 'company' ? 14 : 11;
+      if (user.collector.country === 'BR' && clean.length !== expected) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          expected === 14 ? 'Ingresa un CNPJ válido de 14 dígitos' : 'Ingresa un CPF válido de 11 dígitos',
+        );
+      }
+      user.collector.taxIdNumber = clean;
+    }
+    if (input.birthDate) user.collector.birthDate = input.birthDate;
     if (!input.sameTitularConfirmed) {
       throw new AppError(
         'VALIDATION_ERROR',
@@ -592,6 +915,7 @@ export class CollectorService {
 
     user.updatedAt = now;
     await this.d.repos.users.update(user);
+    await this.ensureFoxbitSubMember(user);
     await this.recordUserAudit(
       user,
       'collector.questionnaire_submitted',
@@ -688,6 +1012,7 @@ export class CollectorService {
 
   async getCollectorMe(user: User): Promise<CollectorMeView> {
     this.requireCollector(user);
+    await this.syncIdentityFromSumsub(user);
     // Sincronizar estado KYC desde Foxbit si todavía no está aprobado.
     if (user.kycStatus !== 'approved' && user.collector.foxbitSubMemberSn) {
       try {

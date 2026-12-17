@@ -292,6 +292,7 @@ export class KycService {
       updatedAt: now,
     });
 
+    if (user.collector) user.collector.sumsubStatus = status;
     user.kycStatus = status;
     user.tier = status === 'approved' ? 'full' : 'basic';
     user.updatedAt = now;

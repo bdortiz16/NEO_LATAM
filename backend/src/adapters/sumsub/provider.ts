@@ -48,6 +48,7 @@ interface SumsubApplicantInfoPayload {
   dob?: string;
   country?: string;
   nationality?: string;
+  tin?: string;
   idDocs?: SumsubIdDocPayload[];
   addresses?: SumsubAddressPayload[];
 }
@@ -192,6 +193,7 @@ export class LiveSumsubProvider implements KycProvider {
     firstName: string;
     lastName: string;
     country: string;
+    applicantType?: 'individual' | 'company';
   }) {
     const path = `/resources/applicants?levelName=${encodeURIComponent(input.levelName)}`;
     const emailCheck = validateEmailSyntaxAndDomainRules(input.email);
@@ -205,6 +207,7 @@ export class LiveSumsubProvider implements KycProvider {
 
     const { status, json } = await this.request<{ id?: string; description?: string; code?: number }>('POST', path, {
       externalUserId: input.externalUserId,
+      ...(input.applicantType === 'company' ? { type: 'company' } : {}),
       ...(emailCheck.valid ? { email: emailCheck.email } : {}),
       ...(input.phone.trim() ? { phone: input.phone.trim() } : {}),
       fixedInfo,
@@ -399,6 +402,7 @@ export class LiveSumsubProvider implements KycProvider {
       verifiedEmailFromKyc,
       verifiedPhoneFromKyc,
       address: extractSumsubAddress(info, fixed),
+      taxId: (info?.tin || fixed?.tin || '').trim() || null,
       reviewAnswer: applicant.review?.reviewResult?.reviewAnswer ?? null,
       hasIdDocument: docs.some((d) => ['ID_CARD', 'RESIDENCE_PERMIT', 'PASSPORT', 'DRIVERS'].includes(String(d.idDocType ?? '').toUpperCase())),
     };

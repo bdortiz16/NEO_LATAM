@@ -7,6 +7,9 @@ struct SourceOfFundsSheet: View {
 
     let isCompany: Bool
     let isPt: Bool
+    /// Sumsub no entregó el CPF/CNPJ: se pide aquí para poder crear la cuenta de cobro en Foxbit.
+    var needsTaxId: Bool = false
+    var isBrazil: Bool = true
     let onSubmit: (SourceOfFundsRequest) async throws -> Void
 
     @State private var occupationOrActivity = ""
@@ -17,6 +20,8 @@ struct SourceOfFundsSheet: View {
     @State private var isUsPerson = false
     @State private var usPersonNumber = ""
     @State private var sameTitularConfirmed = false
+    @State private var taxIdNumber = ""
+    @State private var birthDate = ""
 
     // Beneficiario final (>= 25% capital) para Personas Jurídicas
     @State private var ownerFullName = ""
@@ -28,12 +33,21 @@ struct SourceOfFundsSheet: View {
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
+    private var requiredTaxDigits: Int { isCompany ? 14 : 11 }
+
+    private var taxIdOk: Bool {
+        guard needsTaxId else { return true }
+        return taxIdNumber.filter(\.isASCIIDigit).count == requiredTaxDigits
+            && birthDate.trimmingCharacters(in: .whitespaces).count == 10
+    }
+
     private var canSubmit: Bool {
         let baseOk =
             occupationOrActivity.trimmingCharacters(in: .whitespaces).count >= 2
             && monthlyIncomeOrRevenueRange.trimmingCharacters(in: .whitespaces).count >= 2
             && sourceOfFunds.trimmingCharacters(in: .whitespaces).count >= 2
-            && sameTitularConfirmed
+            && (sameTitularConfirmed || !isBrazil)
+            && taxIdOk
         if !isCompany { return baseOk }
         return baseOk
             && ownerFullName.trimmingCharacters(in: .whitespaces).count >= 3
@@ -43,6 +57,21 @@ struct SourceOfFundsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if needsTaxId {
+                    Section(isPt ? "Identificação fiscal" : "Identificación fiscal") {
+                        TextField(isCompany ? "CNPJ (14 dígitos)" : "CPF (11 dígitos)", text: $taxIdNumber)
+                            .keyboardType(.numberPad)
+                            .autocorrectionDisabled()
+                        TextField(
+                            isCompany
+                                ? (isPt ? "Data de constituição (AAAA-MM-DD)" : "Fecha de constitución (AAAA-MM-DD)")
+                                : (isPt ? "Data de nascimento (AAAA-MM-DD)" : "Fecha de nacimiento (AAAA-MM-DD)"),
+                            text: $birthDate
+                        )
+                        .autocorrectionDisabled()
+                    }
+                }
+
                 Section(isPt ? "Atividade e Origem dos Recursos" : "Actividad y Origen de Fondos") {
                     TextField(
                         isCompany
@@ -92,12 +121,14 @@ struct SourceOfFundsSheet: View {
                         TextField("SSN / TIN (US Person)", text: $usPersonNumber)
                             .autocorrectionDisabled()
                     }
+                    if isBrazil {
                     Toggle(
                         isPt
                             ? "Confirmo que os depósitos PIX sairão apenas de conta bancária de mesma titularidade (mesmo CPF/CNPJ)."
                             : "Confirmo que los pagos PIX saldrán únicamente desde una cuenta bancaria de la misma titularidad (mismo CPF/CNPJ).",
                         isOn: $sameTitularConfirmed
                     )
+                    }
                 }
 
                 if let errorMessage {
@@ -151,8 +182,10 @@ struct SourceOfFundsSheet: View {
             isPep: isPep,
             isUsPerson: isUsPerson,
             usPersonNumber: isUsPerson && !usPersonNumber.isEmpty ? usPersonNumber.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-            sameTitularConfirmed: sameTitularConfirmed,
-            beneficialOwners: owners
+            sameTitularConfirmed: sameTitularConfirmed || !isBrazil,
+            beneficialOwners: owners,
+            taxIdNumber: needsTaxId ? taxIdNumber.filter(\.isASCIIDigit) : nil,
+            birthDate: needsTaxId ? birthDate.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         )
 
         do {

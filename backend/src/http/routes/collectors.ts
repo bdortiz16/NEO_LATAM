@@ -36,6 +36,20 @@ const RegisterCollectorBody = z.object({
   devicePublicKey: z.string().min(80).max(120).optional(),
 });
 
+const SignupCollectorBody = z.object({
+  email: z.string().trim().email().max(254),
+  password: z.string().min(8).max(64),
+  country: z.enum(['BR', 'PE']),
+  language: z.enum(['es', 'pt']).optional(),
+});
+
+const SignupVerifyBody = z.object({
+  otpId: z.string().min(1).max(64),
+  code: z.string().trim().regex(/^\d{6}$/, 'Código de 6 dígitos'),
+  deviceName: z.string().trim().min(1).max(100).optional(),
+  devicePublicKey: z.string().min(80).max(120).optional(),
+});
+
 const BeneficialOwnerSchema = z.object({
   fullName: z.string().trim().min(3).max(120),
   taxIdNumber: z.string().trim().min(5).max(24),
@@ -55,6 +69,8 @@ const QuestionnaireBody = z.object({
   isUsPerson: z.boolean(),
   usPersonNumber: z.string().trim().max(30).optional(),
   sameTitularConfirmed: z.boolean(),
+  taxIdNumber: z.string().trim().min(6).max(20).optional(),
+  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha YYYY-MM-DD').optional(),
   beneficialOwners: z.array(BeneficialOwnerSchema).max(10).optional(),
 });
 
@@ -94,6 +110,24 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
       ...presentSession(session),
       collector,
     };
+  });
+
+  /** Registro por pasos (1/2): país + correo + contraseña → envía código OTP al correo. */
+  app.post('/collectors/signup', rl, async (req) => {
+    const r = await services.collectors.signupStart(parse(SignupCollectorBody, req.body));
+    return { otpId: r.otpId, maskedEmail: r.maskedEmail, expiresAt: r.expiresAt.toISOString() };
+  });
+
+  /** Registro por pasos (2/2): confirma el código y abre sesión (la identidad se verifica después con Sumsub). */
+  app.post('/collectors/signup/verify', rl, async (req) => {
+    const { session, collector } = await services.collectors.signupVerify(parse(SignupVerifyBody, req.body));
+    return { ...presentSession(session), collector };
+  });
+
+  /** «Verificar identidad»: Persona (KYC) o Empresa (KYB) → token del SDK de Sumsub. */
+  app.post('/collectors/identity/start', collectorOnly, async (req) => {
+    const body = parse(z.object({ entityType: z.enum(['individual', 'company']) }), req.body);
+    return services.collectors.startIdentityVerification(await h.currentUser(req), body.entityType);
   });
 
   /** Inicio de sesión de un Recaudador existente por correo o teléfono + contraseña. */

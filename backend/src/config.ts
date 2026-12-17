@@ -119,6 +119,10 @@ const EnvSchema = z
     SUMSUB_SECRET_KEY: z.string().optional(),
     SUMSUB_WEBHOOK_SECRET: z.string().optional(),
     SUMSUB_LEVEL_NAME: z.string().default('idv-and-phone-verification'),
+    /** Nivel KYB (empresas / PJ). Si no se define, se reutiliza SUMSUB_LEVEL_NAME. */
+    SUMSUB_KYB_LEVEL_NAME: z.string().optional(),
+    /** Nivel KYC de Recaudadores (PF) con cuestionario/capacidad financiera. Si no se define, SUMSUB_LEVEL_NAME. */
+    SUMSUB_COLLECTOR_LEVEL_NAME: z.string().optional(),
     SUMSUB_BASE_URL: z.string().url().default('https://api.sumsub.com'),
     SUMSUB_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(1200),
     // Nivel Sumsub de tipo "Applicant actions" con Selfie/Liveness (face authentication). Vacío = sin rostro.

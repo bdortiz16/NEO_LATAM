@@ -64,6 +64,8 @@ export interface KycVerifiedProfile {
   verifiedEmailFromKyc?: string | null;
   verifiedPhoneFromKyc?: string | null;
   address: KycVerifiedAddress | null;
+  /** Identificación fiscal (CPF/CNPJ/RUC) capturada por Sumsub, si existe. */
+  taxId?: string | null;
   /** Decisión del applicant en Sumsub (GREEN / RED / null si aún no tiene revisión final). */
   reviewAnswer?: string | null;
   /** El applicant tiene un documento de identidad (ID_CARD / PASSPORT / RESIDENCE_PERMIT…). */
@@ -219,6 +221,8 @@ export interface KycProvider {
     firstName: string;
     lastName: string;
     country: string;
+    /** `company` crea un applicant KYB (nivel de tipo empresa). Por defecto `individual`. */
+    applicantType?: 'individual' | 'company';
   }): Promise<{ applicantId: string }>;
   /**
    * Token del SDK (WebSDK / MobileSDK). Con `externalActionId` el token queda ligado a una

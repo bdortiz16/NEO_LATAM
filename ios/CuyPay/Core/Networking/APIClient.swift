@@ -624,6 +624,20 @@ actor APIClient: CuyPayAPI {
         return response
     }
 
+    func collectorSignup(_ request: CollectorSignupRequest) async throws -> BusinessOtpChallengeResponse {
+        try await send(try .post("/collectors/signup", body: request, auth: false))
+    }
+
+    func collectorSignupVerify(_ request: CollectorSignupVerifyRequest) async throws -> RegisterCollectorResponse {
+        let response: RegisterCollectorResponse = try await send(try .post("/collectors/signup/verify", body: request, auth: false))
+        try await tokens.store(response.authSession)
+        return response
+    }
+
+    func collectorStartIdentity(entityType: String) async throws -> CollectorIdentityStartResponse {
+        try await send(try .post("/collectors/identity/start", body: CollectorIdentityStartRequest(entityType: entityType)))
+    }
+
     func savedAccounts() async -> [SavedAccount] {
         await tokens.savedAccounts()
     }

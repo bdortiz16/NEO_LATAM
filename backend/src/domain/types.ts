@@ -91,6 +91,8 @@ export interface CollectorProfile {
   country: Exclude<SupportedCountryCode, 'CO'>;
   entityType: CollectorEntityType;
   language: CollectorLanguage;
+  /** Registro por pasos: true hasta que el recaudador confirma su correo con el código OTP. */
+  emailPending?: boolean;
   /** CPF (11 dígitos) si PF o CNPJ (14 dígitos) si PJ (Brasil), o documento fiscal local. */
   taxIdNumber: string;
   /** Fecha de nacimiento (PF) o fecha de constitución (PJ) en formato YYYY-MM-DD. */
