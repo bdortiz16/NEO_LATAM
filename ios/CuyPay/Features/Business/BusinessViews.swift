@@ -292,6 +292,18 @@ struct BusinessHomeView: View {
     @State private var showBusinessQuestionnaire = false
     @State private var isLaunchingBusinessSumsub = false
     @State private var businessQuestionnaireDone = false
+    @State private var showVerificationSheet = false
+
+    /// Origen de fondos enviado (dato del servidor o recién enviado en esta sesión).
+    private var questionnaireComplete: Bool {
+        businessQuestionnaireDone || overview?.business.questionnaireCompleted == true
+    }
+
+    /// La barra naranja solo aparece mientras falte la aprobación o el origen de fondos.
+    private var needsBusinessVerification: Bool {
+        guard let b = overview?.business else { return false }
+        return b.status != "approved" || !questionnaireComplete
+    }
 
     // Tarjetas superpuestas (Apple Wallet): "blue" = azul delante sobre blanca, "white" = blanca delante sobre azul
     @State private var frontPocket: String = "blue"
@@ -356,6 +368,25 @@ struct BusinessHomeView: View {
                 businessQuestionnaireDone = true
                 await loadAll()
             }
+        }
+        .sheet(isPresented: $showVerificationSheet) {
+            NavigationStack {
+                ZStack {
+                    BrandBackground()
+                    ScrollView {
+                        businessVerificationCard
+                            .padding(20)
+                    }
+                }
+                .navigationTitle("Verificación de empresa")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cerrar") { showVerificationSheet = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showTransferPocketPicker) {
             transferPocketPickerSheet
@@ -522,6 +553,10 @@ struct BusinessHomeView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 40)
                         } else {
+                            if needsBusinessVerification {
+                                verificationBanner
+                            }
+
                             // Tarjetas superpuestas estilo Wallet con animación 3D fluida (Blanca = Cuenta Bre-B, Azul = Recaudo LATAM)
                             ZStack(alignment: .top) {
                                 monoPocketCard
@@ -569,9 +604,6 @@ struct BusinessHomeView: View {
                                 showTransferPocketPicker = true
                             }
 
-                            if overview?.business.status != "approved" || !businessQuestionnaireDone {
-                                businessVerificationCard
-                            }
                             companyCodeCard
                             recentCollectionsCard
                         }
@@ -582,6 +614,48 @@ struct BusinessHomeView: View {
             }
             .navigationBarHidden(true)
         }
+    }
+
+    /// Barra naranja sobre las billeteras: avisa que falta completar la verificación de la empresa.
+    private var verificationBanner: some View {
+        let isApproved = overview?.business.status == "approved"
+        let title = !isApproved ? "Verifica tu empresa" : "Completa el origen de fondos"
+        let detail = !isApproved
+            ? "Completa el KYB y el origen de fondos para activar tu cuenta."
+            : "Falta enviar el cuestionario de origen de fondos."
+        return Button {
+            showVerificationSheet = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 18, weight: .bold))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.subheadline.weight(.bold))
+                    Text(detail)
+                        .font(.caption)
+                        .opacity(0.92)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [Color.orange, Color(red: 0.95, green: 0.45, blue: 0.10)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                ),
+                in: .rect(cornerRadius: 14)
+            )
+            .shadow(color: Color.orange.opacity(0.28), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
     }
 
     private var businessVerificationCard: some View {
@@ -624,14 +698,14 @@ struct BusinessHomeView: View {
                     showBusinessQuestionnaire = true
                 } label: {
                     Label(
-                        businessQuestionnaireDone ? "Origen de Fondos enviado ✓ (Editar)" : "Completar Origen de Fondos",
-                        systemImage: businessQuestionnaireDone ? "checkmark.circle.fill" : "doc.text.fill"
+                        questionnaireComplete ? "Origen de Fondos enviado ✓ (Editar)" : "Completar Origen de Fondos",
+                        systemImage: questionnaireComplete ? "checkmark.circle.fill" : "doc.text.fill"
                     )
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(businessQuestionnaireDone ? Theme.spruce : Theme.blueSolid)
+                    .foregroundStyle(questionnaireComplete ? Theme.spruce : Theme.blueSolid)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
-                    .background((businessQuestionnaireDone ? Theme.spruce : Theme.blueSolid).opacity(0.10), in: .rect(cornerRadius: 12))
+                    .background((questionnaireComplete ? Theme.spruce : Theme.blueSolid).opacity(0.10), in: .rect(cornerRadius: 12))
                 }
             }
         }

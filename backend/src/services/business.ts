@@ -290,6 +290,8 @@ export class BusinessService {
         hasBack: Boolean(b.documents?.idBack),
       },
       reviewNote: b.reviewNote ?? null,
+      questionnaireCompleted: Boolean(b.questionnaire),
+      kybStarted: Boolean(b.sumsubApplicantId),
       createdAt: user.createdAt.toISOString(),
     };
   }

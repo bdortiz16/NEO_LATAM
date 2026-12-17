@@ -1689,6 +1689,8 @@ struct BusinessProfileDTO: Codable, Hashable, Sendable, Identifiable {
     var status: String
     var companyCode: String?
     var reviewNote: String?
+    var questionnaireCompleted: Bool?
+    var kybStarted: Bool?
 }
 
 struct BusinessBalanceDTO: Codable, Hashable, Sendable {
