@@ -321,6 +321,11 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
         amountCopMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
         reference: z.string().trim().max(140).optional(),
         idempotencyKey: z.string().trim().min(6).max(128).optional(),
+        rail: z.enum(['breb', 'ach']).optional(),
+        destinationBank: z.string().trim().max(80).optional(),
+        destinationAccountType: z.enum(['savings', 'checking']).optional(),
+        destinationDocumentType: z.enum(['CC', 'CE', 'NIT', 'PA']).optional(),
+        destinationDocumentNumber: z.string().trim().max(30).optional(),
       }),
       req.body,
     );

@@ -196,6 +196,8 @@ export interface BusinessDispersionView {
   destinationAccount: string;
   destinationHolderName: string;
   reference: string;
+  rail?: 'breb' | 'ach';
+  destinationBank?: string;
   provider: string;
   providerReference: string | null;
   status: 'pending' | 'processing' | 'completed' | 'failed';
@@ -2058,6 +2060,11 @@ export class CollectorService {
       amountCopMinor: number;
       reference?: string;
       idempotencyKey?: string;
+      rail?: 'breb' | 'ach';
+      destinationBank?: string;
+      destinationAccountType?: 'savings' | 'checking';
+      destinationDocumentType?: string;
+      destinationDocumentNumber?: string;
     },
   ): Promise<BusinessDispersionView> {
     this.requireBusiness(businessUser);
@@ -2103,6 +2110,11 @@ export class CollectorService {
         destinationAccount: input.destinationAccount.trim(),
         destinationHolderName: input.destinationHolderName.trim(),
         reference: ref,
+        rail: input.rail,
+        destinationBank: input.destinationBank?.trim() || undefined,
+        destinationAccountType: input.destinationAccountType,
+        destinationDocumentType: input.destinationDocumentType,
+        destinationDocumentNumber: input.destinationDocumentNumber?.trim() || undefined,
       });
 
       if (res.status === 'failed') {
@@ -2115,6 +2127,8 @@ export class CollectorService {
           destinationAccount: input.destinationAccount.trim(),
           destinationHolderName: input.destinationHolderName.trim(),
           reference: ref,
+          rail: input.rail,
+          destinationBank: input.destinationBank?.trim() || undefined,
           provider: res.provider,
           providerReference: res.providerReference || null,
           status: 'failed',
@@ -2169,6 +2183,8 @@ export class CollectorService {
         destinationAccount: input.destinationAccount.trim(),
         destinationHolderName: input.destinationHolderName.trim(),
         reference: ref,
+        rail: input.rail,
+        destinationBank: input.destinationBank?.trim() || undefined,
         provider: res.provider,
         providerReference: res.providerReference || null,
         status: res.status,

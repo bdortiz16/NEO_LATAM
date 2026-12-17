@@ -796,6 +796,19 @@ actor APIClient: CuyPayAPI {
         try await send(try .post("/business/dispersions", body: request))
     }
 
+    func resolveBusinessBrebTarget(value: String) async throws -> BusinessBrebTarget {
+        struct Body: Encodable { let value: String }
+        return try await send(try .post("/business/transfers/resolve", body: Body(value: value)))
+    }
+
+    func startBusinessBrebSendOtp() async throws -> BusinessBrebOtpChallenge {
+        try await send(.post("/business/transfers/otp"))
+    }
+
+    func sendBusinessBreb(_ request: BusinessBrebSendRequest) async throws -> BusinessBrebSendResult {
+        try await send(try .post("/business/transfers/send", body: request))
+    }
+
     func businessAccounts() async throws -> BusinessAccountsResponse {
         try await send(.get("/business/accounts"))
     }

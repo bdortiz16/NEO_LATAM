@@ -1783,6 +1783,12 @@ struct BusinessDispersionRequest: Encodable, Sendable {
     var amountCopMinor: Int64
     var reference: String?
     var idempotencyKey: String?
+    /// Canal de salida del dispersor: "breb" (llave) o "ach" (cuenta bancaria).
+    var rail: String? = nil
+    var destinationBank: String? = nil
+    var destinationAccountType: String? = nil
+    var destinationDocumentType: String? = nil
+    var destinationDocumentNumber: String? = nil
 }
 
 struct BusinessDispersionItem: Codable, Hashable, Sendable, Identifiable {
@@ -1799,6 +1805,37 @@ struct BusinessDispersionItem: Codable, Hashable, Sendable, Identifiable {
     var failureReason: String?
     var transactionId: String?
     var createdAt: Date
+}
+
+/// Resultado de resolver una llave Bre-B (`POST /business/transfers/resolve`).
+struct BusinessBrebTarget: Codable, Hashable, Sendable {
+    var key: String
+    var holderName: String
+    var bankName: String?
+    var targetId: String?
+    var documentType: String?
+    var documentNumber: String?
+}
+
+struct BusinessBrebOtpChallenge: Codable, Hashable, Sendable {
+    var otpId: String
+    var maskedEmail: String?
+}
+
+struct BusinessBrebSendRequest: Encodable, Sendable {
+    var targetKey: String
+    var targetId: String?
+    var holderName: String
+    var amountMinor: Int64
+    var description: String?
+    var otpId: String
+    var code: String
+    var idempotencyKey: String
+}
+
+struct BusinessBrebSendResult: Codable, Hashable, Sendable {
+    var id: String
+    var status: String
 }
 
 struct BusinessDispersionsResponse: Codable, Hashable, Sendable {

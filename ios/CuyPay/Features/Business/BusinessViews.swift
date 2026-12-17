@@ -313,8 +313,7 @@ struct BusinessHomeView: View {
     @State private var showNotifications = false
     @State private var notifLastRead: Date = .distantPast
     @State private var notifSheetBaseline: Date = .distantPast
-    @State private var showBrebTransferSheet = false
-    @State private var showRecaudoDispersionSheet = false
+    @State private var showSendWizard = false
     @State private var showLogoutConfirm = false
 
     private var tabItems: [NeoTabItem] {
@@ -420,25 +419,15 @@ struct BusinessHomeView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showBrebTransferSheet) {
-            NavigationStack {
-                BusinessAccountsView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cerrar") { showBrebTransferSheet = false }
-                        }
-                    }
-            }
-        }
-        .sheet(isPresented: $showRecaudoDispersionSheet) {
-            NavigationStack {
-                BusinessDispersionsTabView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cerrar") { showRecaudoDispersionSheet = false }
-                        }
-                    }
-            }
+        .sheet(isPresented: $showSendWizard) {
+            BusinessSendWizardView(
+                principalAvailableMinor: overview?.balance.availableInt64 ?? 0,
+                dispersorAvailableMinor: overview?.recaudoBalance?.availableInt64 ?? 0,
+                onFinished: { Task { await loadAll() } },
+                onClose: { showSendWizard = false }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.hidden)
         }
     }
 
@@ -510,13 +499,9 @@ struct BusinessHomeView: View {
 
     // MARK: Enviar / Recibir
 
-    /// «Enviar» sale directo del bolsillo seleccionado (sin selector intermedio).
+    /// «Enviar» abre el asistente paso a paso (cuenta → canal → destino → monto → confirmar).
     private func startSend() {
-        if frontPocket == "white" {
-            showBrebTransferSheet = true
-        } else {
-            showRecaudoDispersionSheet = true
-        }
+        showSendWizard = true
     }
 
     /// Ventana «Recibir»: llaves/QR de la Cuenta Bre-B y código de empresa para vincular recaudadores.

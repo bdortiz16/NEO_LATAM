@@ -182,6 +182,9 @@ protocol CuyPayAPI: Sendable {
     func retryBusinessCollection(id: String) async throws -> CollectorCollectionItem
     func businessDispersions() async throws -> BusinessDispersionsResponse
     func createBusinessDispersion(_ request: BusinessDispersionRequest) async throws -> BusinessDispersionItem
+    func resolveBusinessBrebTarget(value: String) async throws -> BusinessBrebTarget
+    func startBusinessBrebSendOtp() async throws -> BusinessBrebOtpChallenge
+    func sendBusinessBreb(_ request: BusinessBrebSendRequest) async throws -> BusinessBrebSendResult
     func businessAccounts() async throws -> BusinessAccountsResponse
     func createBusinessAccount(label: String, usageMode: String) async throws -> BusinessAccountItem
     func deleteBusinessAccount(id: String) async throws
@@ -253,6 +256,9 @@ extension CuyPayAPI {
     func retryBusinessCollection(id: String) async throws -> CollectorCollectionItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func businessDispersions() async throws -> BusinessDispersionsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func createBusinessDispersion(_ request: BusinessDispersionRequest) async throws -> BusinessDispersionItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func resolveBusinessBrebTarget(value: String) async throws -> BusinessBrebTarget { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func startBusinessBrebSendOtp() async throws -> BusinessBrebOtpChallenge { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func sendBusinessBreb(_ request: BusinessBrebSendRequest) async throws -> BusinessBrebSendResult { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func businessAccounts() async throws -> BusinessAccountsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func createBusinessAccount(label: String, usageMode: String) async throws -> BusinessAccountItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func deleteBusinessAccount(id: String) async throws { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }

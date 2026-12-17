@@ -51,6 +51,12 @@ export interface CopDispersorPayoutInput {
   destinationAccount: string;
   destinationHolderName: string;
   reference: string;
+  /** Canal de salida (Bre-B por llave o ACH a cuenta bancaria). */
+  rail?: 'breb' | 'ach';
+  destinationBank?: string;
+  destinationAccountType?: 'savings' | 'checking';
+  destinationDocumentType?: string;
+  destinationDocumentNumber?: string;
 }
 
 export interface CopDispersorPayoutResult {
