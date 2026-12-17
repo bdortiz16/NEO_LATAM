@@ -895,11 +895,9 @@ struct BusinessHomeView: View {
                     .font(.headline)
                     .foregroundStyle(Theme.ink)
                 Spacer()
-                Button("Regenerar") {
-                    showRegenerateAlert = true
-                }
-                .font(.caption.weight(.bold))
-                .foregroundStyle(Theme.coral)
+                Text("Código fijo")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
 
             Text("Comparte este código con tus recaudadores para que soliciten vincularse a tu empresa.")

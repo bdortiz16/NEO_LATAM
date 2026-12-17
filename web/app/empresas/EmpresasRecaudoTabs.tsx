@@ -302,17 +302,6 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
     }
   };
 
-  const regenerateCode = async () => {
-    if (!confirm("¿Regenerar el código de empresa? El código anterior dejará de servir para nuevos recaudadores.")) return;
-    try {
-      const res = await empresasApi.regenerateCompanyCode();
-      setCompanyCode(res.companyCode);
-      setCopied(false);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "No se pudo regenerar el código");
-    }
-  };
-
   const approve = async (c: BusinessCollectorItem) => {
     setBusyId(c.userId);
     try {
@@ -440,63 +429,37 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
             Exportar
           </button>
 
-          <div
+          <button
+            type="button"
+            onClick={() => {
+              if (!companyCode) return;
+              void navigator.clipboard.writeText(companyCode);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 2200);
+            }}
             style={{
               display: "inline-flex",
               alignItems: "center",
+              gap: 8,
+              padding: "9px 15px",
               borderRadius: 12,
+              border: "none",
               background: "#0033A0",
               color: "#ffffff",
-              overflow: "hidden",
+              fontWeight: 700,
+              fontSize: 13,
+              cursor: "pointer",
               boxShadow: "0 4px 12px rgba(0, 51, 160, 0.22)",
             }}
+            title="Copiar código fijo de empresa para vincular recaudadores"
           >
-            <button
-              type="button"
-              onClick={() => {
-                if (!companyCode) return;
-                void navigator.clipboard.writeText(companyCode);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 2200);
-              }}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 8,
-                padding: "9px 14px",
-                border: "none",
-                background: "transparent",
-                color: "#ffffff",
-                fontWeight: 700,
-                fontSize: 13,
-                cursor: "pointer",
-              }}
-              title="Copiar código de empresa para vincular recaudadores"
-            >
-              <span style={{ opacity: 0.85, fontWeight: 500 }}>{copied ? "¡Copiado!" : "Código:"}</span>
-              <span style={{ fontFamily: "monospace", letterSpacing: "0.04em" }}>{companyCode || "—"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={regenerateCode}
-              title="Regenerar código de empresa"
-              style={{
-                padding: "9px 10px",
-                border: "none",
-                borderLeft: "1px solid rgba(255,255,255,0.18)",
-                background: "rgba(0,0,0,0.12)",
-                color: "#ffffff",
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-              }}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="23 4 23 10 17 10" />
-                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-              </svg>
-            </button>
-          </div>
+            <span style={{ opacity: 0.85, fontWeight: 500 }}>{copied ? "¡Copiado!" : "Código:"}</span>
+            <span style={{ fontFamily: "monospace", letterSpacing: "0.04em" }}>{companyCode || "—"}</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.85 }}>
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+          </button>
         </div>
       </div>
 
