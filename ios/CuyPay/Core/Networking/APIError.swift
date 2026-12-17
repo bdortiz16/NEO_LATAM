@@ -111,7 +111,7 @@ enum APIError: Error, Hashable, Sendable, LocalizedError {
             case .timedOut:
                 return String(localized: "La conexión tardó demasiado. Inténtalo de nuevo.")
             default:
-                return String(localized: "No pudimos conectarnos con Neo. Inténtalo de nuevo.")
+                return String(localized: "No pudimos conectarnos con Neo. Inténtalo de nuevo.") + " (\(rawCode))"
             }
         case .decoding:
             return String(localized: "Recibimos una respuesta inesperada. Inténtalo de nuevo en unos minutos.")

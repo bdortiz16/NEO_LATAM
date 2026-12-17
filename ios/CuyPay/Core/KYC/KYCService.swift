@@ -100,6 +100,12 @@ final class KYCService {
         #if canImport(IdensicMobileSDK)
         let sdk = SNSMobileSDK(accessToken: token)
         guard sdk.isReady else { throw KYCError.sdkNotReady(sdk.verboseStatus) }
+        // Si hay una hoja cerrándose, iOS ignora `present`: esperamos hasta 3 s a que termine.
+        var attempts = 0
+        while attempts < 15, let top = topViewController(), top.isBeingDismissed || top.isBeingPresented {
+            try? await Task.sleep(for: .milliseconds(200))
+            attempts += 1
+        }
         guard let presenter = topViewController() else { throw KYCError.noPresenter }
         let holder = FaceSDKHolder(sdk)
         let completed: Bool = await withCheckedContinuation { continuation in

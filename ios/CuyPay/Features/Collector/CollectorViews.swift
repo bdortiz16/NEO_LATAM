@@ -491,9 +491,8 @@ struct CollectorHomeView: View {
                 await pollActiveCollectionLoop()
             }
             .sheet(isPresented: $showIdentitySheet) {
-                IdentityTypeSheet(isPt: isPt) { entityType in
-                    showIdentitySheet = false
-                    Task { await startSumsubVerification(entityType: entityType) }
+                IdentityTypeSheet(isPt: isPt, errorMessage: errorMessage) { entityType in
+                    await startSumsubVerification(entityType: entityType, closeSheetFirst: true)
                 }
                 .presentationDetents([.large])
             }
@@ -666,12 +665,18 @@ struct CollectorHomeView: View {
             : "Documento, selfie (prueba de vida) y datos. Toma unos 3 minutos."
     }
 
-    private func startSumsubVerification(entityType: String) async {
+    private func startSumsubVerification(entityType: String, closeSheetFirst: Bool = false) async {
         isLaunchingSumsub = true
         errorMessage = nil
         defer { isLaunchingSumsub = false }
         do {
             let started = try await app.api.collectorStartIdentity(entityType: entityType)
+            if closeSheetFirst {
+                // Cerramos la hoja y esperamos a que termine la animación: presentar el SDK de
+                // Sumsub mientras otra vista se está cerrando hace que iOS lo ignore en silencio.
+                showIdentitySheet = false
+                try? await Task.sleep(for: .seconds(0.9))
+            }
             let apiRef = app.api
             _ = try await KYCService.runFaceCheck(
                 token: started.token,
@@ -686,8 +691,8 @@ struct CollectorHomeView: View {
                 showQuestionnaireSheet = collector?.questionnaireCompleted != true
             }
         } catch {
-            if !Self.isCancellation(error) { errorMessage = error.userMessage }
             await loadCollector()
+            errorMessage = error.userMessage
         }
     }
 
@@ -1257,9 +1262,11 @@ struct CollectorHomeView: View {
 struct IdentityTypeSheet: View {
     @Environment(\.dismiss) private var dismiss
     let isPt: Bool
-    let onContinue: (String) -> Void
+    var errorMessage: String? = nil
+    let onContinue: (String) async -> Void
 
     @State private var selection: String = "individual"
+    @State private var isLoading = false
 
     var body: some View {
         NavigationStack {
@@ -1295,11 +1302,23 @@ struct IdentityTypeSheet: View {
                                 : "Registro de la empresa (CNPJ/RUC), estatutos, composición societaria, socios/beneficiarios finales (≥ 25%) y representantes."
                         )
 
+                        if let errorMessage {
+                            ErrorBanner(message: errorMessage)
+                        }
+
                         PrimaryButton(
                             title: LocalizedStringKey(isPt ? "Continuar" : "Continuar"),
-                            systemImage: "arrow.right"
+                            systemImage: "arrow.right",
+                            isLoading: isLoading,
+                            isEnabled: !isLoading
                         ) {
-                            onContinue(selection)
+                            guard !isLoading else { return }
+                            isLoading = true
+                            let chosen = selection
+                            Task {
+                                await onContinue(chosen)
+                                isLoading = false
+                            }
                         }
                         .padding(.top, 6)
 
