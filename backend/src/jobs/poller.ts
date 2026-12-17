@@ -39,5 +39,27 @@ export function startPoller(container: Container): () => void {
   const handle = setInterval(() => void tick(), config.DEPOSIT_POLL_INTERVAL_MS);
   handle.unref();
   void tick();
-  return () => clearInterval(handle);
+
+  // Concilia PIX de Ia2Pay (Personas y Recaudadores) cada 15 s: acredita y notifica aunque la app esté cerrada.
+  let reconciling = false;
+  const reconcile = async () => {
+    if (reconciling) return;
+    reconciling = true;
+    try {
+      const pix = await services.pix.reconcilePendingOrders();
+      if (pix) deps.logger.info({ credited: pix }, 'ia2pay pix orders credited in background');
+      const cols = await services.collectors.reconcilePendingIa2PayCollections();
+      if (cols) deps.logger.info({ settled: cols }, 'ia2pay collector collections settled in background');
+    } catch (err) {
+      deps.logger.error({ err: (err as Error).message }, 'ia2pay reconcile tick failed');
+    } finally {
+      reconciling = false;
+    }
+  };
+  const pixHandle = setInterval(() => void reconcile(), 15_000);
+  pixHandle.unref();
+  return () => {
+    clearInterval(handle);
+    clearInterval(pixHandle);
+  };
 }

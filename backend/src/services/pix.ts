@@ -416,6 +416,39 @@ export class PixService {
     return false;
   }
 
+  /** Última vez que el job de fondo consultó cada orden (limita las consultas a Ia2Pay: 30/min). */
+  private readonly lastBackgroundCheck = new Map<string, number>();
+
+  /**
+   * Conciliación en segundo plano: consulta a Ia2Pay las órdenes pendientes aunque el cliente haya cerrado la app
+   * (y aunque el webhook no llegue). Al acreditar se publica `transaction.created` → push al dispositivo.
+   * Órdenes de la última hora: cada ≤15 s; más antiguas: cada 2 min. Máximo 4 consultas por ejecución.
+   */
+  async reconcilePendingOrders(maxChecks = 4): Promise<number> {
+    if (!this.d.ia2pay) return 0;
+    const nowMs = this.d.clock.now().getTime();
+    const pending = (await this.d.repos.pixOrders.listAll())
+      .filter((o) => this.shouldSyncOrder(o) && nowMs - o.createdAt.getTime() < 24 * 60 * 60 * 1000)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    let credited = 0;
+    let checks = 0;
+    for (const o of pending) {
+      if (checks >= maxChecks) break;
+      const ageMs = nowMs - o.createdAt.getTime();
+      const minGap = ageMs < 60 * 60_000 ? 12_000 : 120_000;
+      if (nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) < minGap) continue;
+      this.lastBackgroundCheck.set(o.id, nowMs);
+      checks += 1;
+      try {
+        const synced = await this.syncIa2PayOrder(o);
+        if (synced.status === 'completed' && o.status !== 'completed') credited += 1;
+      } catch (err) {
+        this.d.logger.warn({ pixOrderId: o.id, err: (err as Error).message }, 'ia2pay background reconcile failed');
+      }
+    }
+    return credited;
+  }
+
   async listOrders(userId: string) {
     const orders = await this.d.repos.pixOrders.listByUser(userId);
     const out = [];

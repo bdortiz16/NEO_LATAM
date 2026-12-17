@@ -1941,6 +1941,27 @@ export class CollectorService {
     return col;
   }
 
+  private readonly lastBackgroundCheck = new Map<string, number>();
+
+  /** Conciliación en segundo plano de cobros PIX (Ia2Pay) pendientes, aunque el recaudador cierre la app. */
+  async reconcilePendingIa2PayCollections(maxChecks = 3): Promise<number> {
+    if (!this.d.ia2pay) return 0;
+    const now = this.d.clock.now();
+    let settled = 0;
+    let checks = 0;
+    for (const col of [...this.collections.values()].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())) {
+      if (checks >= maxChecks) break;
+      if (col.provider !== 'ia2pay' || col.status !== 'pending') continue;
+      if (now.getTime() - col.createdAt.getTime() > 24 * 60 * 60_000) continue;
+      if (now.getTime() - (this.lastBackgroundCheck.get(col.id) ?? 0) < 12_000) continue;
+      this.lastBackgroundCheck.set(col.id, now.getTime());
+      checks += 1;
+      await this.pollIa2PayCollection(col);
+      if ((col.status as string) === 'paid') settled += 1;
+    }
+    return settled;
+  }
+
   /** Webhook de Ia2Pay para cobros de Recaudadores: verifica contra la API antes de acreditar. */
   async handleIa2PayCollectionWebhook(payload: unknown): Promise<{ matched: boolean; collectionId: string | null }> {
     const obj = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;

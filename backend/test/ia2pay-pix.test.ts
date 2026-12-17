@@ -158,4 +158,25 @@ describe('Ia2Pay Crypto API v2 · Recepción PIX (Neo Personas)', () => {
       await env.close();
     }
   });
+
+  it('concilia en segundo plano (app cerrada): acredita sin que el cliente consulte la orden', async () => {
+    const env = await makeEnv();
+    const ia2pay = env.container.deps.ia2pay as MockIa2PayGateway;
+    try {
+      const client = await registerUser(env, { firstName: 'Nora', lastName: 'Paz' });
+      await approveKyc(env, client);
+      const order = (await client.call('POST', '/v1/pix/orders', { amountBrlMinor: 25000 })).body;
+      ia2pay.orders.get(order.providerOrderId)!.status = 'Payment Confirmed';
+      // Sin GET del cliente: solo corre el job de fondo.
+      expect(await env.container.services.pix.reconcilePendingOrders()).toBe(1);
+      const bal = await client.call('GET', '/v1/wallets');
+      const cop = (bal.body.items as Array<{ currency: string; availableMinor: number }>).find((w) => w.currency === 'COP');
+      expect(cop?.availableMinor).toBe(order.quotedCopMinor);
+      // Ya acreditada: el job no vuelve a acreditar
+      env.clock.advance(20_000);
+      expect(await env.container.services.pix.reconcilePendingOrders()).toBe(0);
+    } finally {
+      await env.close();
+    }
+  });
 });
