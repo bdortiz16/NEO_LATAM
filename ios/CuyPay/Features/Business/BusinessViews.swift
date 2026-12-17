@@ -282,6 +282,7 @@ struct BusinessHomeView: View {
 
     // Sheets de gestión de recaudador
     @State private var editingCollector: CollectorMeResponse?
+    @State private var isSavingCollector = false
     @State private var isApprovingMode = false
     @State private var limitPerCollectionInput = ""
     @State private var limitDailyInput = ""
@@ -1306,31 +1307,162 @@ struct BusinessHomeView: View {
         editingCollector = col
     }
 
+    /// Ficha del recaudador: foto, datos de la persona/empresa y, al final, límites opcionales.
     private func limitsSheet(_ col: CollectorMeResponse) -> some View {
-        NavigationStack {
-            Form {
-                Section(isApprovingMode ? "Aprobar recaudador" : "Límites de cobro") {
-                    Text("\(col.firstName) \(col.lastName) (\(col.country))")
-                        .font(.headline)
-                    TextField("Límite por cobro (ej. 500.00, opcional)", text: $limitPerCollectionInput)
-                        .keyboardType(.decimalPad)
-                    TextField("Límite diario (ej. 2000.00, opcional)", text: $limitDailyInput)
-                        .keyboardType(.decimalPad)
-                }
-            }
-            .navigationTitle(isApprovingMode ? "Aprobar" : "Configurar límites")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar") { editingCollector = nil }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isApprovingMode ? "Aprobar" : "Guardar") {
-                        Task {
-                            await saveCollectorLimits(col)
-                            editingCollector = nil
+        let isCompany = col.entityType == "company"
+        let fullName = "\(col.firstName) \(col.lastName)".trimmingCharacters(in: .whitespaces)
+        let currency = col.countryConfig?.currency ?? "BRL"
+        let kycOk = col.kycStatus == .approved
+        let countryName = col.country == "BR" ? "Brasil" : (col.country == "PE" ? "Perú" : col.country)
+
+        return NavigationStack {
+            ZStack {
+                NeoCleanBackground()
+                ScrollView {
+                    VStack(spacing: 16) {
+                        // Foto + identidad
+                        VStack(spacing: 10) {
+                            CollectorSelfieAvatarView(
+                                collectorId: col.userId,
+                                firstName: col.firstName,
+                                lastName: col.lastName,
+                                size: 112
+                            )
+                            .shadow(color: Theme.inkDeepSolid.opacity(0.15), radius: 14, y: 6)
+                            Text(isCompany ? (col.companyLegalName ?? fullName) : fullName)
+                                .font(Theme.font(22, weight: .extrabold, relativeTo: .title2))
+                                .foregroundStyle(Theme.ink)
+                                .multilineTextAlignment(.center)
+                            HStack(spacing: 8) {
+                                pill(text: isCompany ? "Empresa" : "Persona", color: Theme.blueSolid)
+                                pill(text: "\(flag(col.country)) \(countryName)", color: Theme.inkDeepSolid)
+                                pill(text: kycOk ? "Identidad verificada" : "Identidad pendiente", color: kycOk ? Theme.spruce : .orange)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(20)
+                        .neoSurface(cornerRadius: Theme.cardRadius)
+
+                        // Datos
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(isCompany ? "Datos de la empresa" : "Datos de la persona")
+                                .font(Theme.font(16, weight: .extrabold, relativeTo: .headline))
+                                .foregroundStyle(Theme.ink)
+                            if isCompany {
+                                reviewRow("Razón social", col.companyLegalName)
+                                reviewRow("Nombre comercial", col.companyTradeName)
+                                reviewRow(col.country == "BR" ? "CNPJ" : "RUC", col.taxIdMasked)
+                                reviewRow("Fecha de constitución", col.birthDate)
+                                reviewRow("Representante", fullName)
+                                reviewRow("Socios / beneficiarios finales", (col.beneficialOwnersCount ?? 0) > 0 ? "\(col.beneficialOwnersCount ?? 0)" : nil)
+                            } else {
+                                reviewRow("Nombre completo", fullName)
+                                reviewRow(col.country == "BR" ? "CPF" : "Documento", col.taxIdMasked)
+                                reviewRow("Fecha de nacimiento", col.birthDate)
+                            }
+                            reviewRow("Dirección", col.addressLine)
+                            reviewRow("Correo", col.email)
+                            reviewRow("Teléfono", col.phone)
+                            if col.questionnaireCompleted == true {
+                                Divider()
+                                reviewRow("Actividad", col.occupation)
+                                reviewRow("Origen de fondos", col.sourceOfFunds)
+                                reviewRow(isCompany ? "Facturación mensual" : "Ingreso mensual", col.monthlyIncomeRange)
+                                reviewRow("Expuesta políticamente (PEP)", col.isPep.map { $0 ? "Sí" : "No" })
+                                reviewRow("US Person", col.isUsPerson.map { $0 ? "Sí" : "No" })
+                            }
+                        }
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .neoSurface(cornerRadius: Theme.cardRadius)
+
+                        if isApprovingMode && !kycOk {
+                            Label("Su verificación de identidad aún no está aprobada en Sumsub.", systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.orange.opacity(0.10), in: .rect(cornerRadius: 16))
+                        }
+
+                        // Límites (opcionales)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Límites de cobro (opcional)")
+                                .font(Theme.font(16, weight: .extrabold, relativeTo: .headline))
+                                .foregroundStyle(Theme.ink)
+                            TextField("Límite por cobro (\(currency))", text: $limitPerCollectionInput)
+                                .keyboardType(.decimalPad)
+                                .padding(12)
+                                .background(Color(red: 245 / 255, green: 246 / 255, blue: 250 / 255), in: .rect(cornerRadius: 12))
+                            TextField("Límite diario (\(currency))", text: $limitDailyInput)
+                                .keyboardType(.decimalPad)
+                                .padding(12)
+                                .background(Color(red: 245 / 255, green: 246 / 255, blue: 250 / 255), in: .rect(cornerRadius: 12))
+                        }
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .neoSurface(cornerRadius: Theme.cardRadius)
+
+                        PrimaryButton(
+                            title: isApprovingMode ? "Aprobar recaudador" : "Guardar límites",
+                            systemImage: isApprovingMode ? "checkmark.circle.fill" : "checkmark",
+                            isLoading: isSavingCollector
+                        ) {
+                            Task {
+                                isSavingCollector = true
+                                await saveCollectorLimits(col)
+                                isSavingCollector = false
+                                editingCollector = nil
+                            }
+                        }
+
+                        if isApprovingMode {
+                            Button(role: .destructive) {
+                                editingCollector = nil
+                                blockReasonInput = ""
+                                // Espera a que termine de cerrarse esta ficha antes de abrir la de bloqueo.
+                                Task {
+                                    try? await Task.sleep(for: .milliseconds(600))
+                                    blockingCollector = col
+                                }
+                            } label: {
+                                Label("Rechazar / bloquear", systemImage: "hand.raised.fill")
+                                    .font(.subheadline.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.red)
                         }
                     }
+                    .padding(Theme.horizontalPadding)
                 }
+                .scrollIndicators(.hidden)
+            }
+            .navigationTitle(isApprovingMode ? "Solicitud de recaudador" : "Recaudador")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cerrar") { editingCollector = nil }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    @ViewBuilder
+    private func reviewRow(_ title: String, _ value: String?) -> some View {
+        if let value, !value.trimmingCharacters(in: .whitespaces).isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                Text(verbatim: value)
+                    .font(Theme.font(15, weight: .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(Theme.ink)
+                    .multilineTextAlignment(.trailing)
             }
         }
     }
