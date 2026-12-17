@@ -516,13 +516,13 @@ struct BusinessHomeView: View {
                             .foregroundStyle(Theme.ink)
 
                         NavigationLink {
-                            BusinessAccountsView()
+                            BusinessMainBrebReceiveView()
                         } label: {
                             receiveRow(
                                 icon: "qrcode",
                                 tint: Theme.blueSolid,
                                 title: "Cuenta Bre-B",
-                                subtitle: "Llaves y códigos QR para cobrar en Colombia."
+                                subtitle: "Tu llave y QR principal para cobrar en Colombia."
                             )
                         }
                         .buttonStyle(.plain)

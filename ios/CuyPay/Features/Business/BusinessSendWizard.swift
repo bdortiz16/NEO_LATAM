@@ -480,7 +480,7 @@ struct BusinessSendWizardView: View {
                 title: "¿A quién le envías?",
                 subtitle: "Escribe la llave Bre-B y completamos el nombre automáticamente."
             )
-            inputField(icon: "at", placeholder: "@llave, celular, correo o documento", text: $keyInput)
+            inputField(icon: "key.horizontal.fill", placeholder: "Llave, celular, correo o documento", text: $keyInput)
                 .modifier(NeoStaggerIn(index: 0))
 
             resolveResultView

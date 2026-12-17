@@ -801,6 +801,14 @@ actor APIClient: CuyPayAPI {
         return try await send(try .post("/business/transfers/resolve", body: Body(value: value)))
     }
 
+    func businessQrs() async throws -> BusinessQrsResponse {
+        try await send(.get("/business/qrs"))
+    }
+
+    func createBusinessKey(_ request: CreateBusinessKeyRequest) async throws -> BusinessKeyDTO {
+        try await send(try .post("/business/key", body: request))
+    }
+
     func startBusinessBrebSendOtp() async throws -> BusinessBrebOtpChallenge {
         try await send(.post("/business/transfers/otp"))
     }

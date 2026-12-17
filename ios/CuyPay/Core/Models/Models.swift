@@ -1721,6 +1721,35 @@ struct BusinessOverviewResponse: Codable, Hashable, Sendable {
     var business: BusinessProfileDTO
     var balance: BusinessBalanceDTO
     var recaudoBalance: BusinessBalanceDTO?
+    /// Llave Bre-B principal de la empresa (nil si aún no la creó).
+    var key: BusinessKeyDTO?
+}
+
+struct BusinessKeyDTO: Codable, Hashable, Sendable {
+    var id: String
+    var status: String
+    var key: String?
+    var kind: String?
+}
+
+struct BusinessQrDTO: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var state: String
+    var usageMode: String
+    var amountMinor: String?
+    var imageDataUrl: String?
+    var expiresAt: String?
+    var label: String?
+}
+
+struct BusinessQrsResponse: Codable, Hashable, Sendable {
+    var items: [BusinessQrDTO]
+}
+
+struct CreateBusinessKeyRequest: Encodable, Sendable {
+    /// "name", "document" o "number".
+    var kind: String
+    var value: String
 }
 
 struct BusinessBeneficiaryItem: Codable, Hashable, Sendable, Identifiable {
