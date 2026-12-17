@@ -104,7 +104,7 @@ struct AccountTypeSelectionView: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .neoSurface(cornerRadius: 22)
+            .neoSurface(cornerRadius: Theme.cardRadius)
         }
         .buttonStyle(.plain)
     }
@@ -450,40 +450,80 @@ struct CollectorHomeView: View {
     @State private var showQuestionnaireSheet = false
     @State private var isLaunchingSumsub = false
     @State private var showIdentitySheet = false
+    @State private var hideTotals = false
+    @State private var selectedTab = "home"
+    @State private var showAccountDialog = false
 
     private var isPt: Bool { (collector?.language ?? "es") == "pt" }
 
     var body: some View {
         NavigationStack {
             ZStack {
-                BrandBackground()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        headerBar
+                NeoCleanBackground()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            headerBar
+                                .id("home")
 
-                        if let errorMessage {
-                            ErrorBanner(message: errorMessage)
-                        }
-
-                        if isLoading && collector == nil {
-                            ProgressView()
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 40)
-                        } else if let c = collector {
-                            if c.permissions.canCollect {
-                                pixGeneratorCard(c)
-                                collectorTotalsAndHistoryCard
+                            if let errorMessage {
+                                ErrorBanner(message: errorMessage)
                             }
-                            kycCard(c)
-                            companyLinkCard(c)
-                            if !c.permissions.canCollect {
-                                collectionStatusCard(c)
+
+                            if isLoading && collector == nil {
+                                ProgressView()
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 40)
+                            } else if let c = collector {
+                                if c.permissions.canCollect {
+                                    collectorBalanceCard(proxy: proxy)
+                                    pixGeneratorCard(c)
+                                        .id("collect")
+                                    collectorTotalsAndHistoryCard
+                                        .id("history")
+                                }
+                                kycCard(c)
+                                    .id("identity")
+                                companyLinkCard(c)
+                                    .id("company")
+                                if !c.permissions.canCollect {
+                                    collectionStatusCard(c)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, Theme.horizontalPadding)
+                        .padding(.top, 8)
+                        .padding(.bottom, 24)
+                    }
+                    .scrollIndicators(.hidden)
+                    .refreshable { await loadCollector() }
+                    .safeAreaInset(edge: .bottom) {
+                        NeoFloatingTabBar(
+                            items: tabItems,
+                            selectedID: selectedTab
+                        ) { item in
+                            if item.id == "account" {
+                                showAccountDialog = true
+                            } else {
+                                selectedTab = item.id
+                                withAnimation(.snappy) { proxy.scrollTo(item.id, anchor: .top) }
                             }
                         }
                     }
-                    .padding(20)
                 }
-                .refreshable { await loadCollector() }
+            }
+            .confirmationDialog(
+                isPt ? "Minha conta" : "Mi cuenta",
+                isPresented: $showAccountDialog,
+                titleVisibility: .visible
+            ) {
+                Button(isPt ? "Trocar de conta" : "Cambiar de cuenta") {
+                    Task { await app.openAccountSwitcher() }
+                }
+                Button(isPt ? "Cerrar sesión" : "Cerrar sesión", role: .destructive) {
+                    Task { await app.logout() }
+                }
+                Button(isPt ? "Cancelar" : "Cancelar", role: .cancel) {}
             }
             .navigationBarHidden(true)
             .task { await loadCollector() }
@@ -512,12 +552,25 @@ struct CollectorHomeView: View {
         }
     }
 
+    private var tabItems: [NeoTabItem] {
+        var items = [NeoTabItem(id: "home", systemImage: "house.fill", label: "Inicio")]
+        if collector?.permissions.canCollect == true {
+            items.append(NeoTabItem(id: "collect", systemImage: "qrcode", label: "Cobrar"))
+            items.append(NeoTabItem(id: "history", systemImage: "clock.arrow.circlepath", label: "Historial"))
+        } else {
+            items.append(NeoTabItem(id: "identity", systemImage: "person.badge.shield.checkmark.fill", label: "Identidad"))
+            items.append(NeoTabItem(id: "company", systemImage: "building.2.fill", label: "Empresa"))
+        }
+        items.append(NeoTabItem(id: "account", systemImage: "person.crop.circle.fill", label: "Cuenta"))
+        return items
+    }
+
     private var headerBar: some View {
-        HStack {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                NeoLogo(size: 24)
+                NeoLogo(size: 26)
                 Text(isPt ? "Modo Arrecadador" : "Modo Recaudador")
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.font(12, weight: .semibold, relativeTo: .caption))
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -527,32 +580,74 @@ struct CollectorHomeView: View {
                     Task { await switchLanguage(next) }
                 } label: {
                     Text(c.language.uppercased())
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(Theme.blueSolid)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Theme.blueSolid.opacity(0.10), in: .capsule)
+                        .font(Theme.font(13, weight: .bold, relativeTo: .footnote))
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: 46, height: 46)
+                        .background(Color.white, in: Circle())
+                        .overlay(Circle().strokeBorder(Theme.inkDeepSolid.opacity(0.05), lineWidth: 1))
+                        .shadow(color: Theme.inkDeepSolid.opacity(0.07), radius: 10, x: 0, y: 4)
                 }
+                .buttonStyle(.plain)
             }
-            Button {
+            NeoHeaderCircleButton(systemImage: "person.2", accessibility: "Cambiar de cuenta") {
                 Task { await app.openAccountSwitcher() }
-            } label: {
-                Image(systemName: "person.2.circle")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.blueSolid)
-                    .padding(8)
-                    .background(Theme.blueSolid.opacity(0.10), in: .circle)
-            }
-            Button {
-                Task { await app.logout() }
-            } label: {
-                Image(systemName: "rectangle.portrait.and.arrow.right")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(8)
-                    .background(Color.white.opacity(0.8), in: .circle)
             }
         }
+    }
+
+    /// Tarjeta de saldo estilo Neo: total recaudado + acciones circulares.
+    private func collectorBalanceCard(proxy: ScrollViewProxy) -> some View {
+        let total = formatBrl(summary?.totalPaidMinor ?? 0)
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text(isPt ? "Total arrecadado" : "Total recaudado")
+                    .font(Theme.font(14, weight: .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                NeoDarkPill(text: "🇧🇷 BRL")
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    Text(verbatim: hideTotals ? "R$ ••••••" : total)
+                        .font(Theme.font(40, weight: .extrabold, relativeTo: .largeTitle))
+                        .tracking(-1.0)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.ink)
+                        .minimumScaleFactor(0.55)
+                        .lineLimit(1)
+                    Button {
+                        withAnimation(.snappy) { hideTotals.toggle() }
+                    } label: {
+                        Image(systemName: hideTotals ? "eye.slash" : "eye")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text(verbatim: "\(isPt ? "Hoje" : "Hoy") · \(hideTotals ? "••••" : formatBrl(summary?.todayPaidMinor ?? 0)) · \(summary?.todayPaidCount ?? 0) \(isPt ? "pagos" : "pagados")")
+                    .font(Theme.font(12.5, weight: .medium, relativeTo: .caption))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 12) {
+                NeoRoundAction(title: "Cobrar", systemImage: "qrcode") {
+                    selectedTab = "collect"
+                    withAnimation(.snappy) { proxy.scrollTo("collect", anchor: .top) }
+                }
+                NeoRoundAction(title: "Historial", systemImage: "clock.arrow.circlepath") {
+                    selectedTab = "history"
+                    withAnimation(.snappy) { proxy.scrollTo("history", anchor: .top) }
+                }
+                NeoRoundAction(title: "Empresa", systemImage: "building.2") {
+                    selectedTab = "company"
+                    withAnimation(.snappy) { proxy.scrollTo("company", anchor: .top) }
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: Theme.cardRadius)
     }
 
     private func kycCard(_ c: CollectorMeResponse) -> some View {
@@ -636,7 +731,7 @@ struct CollectorHomeView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neoSurface(cornerRadius: 22)
+        .neoSurface(cornerRadius: Theme.cardRadius)
     }
 
     private func kycSubtitle(_ c: CollectorMeResponse, approved: Bool, rejected: Bool, started: Bool, isBr: Bool) -> String {
@@ -794,7 +889,7 @@ struct CollectorHomeView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neoSurface(cornerRadius: 22)
+        .neoSurface(cornerRadius: Theme.cardRadius)
     }
 
     private func pixGeneratorCard(_ c: CollectorMeResponse) -> some View {
@@ -955,46 +1050,14 @@ struct CollectorHomeView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neoSurface(cornerRadius: 22)
+        .neoSurface(cornerRadius: Theme.cardRadius)
     }
 
     private var collectorTotalsAndHistoryCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(isPt ? "Resumo de cobranças" : "Resumen de cobros")
-                .font(.headline)
+            Text(isPt ? "Histórico de cobranças" : "Historial de cobros")
+                .font(Theme.font(17, weight: .extrabold, relativeTo: .headline))
                 .foregroundStyle(Theme.ink)
-
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(isPt ? "Hoje" : "Hoy")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(formatBrl(summary?.todayPaidMinor ?? 0))
-                        .font(.headline.monospacedDigit())
-                        .foregroundStyle(Theme.ink)
-                    Text("\(summary?.todayPaidCount ?? 0) \(isPt ? "pagos" : "pagados")")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(Color.white.opacity(0.7), in: .rect(cornerRadius: 14))
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(isPt ? "Total arrecadado" : "Total recaudado")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(formatBrl(summary?.totalPaidMinor ?? 0))
-                        .font(.headline.monospacedDigit())
-                        .foregroundStyle(Theme.spruce)
-                    Text("\(summary?.totalPaidCount ?? 0) \(isPt ? "pagos" : "pagados")")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(Theme.spruce.opacity(0.08), in: .rect(cornerRadius: 14))
-            }
 
             if collections.isEmpty {
                 Text(isPt ? "Nenhuma cobrança gerada ainda." : "Aún no has generado cobros.")
@@ -1020,7 +1083,7 @@ struct CollectorHomeView: View {
                             )
                         }
                         .padding(10)
-                        .background(Color.white.opacity(0.65), in: .rect(cornerRadius: 12))
+                        .background(Color(red: 245 / 255, green: 246 / 255, blue: 250 / 255), in: .rect(cornerRadius: 14))
                         .onTapGesture {
                             if item.status == "pending" {
                                 activeCollection = item
@@ -1033,7 +1096,7 @@ struct CollectorHomeView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neoSurface(cornerRadius: 22)
+        .neoSurface(cornerRadius: Theme.cardRadius)
     }
 
     private func collectionStatusCard(_ c: CollectorMeResponse) -> some View {
@@ -1055,7 +1118,7 @@ struct CollectorHomeView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neoSurface(cornerRadius: 22)
+        .neoSurface(cornerRadius: Theme.cardRadius)
     }
 
     private var parsedAmountMinor: Int64 {

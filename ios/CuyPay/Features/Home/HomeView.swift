@@ -57,21 +57,31 @@ struct HomeView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ZStack {
-                BrandBackground()
+                NeoCleanBackground()
                 ScrollView {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 16) {
                         header
 
                         if let user = app.user, user.kycStatus != .approved {
                             KYCBanner(status: user.kycStatus) { sheet = .kyc }
                         }
 
-                        VStack(spacing: 12) {
-                            BalanceHeader(wallet: store.wallet(for: pocket), currency: pocket, hideAmounts: $hideAmounts)
-                                .redacted(reason: store.hasLoadedOnce ? [] : .placeholder)
-                        }
-                        .padding(.top, 14)
-                        .padding(.bottom, 10)
+                        NeoBalanceCard(
+                            wallet: store.wallet(for: pocket),
+                            currency: pocket,
+                            hideAmounts: $hideAmounts,
+                            onSend: { openGated(.send(preselected: nil)) },
+                            onReceive: { openGated(.receive) },
+                            onMore: { sheet = .menu }
+                        )
+                        .redacted(reason: store.hasLoadedOnce ? [] : .placeholder)
+
+                        NeoQuickSendCard(
+                            beneficiaries: store.beneficiaries.filter { $0.status == .active },
+                            onSelect: { openGated(.send(preselected: $0)) },
+                            onAdd: { openGated(.addBeneficiary) },
+                            onSeeAll: { path.append(.beneficiaries) }
+                        )
 
                         if let error = store.errorMessage, store.wallets.isEmpty {
                             ErrorBanner(message: error)
@@ -95,11 +105,22 @@ struct HomeView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                BottomActionBar(
-                    onSend: { openGated(.send(preselected: nil)) },
-                    onMenu: { sheet = .menu },
-                    onReceive: { openGated(.receive) }
-                )
+                NeoFloatingTabBar(
+                    items: [
+                        NeoTabItem(id: "home", systemImage: "house.fill", label: "Inicio"),
+                        NeoTabItem(id: "activity", systemImage: "list.bullet.rectangle.fill", label: "Movimientos"),
+                        NeoTabItem(id: "card", systemImage: "creditcard.fill", label: "Tarjeta"),
+                        NeoTabItem(id: "menu", systemImage: "square.grid.2x2.fill", label: "Menú"),
+                    ],
+                    selectedID: "home"
+                ) { item in
+                    switch item.id {
+                    case "activity": path.append(.allTransactions(pocket))
+                    case "card": openGated(.card)
+                    case "menu": sheet = .menu
+                    default: break
+                    }
+                }
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: HomeDestination.self) { destination in
@@ -144,7 +165,16 @@ struct HomeView: View {
     // MARK: Encabezado
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 12) {
+            NeoLogo(size: 26)
+            Spacer()
+            NeoHeaderCircleButton(
+                systemImage: store.unreadNotificationsCount > 0 ? "bell.badge.fill" : "bell",
+                showsBadge: store.unreadNotificationsCount > 0,
+                accessibility: "Notificaciones"
+            ) {
+                sheet = .notifications
+            }
             Button {
                 path.append(.profile)
             } label: {
@@ -158,46 +188,6 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Perfil y seguridad"))
-
-            Spacer()
-            NeoLogo(size: 21)
-            Spacer()
-
-            ZStack(alignment: .topTrailing) {
-                Button {
-                    sheet = .notifications
-                } label: {
-                    Image(systemName: store.unreadNotificationsCount > 0 ? "bell.badge.fill" : "bell")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Theme.ink)
-                        .frame(width: 46, height: 46)
-                        .background(
-                            colorScheme == .dark ? Theme.inkSurface : Color.white,
-                            in: Circle()
-                        )
-                        .overlay(
-                            Circle()
-                                .strokeBorder(
-                                    colorScheme == .dark ? Color.white.opacity(0.10) : Theme.inkDeepSolid.opacity(0.05),
-                                    lineWidth: 1
-                                )
-                        )
-                        .shadow(color: Theme.inkDeepSolid.opacity(colorScheme == .dark ? 0.34 : 0.07), radius: 10, x: 0, y: 4)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Notificaciones"))
-
-                if store.unreadNotificationsCount > 0 {
-                    Circle()
-                        .fill(Theme.orangeSolid)
-                        .frame(width: 10, height: 10)
-                        .overlay {
-                            Circle().strokeBorder(colorScheme == .dark ? Theme.inkDeep : Color.white, lineWidth: 2)
-                        }
-                        .offset(x: -2, y: 2)
-                        .allowsHitTesting(false)
-                }
-            }
         }
         .padding(.top, 6)
     }
@@ -301,8 +291,8 @@ struct TransactionsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
-                Text("Movimientos")
-                    .font(Theme.font(20, weight: .extrabold, relativeTo: .title3))
+                Text("Historial")
+                    .font(Theme.font(17, weight: .extrabold, relativeTo: .headline))
                     .foregroundStyle(Theme.ink)
                 Spacer()
                 Button("Ver todo", action: onSeeAll)

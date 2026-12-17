@@ -696,65 +696,170 @@ struct TransactionRow: View {
     }
 }
 
-// MARK: - Barra inferior flotante Neo
+// MARK: - Tarjeta de saldo estilo Neo (saldo grande + acciones circulares)
 
-struct BottomActionBar: View {
+struct NeoBalanceCard: View {
+    let wallet: Wallet?
+    let currency: Currency
+    @Binding var hideAmounts: Bool
     let onSend: () -> Void
-    let onMenu: () -> Void
     let onReceive: () -> Void
+    let onMore: () -> Void
+
+    private var available: Money { wallet?.available ?? .zero(currency) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .center) {
+                Text("Saldo total")
+                    .font(Theme.font(14, weight: .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                NeoDarkPill(text: "\(currency.flag) \(currency.code)")
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 10) {
+                    amountText
+                    Button {
+                        withAnimation(.snappy) { hideAmounts.toggle() }
+                    } label: {
+                        Image(systemName: hideAmounts ? "eye.slash" : "eye")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hideAmounts ? Text("Mostrar saldo") : Text("Ocultar saldo"))
+                }
+                if let wallet, wallet.heldMinor > 0, !hideAmounts {
+                    Text("Retenido: \(wallet.held.formatted())")
+                        .font(Theme.font(12, weight: .medium, relativeTo: .caption))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 12) {
+                NeoRoundAction(title: "Enviar", systemImage: "arrow.up", action: onSend)
+                NeoRoundAction(title: "Recibir", systemImage: "arrow.down", action: onReceive)
+                NeoRoundAction(title: "Más", systemImage: "plus", action: onMore)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: Theme.cardRadius)
+        .sensoryFeedback(.selection, trigger: hideAmounts)
+    }
+
+    @ViewBuilder
+    private var amountText: some View {
+        if hideAmounts {
+            Text(verbatim: available.maskedString)
+                .font(Theme.font(40, weight: .extrabold, relativeTo: .largeTitle))
+                .tracking(-1.0)
+                .foregroundStyle(Theme.ink)
+                .accessibilityLabel(Text("Saldo oculto"))
+        } else {
+            let showFraction = currency.alwaysShowsFraction || available.fractionMagnitude != 0
+            let fraction = available.fractionMagnitude
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(verbatim: available.formatted(includeSymbol: true).components(separatedBy: ",").first ?? "")
+                    .foregroundStyle(Theme.ink)
+                if showFraction {
+                    Text(verbatim: "," + (fraction < 10 ? "0\(fraction)" : "\(fraction)"))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(Theme.font(40, weight: .extrabold, relativeTo: .largeTitle))
+            .tracking(-1.0)
+            .monospacedDigit()
+            .minimumScaleFactor(0.55)
+            .lineLimit(1)
+            .contentTransition(.numericText())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: available.formatted()))
+        }
+    }
+}
+
+// MARK: - Envío rápido (avatares de beneficiarios)
+
+struct NeoQuickSendCard: View {
+    let beneficiaries: [Beneficiary]
+    let onSelect: (Beneficiary) -> Void
+    let onAdd: () -> Void
+    let onSeeAll: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 12) {
-            actionPill(title: "Recibir", systemImage: "arrow.down", action: onReceive)
-
-            Button(action: onMenu) {
-                Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 19, weight: .semibold))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Envío rápido")
+                    .font(Theme.font(17, weight: .extrabold, relativeTo: .headline))
                     .foregroundStyle(Theme.ink)
-                    .frame(width: 54, height: 54)
-                    .background(surfaceColor, in: Circle())
-                    .overlay(Circle().strokeBorder(borderColor, lineWidth: 1))
-                    .shadow(color: shadowColor, radius: 14, x: 0, y: 6)
+                Spacer()
+                Button(action: onSeeAll) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("Buscar")
+                            .font(Theme.font(12.5, weight: .bold, relativeTo: .footnote))
+                    }
+                    .foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(
+                        colorScheme == .dark ? Color.white.opacity(0.08) : Color(red: 245 / 255, green: 246 / 255, blue: 250 / 255),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Ver todos los beneficiarios"))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Más opciones"))
 
-            actionPill(title: "Enviar", systemImage: "arrow.up", action: onSend)
-        }
-        .padding(.horizontal, Theme.horizontalPadding)
-        .padding(.bottom, 6)
-    }
+            ScrollView(.horizontal) {
+                HStack(spacing: 16) {
+                    Button(action: onAdd) {
+                        VStack(spacing: 6) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 54, height: 54)
+                                .background(Theme.inkDeepSolid, in: .circle)
+                            Text("Nuevo")
+                                .font(Theme.font(12, weight: .medium, relativeTo: .caption))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Agregar beneficiario"))
 
-    private var surfaceColor: Color {
-        colorScheme == .dark ? Theme.inkSurface : Color.white
-    }
-
-    private var borderColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.10) : Theme.inkDeepSolid.opacity(0.05)
-    }
-
-    private var shadowColor: Color {
-        Theme.inkDeepSolid.opacity(colorScheme == .dark ? 0.42 : 0.08)
-    }
-
-    private func actionPill(title: LocalizedStringKey, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 16, weight: .semibold))
-                Text(title)
-                    .font(Theme.font(15, weight: .bold, relativeTo: .body))
+                    ForEach(beneficiaries.prefix(8)) { beneficiary in
+                        Button {
+                            onSelect(beneficiary)
+                        } label: {
+                            VStack(spacing: 6) {
+                                AvatarView(initials: beneficiary.initials, size: 54, seed: beneficiary.id)
+                                Text(verbatim: beneficiary.displayName.components(separatedBy: " ").first ?? beneficiary.displayName)
+                                    .font(Theme.font(12, weight: .medium, relativeTo: .caption))
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: 62)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("Enviar a \(beneficiary.displayName)"))
+                    }
+                }
+                .padding(.vertical, 2)
             }
-            .foregroundStyle(Theme.ink)
-            .frame(maxWidth: .infinity)
-            .frame(height: 54)
-            .background(surfaceColor, in: Capsule())
-            .overlay(Capsule().strokeBorder(borderColor, lineWidth: 1))
-            .shadow(color: shadowColor, radius: 14, x: 0, y: 6)
+            .scrollIndicators(.hidden)
         }
-        .buttonStyle(.plain)
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neoSurface(cornerRadius: Theme.cardRadius)
     }
 }
 
