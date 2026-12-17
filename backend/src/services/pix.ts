@@ -11,7 +11,7 @@ import type { KeyedMutex, ServiceDeps } from './deps.js';
 import { requireKycApproved } from './kyc.js';
 import type { LedgerService } from './ledger.js';
 import type { LimitsService } from './limits.js';
-import { assertNotFrozen, getCustomerControl, getFxSettings } from './runtime-config.js';
+import { assertNotFrozen, getCustomerControl, getFxSettings, resolvePixProvider } from './runtime-config.js';
 
 /**
  * Recepción de BRL por Pix.
@@ -361,6 +361,7 @@ export class PixService {
   async createReceivePixOrder(user: User, input: { amountBrlMinor: number; idempotencyKey?: string }) {
     requireKycApproved(user);
     await assertNotFrozen(this.d, user.id);
+    await resolvePixProvider(this.d, 'person');
     if (!this.d.ia2pay) {
       throw new AppError('PROVIDER_ERROR', 'El servicio automático de recepción PIX (Ia2Pay) no está configurado.', { provider: 'ia2pay' });
     }

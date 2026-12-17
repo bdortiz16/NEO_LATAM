@@ -1,8 +1,8 @@
 import { AppError } from '../../lib/errors.js';
 import type { ServiceDeps } from '../deps.js';
 
-export type ProviderId = 'coinsenda' | 'mono' | 'sumsub' | 'sartblock' | 'brl_partner' | 'otp';
-export const PROVIDER_IDS: readonly ProviderId[] = ['coinsenda', 'mono', 'sumsub', 'sartblock', 'brl_partner', 'otp'];
+export type ProviderId = 'coinsenda' | 'mono' | 'sumsub' | 'sartblock' | 'brl_partner' | 'otp' | 'ia2pay' | 'foxbit';
+export const PROVIDER_IDS: readonly ProviderId[] = ['coinsenda', 'mono', 'sumsub', 'sartblock', 'brl_partner', 'otp', 'ia2pay', 'foxbit'];
 
 const NAMES: Record<ProviderId, string> = {
   coinsenda: 'Coinsenda (Bre-B Recaudo y Tarjetas)',
@@ -11,6 +11,8 @@ const NAMES: Record<ProviderId, string> = {
   sartblock: 'Sartblock (AML)',
   brl_partner: 'Socio BRL / PIX',
   otp: 'OTP / SMS',
+  ia2pay: 'Ia2Pay (PIX · Personas y Recaudadores)',
+  foxbit: 'Foxbit (PIX · Recaudadores)',
 };
 
 export interface ProviderStatus {
@@ -39,6 +41,7 @@ export class ProviderHealthService {
       return this.d.config.PROVIDERS_MODE === 'live' && Boolean(this.d.config.MONO_CLIENT_ID) ? 'live' : 'mock';
     }
     if (id === 'brl_partner') return this.d.config.BRL_PROVIDER_MODE ?? this.d.config.PROVIDERS_MODE;
+    if (id === 'foxbit') return this.d.foxbit.environment === 'mock' ? 'mock' : 'live';
     if (id === 'otp') return this.d.config.NODE_ENV === 'production' ? 'live' : 'mock';
     return this.d.config.PROVIDERS_MODE;
   }
@@ -58,6 +61,10 @@ export class ProviderHealthService {
         return brl.healthCheck ? () => brl.healthCheck!() : () => brl.getMidRate('COP', 'BRL').then(() => undefined);
       case 'otp':
         return otp.healthCheck ? () => otp.healthCheck!() : null;
+      case 'ia2pay':
+        return this.d.ia2pay ? () => this.d.ia2pay!.healthCheck().then(() => undefined) : null;
+      case 'foxbit':
+        return this.d.foxbit.healthCheck ? () => this.d.foxbit.healthCheck!() : null;
     }
   }
 

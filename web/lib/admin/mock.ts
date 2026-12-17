@@ -3,6 +3,8 @@ import type { AdminApi, StreamStatus } from "./api";
 import { can, permissionsForRole } from "./rbac";
 import { customerRateFrom, quote } from "../fx";
 import type {
+  PixRouting,
+  PixRoutingPatch,
   Admin,
   AdminCard,
   AdminPixKey,
@@ -84,6 +86,7 @@ interface State {
   beneficiaries: AdminBeneficiary[];
   alerts: ComplianceAlert[];
   providers: ProviderStatus[];
+  pixRouting: PixRouting;
   fx: FxConfig;
   limits: LimitsConfig;
   audit: AuditEntry[];
@@ -445,6 +448,15 @@ function seed(): State {
     beneficiaries,
     alerts,
     providers,
+    pixRouting: {
+      collectorProvider: "foxbit",
+      personProvider: "ia2pay",
+      paused: { foxbit: false, ia2pay: false },
+      maintenance: { active: false, until: null, message: null },
+      configured: { foxbit: true, ia2pay: true },
+      updatedAt: null,
+      updatedBy: null,
+    },
     fx,
     limits: clone(DEFAULT_LIMITS),
     audit,
@@ -1706,6 +1718,32 @@ export function createMockApi(): AdminApi {
       }
       emit({ type: "provider.status", data: clone(p) });
       return clone(p);
+    },
+
+    async pixRouting() {
+      await latency();
+      requireAuth();
+      return clone(s.pixRouting);
+    },
+    async updatePixRouting(patch: PixRoutingPatch, reason: string) {
+      await latency();
+      const a = requirePerm("treasury:write");
+      requireReason(reason);
+      const before = clone(s.pixRouting);
+      const next = clone(s.pixRouting);
+      if (patch.collectorProvider) next.collectorProvider = patch.collectorProvider;
+      if (patch.paused) next.paused = { ...next.paused, ...patch.paused };
+      if (patch.maintenanceMinutes !== undefined) {
+        next.maintenance =
+          patch.maintenanceMinutes > 0
+            ? { active: true, until: new Date(Date.now() + patch.maintenanceMinutes * 60_000).toISOString(), message: patch.maintenanceMessage ?? null }
+            : { active: false, until: null, message: null };
+      }
+      next.updatedAt = new Date().toISOString();
+      next.updatedBy = a.email;
+      s.pixRouting = next;
+      audit("providers.pix_routing_update", "provider", "brl_pix", reason, before, next);
+      return clone(next);
     },
 
     async auditLog(q) {

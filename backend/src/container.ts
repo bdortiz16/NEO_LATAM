@@ -44,6 +44,7 @@ import { AdminCardService } from './services/admin/cards.js';
 import { AdminTransactionService } from './services/admin/transactions.js';
 import { ComplianceService } from './services/admin/compliance.js';
 import { ProviderHealthService } from './services/admin/providers.js';
+import { PixRoutingService } from './services/admin/pix-routing.js';
 import { SavingsService } from './services/savings.js';
 import { LoansService } from './services/loans.js';
 import { PixService } from './services/pix.js';
@@ -287,6 +288,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
     transactions: new AdminTransactionService(deps, audit, ledger, limits, mutex),
     compliance,
     providers,
+    pixRouting: new PixRoutingService(deps, audit),
     treasury,
     savings,
     loans,

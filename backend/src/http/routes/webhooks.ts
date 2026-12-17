@@ -59,6 +59,11 @@ export function registerWebhookRoutes(app: FastifyInstance, { services, deps }: 
       'ia2pay webhook received',
     );
     const result = await services.pix.handleIa2PayWebhook(req.body);
+    if (!result.matched) {
+      // No es una orden de Personas: puede ser un cobro PIX de un Recaudador (Ia2Pay activo).
+      const col = await services.collectors.handleIa2PayCollectionWebhook(req.body);
+      if (col.matched) return { ok: true, received: true, matched: true, orderId: col.collectionId, scope: 'collector' };
+    }
     return { ok: true, received: true, ...result };
   });
 

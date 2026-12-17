@@ -27,6 +27,8 @@ import type {
   CustomerQuery,
   Dashboard,
   FxConfig,
+  PixRouting,
+  PixRoutingPatch,
   FxConfigInput,
   LimitItem,
   LimitsConfig,
@@ -112,6 +114,8 @@ export interface AdminApi {
 
   providers(): Promise<{ items: ProviderStatus[] }>;
   checkProvider(id: string): Promise<ProviderStatus>;
+  pixRouting(): Promise<PixRouting>;
+  updatePixRouting(patch: PixRoutingPatch, reason: string): Promise<PixRouting>;
 
   auditLog(q: AuditQuery): Promise<Page<AuditEntry>>;
 
@@ -309,6 +313,8 @@ export function createHttpApi(baseUrl: string): AdminApi {
     updateLimitsConfig: (tier, items, reason) => req("PUT", `/admin/limits-config/${tier}`, { items, reason }),
     providers: () => req("GET", "/admin/providers"),
     checkProvider: (id) => req("POST", `/admin/providers/${encodeURIComponent(id)}/check`),
+    pixRouting: () => req("GET", "/admin/providers/pix-routing"),
+    updatePixRouting: (patch, reason) => req("PUT", "/admin/providers/pix-routing", { ...patch, reason }),
     auditLog: (q) => req("GET", `/admin/audit-log${qs(q)}`),
     users: () => req("GET", "/admin/users"),
     createUser: (body, reason) => req("POST", "/admin/users", { ...body, reason }),

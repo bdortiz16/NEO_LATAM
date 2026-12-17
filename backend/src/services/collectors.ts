@@ -25,7 +25,8 @@ import type { AuditService } from './admin/audit.js';
 import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { LedgerService } from './ledger.js';
 import type { PushNotificationService } from './push.js';
-import { getFxSettings } from './runtime-config.js';
+import { getFxSettings, getPixRouting, resolvePixProvider, type PixProviderId } from './runtime-config.js';
+import { normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -225,6 +226,9 @@ export class CollectorService {
     { photo: { buffer: Buffer; contentType: string } | null; expiresAt: number }
   >();
 
+  /** Proveedor PIX activo para Recaudadores (caché corta del ajuste del portal admin). */
+  private collectorProviderCache: { provider: PixProviderId; at: number } = { provider: 'foxbit', at: 0 };
+
   constructor(
     private readonly d: ServiceDeps,
     private readonly auth: AuthService,
@@ -233,6 +237,20 @@ export class CollectorService {
     private readonly push: PushNotificationService,
     private readonly mutex: KeyedMutex,
   ) {}
+
+  /** Lee (con caché de 5 s) qué proveedor atiende hoy los cobros PIX de Recaudadores. */
+  private async activeCollectorProvider(force = false): Promise<PixProviderId> {
+    const nowMs = Date.now();
+    if (!force && nowMs - this.collectorProviderCache.at < 5_000) return this.collectorProviderCache.provider;
+    const routing = await getPixRouting(this.d);
+    this.collectorProviderCache = { provider: routing.value.collectorProvider, at: nowMs };
+    return routing.value.collectorProvider;
+  }
+
+  /** Recaudador BR con Ia2Pay activo: el KYC lo da Sumsub (no hace falta sub-cuenta Foxbit). */
+  private usesIa2PayCollection(c: CollectorProfile): boolean {
+    return c.country === 'BR' && this.collectorProviderCache.provider === 'ia2pay';
+  }
 
   private async recordUserAudit(
     actor: User,
@@ -611,7 +629,7 @@ export class CollectorService {
   presentCollectorMe(user: User): CollectorMeView {
     this.requireCollector(user);
     const c = user.collector;
-    const needsFoxbit = getCollectorCountryConfig(c.country)?.collectionProvider === 'foxbit';
+    const needsFoxbit = getCollectorCountryConfig(c.country)?.collectionProvider === 'foxbit' && !this.usesIa2PayCollection(c);
     const canCollect =
       user.kycStatus === 'approved' &&
       c.linkStatus === 'approved' &&
@@ -666,7 +684,10 @@ export class CollectorService {
         canTransfer: false,
         canWithdraw: false,
       },
-      providers: resolveProvidersForAccount('collector', this.d.copDispersor.providerId),
+      providers: {
+        ...resolveProvidersForAccount('collector', this.d.copDispersor.providerId),
+        ...(c.country === 'BR' ? { brlCollectionProvider: this.collectorProviderCache.provider } : {}),
+      },
     };
   }
 
@@ -735,6 +756,7 @@ export class CollectorService {
   private needsTaxId(c: CollectorProfile): boolean {
     return (
       getCollectorCountryConfig(c.country)?.collectionProvider === 'foxbit' &&
+      !this.usesIa2PayCollection(c) &&
       !c.foxbitSubMemberSn &&
       c.sumsubStatus === 'approved' &&
       !c.taxIdNumber
@@ -794,7 +816,10 @@ export class CollectorService {
               const owner = await this.d.repos.users.byPhone(profile.phone);
               if (!owner || owner.id === user.id) user.phone = profile.phone;
             }
-            if (user.kycStatus !== 'approved' && getCollectorCountryConfig(c.country)?.collectionProvider !== 'foxbit') {
+            if (
+              user.kycStatus !== 'approved' &&
+              (getCollectorCountryConfig(c.country)?.collectionProvider !== 'foxbit' || this.usesIa2PayCollection(c))
+            ) {
               user.kycStatus = 'approved';
               user.tier = 'full';
             }
@@ -846,7 +871,9 @@ export class CollectorService {
       });
       c.foxbitSubMemberSn = sub.sn;
       c.foxbitKycLevel = sub.kycLevel;
-      user.kycStatus = mapFoxbitKycLevelToStatus(sub.kycLevel);
+      if (!(this.usesIa2PayCollection(c) && user.kycStatus === 'approved')) {
+        user.kycStatus = mapFoxbitKycLevelToStatus(sub.kycLevel);
+      }
       if (user.kycStatus !== 'approved') {
         const ver = await this.d.foxbit.getVerificationUrl(sub.sn);
         c.foxbitVerificationUrl = ver.url;
@@ -1051,7 +1078,19 @@ export class CollectorService {
 
   async getCollectorMe(user: User): Promise<CollectorMeView> {
     this.requireCollector(user);
+    await this.activeCollectorProvider().catch(() => undefined);
     await this.syncIdentityFromSumsub(user);
+    // Con Ia2Pay activo el KYC lo aprueba Sumsub (sin depender de la sub-cuenta Foxbit).
+    if (
+      this.usesIa2PayCollection(user.collector) &&
+      user.collector.sumsubStatus === 'approved' &&
+      user.kycStatus !== 'approved'
+    ) {
+      user.kycStatus = 'approved';
+      user.tier = 'full';
+      user.updatedAt = this.d.clock.now();
+      await this.d.repos.users.update(user);
+    }
     // Sincronizar estado KYC desde Foxbit si todavía no está aprobado.
     if (user.kycStatus !== 'approved' && user.collector.foxbitSubMemberSn) {
       try {
@@ -1513,19 +1552,30 @@ export class CollectorService {
     if (c.country !== 'BR') {
       throw new AppError('VALIDATION_ERROR', 'PIX solo está disponible para recaudadores en Brasil');
     }
-    if (user.kycStatus !== 'approved') {
+    // Proveedor PIX activo (cambiable en caliente desde el portal admin). Lanza error de mantenimiento si está pausado.
+    const provider = await resolvePixProvider(this.d, 'collector');
+    this.collectorProviderCache = { provider, at: Date.now() };
+    if (provider === 'ia2pay') {
+      if (user.kycStatus !== 'approved' && c.sumsubStatus !== 'approved') {
+        throw new AppError('FORBIDDEN', 'Debes completar y aprobar tu verificación de identidad antes de generar cobros');
+      }
+    } else if (user.kycStatus !== 'approved') {
       throw new AppError('FORBIDDEN', 'Debes completar y aprobar tu verificación KYC en Foxbit antes de generar cobros');
     }
     if (!c.companyId || c.linkStatus !== 'approved') {
       throw new AppError('FORBIDDEN', 'Tu empresa debe aprobar tu vinculación antes de generar cobros PIX');
     }
-    if (!c.foxbitSubMemberSn) {
+    if (provider === 'foxbit' && !c.foxbitSubMemberSn) {
       throw new AppError('VALIDATION_ERROR', 'No encontramos tu sub-cuenta de Foxbit');
+    }
+    if (provider === 'ia2pay' && !this.d.ia2pay) {
+      throw new AppError('PROVIDER_ERROR', 'El servicio PIX (Ia2Pay) no está configurado.', { provider: 'ia2pay' });
     }
 
     const amountBrlMinor = BigInt(input.amountBrlMinor);
-    if (amountBrlMinor < 100n) {
-      throw new AppError('VALIDATION_ERROR', 'El monto mínimo de cobro PIX es R$ 1,00');
+    const minBrlMinor = provider === 'ia2pay' ? 500n : 100n;
+    if (amountBrlMinor < minBrlMinor) {
+      throw new AppError('VALIDATION_ERROR', provider === 'ia2pay' ? 'El monto mínimo de cobro PIX es R$ 5,00' : 'El monto mínimo de cobro PIX es R$ 1,00');
     }
 
     const now = this.d.clock.now();
@@ -1566,11 +1616,23 @@ export class CollectorService {
     }
 
     const amountBrlStr = (Number(amountBrlMinor) / 100).toFixed(2);
-    const foxbitReq = await this.d.foxbit.createPixDepositRequest({
-      subMemberSn: c.foxbitSubMemberSn,
-      amountBrl: amountBrlStr,
-      idempotencyKey: idemKey,
-    });
+    // Solicitud PIX en el proveedor activo, normalizada a la misma forma para ambos.
+    let foxbitReq: { id: string; qrCode: string | null; copyPaste: string | null; expiresAt: string | Date | null };
+    if (provider === 'ia2pay') {
+      const order = await this.d.ia2pay!.createReceivePixOrder({
+        idempotencyKey: `col_${user.id}_${idemKey}`.slice(0, 120),
+        fiatAmountBrl: Number(amountBrlMinor) / 100,
+        coin: 'USDT',
+      });
+      foxbitReq = { id: order.orderId, qrCode: order.pixCode, copyPaste: order.pixCode, expiresAt: null };
+    } else {
+      const fb = await this.d.foxbit.createPixDepositRequest({
+        subMemberSn: c.foxbitSubMemberSn!,
+        amountBrl: amountBrlStr,
+        idempotencyKey: idemKey,
+      });
+      foxbitReq = { id: fb.id, qrCode: fb.qrCode ?? null, copyPaste: fb.copyPaste ?? null, expiresAt: fb.expiresAt ?? null };
+    }
 
     const quote = await this.quoteBrlToCop(amountBrlMinor);
     const expiresAt = foxbitReq.expiresAt ? new Date(foxbitReq.expiresAt) : new Date(now.getTime() + 60 * 60 * 1000);
@@ -1592,10 +1654,10 @@ export class CollectorService {
       copAmountMinor: quote.copMinor,
       feeMinor: 0n,
       status: 'pending',
-      provider: 'foxbit',
+      provider,
       providerRequestId: foxbitReq.id,
-      qrCode: foxbitReq.qrCode ?? foxbitReq.copyPaste,
-      copyPaste: foxbitReq.copyPaste ?? foxbitReq.qrCode,
+      qrCode: foxbitReq.qrCode ?? foxbitReq.copyPaste ?? '',
+      copyPaste: foxbitReq.copyPaste ?? foxbitReq.qrCode ?? '',
       expiresAt,
       paidAt: null,
       depositSn: null,
@@ -1606,9 +1668,9 @@ export class CollectorService {
       failedLeg: null,
       failureReason: null,
       legs: [
-        { leg: 'collection', provider: 'foxbit', providerReference: foxbitReq.id, status: 'pending', updatedAt: now },
-        { leg: 'internal_sweep', provider: 'foxbit', providerReference: null, status: 'pending', updatedAt: now },
-        { leg: 'swap', provider: 'foxbit', providerReference: null, status: 'pending', updatedAt: now },
+        { leg: 'collection', provider, providerReference: foxbitReq.id, status: 'pending', updatedAt: now },
+        { leg: 'internal_sweep', provider, providerReference: null, status: 'pending', updatedAt: now },
+        { leg: 'swap', provider, providerReference: null, status: 'pending', updatedAt: now },
         {
           leg: 'cop_dispersion',
           provider: this.d.copDispersor.providerId,
@@ -1634,6 +1696,7 @@ export class CollectorService {
       null,
       {
         providerRequestId: foxbitReq.id,
+        provider,
         originalAmountMinor: Number(amountBrlMinor),
         estimatedCopMinor: Number(quote.copMinor),
         appliedRate: quote.appliedRate,
@@ -1660,9 +1723,10 @@ export class CollectorService {
 
       col.depositSn = paymentInfo.depositSn ?? col.depositSn;
       col.endToEndId = paymentInfo.endToEndId ?? col.endToEndId;
+      const prov = col.provider === 'ia2pay' ? 'ia2pay' : 'foxbit';
       this.upsertLeg(col, {
         leg: 'collection',
-        provider: 'foxbit',
+        provider: prov,
         providerReference: col.depositSn ?? col.endToEndId ?? col.providerRequestId,
         status: 'completed',
         updatedAt: now,
@@ -1672,9 +1736,18 @@ export class CollectorService {
       const companyUser = await this.d.repos.users.byId(col.companyId);
       const originSn = collectorUser?.collector?.foxbitSubMemberSn;
 
-      // Tramo 2: Barrido interno automático (sub-cuenta recaudador → empresa/root)
+      // Tramo 2: Barrido interno automático (sub-cuenta recaudador → empresa/root).
+      // Con Ia2Pay no hay sub-cuenta: el USDT llega directo a la billetera de Neo, así que el tramo no aplica.
       const sweepLeg = col.legs.find((l) => l.leg === 'internal_sweep');
-      if (sweepLeg?.status !== 'completed') {
+      if (prov === 'ia2pay') {
+        this.upsertLeg(col, {
+          leg: 'internal_sweep',
+          provider: 'ia2pay',
+          providerReference: col.providerRequestId,
+          status: 'completed',
+          updatedAt: now,
+        });
+      } else if (sweepLeg?.status !== 'completed') {
         if (!originSn) {
           col.status = 'pending_settlement';
           col.failedLeg = 'internal_sweep';
@@ -1750,14 +1823,14 @@ export class CollectorService {
       col.copAmountMinor = quote.copMinor;
       this.upsertLeg(col, {
         leg: 'swap',
-        provider: 'foxbit',
+        provider: prov,
         providerReference: col.sweepTransferId ?? col.depositSn ?? col.id,
         status: 'completed',
         updatedAt: now,
       });
 
       // Tramo 4: Acreditación automática e idempotente en COP a la cuenta de la Empresa
-      const providerRef = `foxbit_col:${col.id}`;
+      const providerRef = `${prov}_col:${col.id}`;
       const txnId = newId('txn', now);
       const fresh = await this.d.repos.processedDeposits.tryInsert({
         providerDepositId: providerRef,
@@ -1780,7 +1853,7 @@ export class CollectorService {
           status: 'completed',
           title: `Recaudo · ${col.collectorName}`,
           subtitle: `Brasil · PIX ${brlText} · Tasa ${col.appliedRate.toFixed(2)}`,
-          description: col.endToEndId ? `Ref Foxbit: ${col.endToEndId}` : `Cobro ${col.id}`,
+          description: col.endToEndId ? `Ref ${prov === 'ia2pay' ? 'Ia2Pay' : 'Foxbit'}: ${col.endToEndId}` : `Cobro ${col.id}`,
           conversion: {
             fromCurrency: 'BRL',
             fromAmountMinor: col.originalAmountMinor,
@@ -1842,6 +1915,45 @@ export class CollectorService {
     });
   }
 
+  /** Consulta Ia2Pay (fuente de verdad) y liquida el cobro si el PIX ya fue pagado. */
+  private async pollIa2PayCollection(col: CollectorCollection): Promise<CollectorCollection> {
+    if (!this.d.ia2pay || col.provider !== 'ia2pay') return col;
+    const now = this.d.clock.now();
+    try {
+      const remote = await this.d.ia2pay.getOrder(col.providerRequestId);
+      if (remote) {
+        const st = normalizeIa2PayOrderStatus(remote.status);
+        if (st === 'completed') {
+          await this.settlePaidCollection(col, { depositSn: remote.orderId, endToEndId: null });
+        } else if (st === 'failed') {
+          col.status = 'returned';
+          col.rejectionReason = 'Pago rechazado por el proveedor';
+          col.updatedAt = now;
+        } else if (st === 'expired' || st === 'canceled' || now >= col.expiresAt) {
+          if (st !== 'processing') {
+            col.status = 'expired';
+            col.updatedAt = now;
+          }
+        }
+      }
+    } catch (err) {
+      this.d.logger.warn({ collectionId: col.id, err }, 'ia2pay poll collection failed');
+    }
+    return col;
+  }
+
+  /** Webhook de Ia2Pay para cobros de Recaudadores: verifica contra la API antes de acreditar. */
+  async handleIa2PayCollectionWebhook(payload: unknown): Promise<{ matched: boolean; collectionId: string | null }> {
+    const obj = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const nested = (obj.data && typeof obj.data === 'object' ? obj.data : {}) as Record<string, unknown>;
+    const orderId = String(obj.order_id ?? nested.order_id ?? obj.id ?? nested.id ?? '').trim();
+    const colId = orderId ? this.collectionByProviderReq.get(orderId) : undefined;
+    const col = colId ? this.collections.get(colId) : undefined;
+    if (!col || col.provider !== 'ia2pay') return { matched: false, collectionId: null };
+    if (col.status === 'pending') await this.pollIa2PayCollection(col);
+    return { matched: true, collectionId: col.id };
+  }
+
   async getCollectorCollection(user: User, collectionId: string): Promise<CollectorCollectionView> {
     this.requireCollector(user);
     const col = this.collections.get(collectionId);
@@ -1849,7 +1961,9 @@ export class CollectorService {
       throw new AppError('NOT_FOUND', 'Cobro no encontrado');
     }
     const now = this.d.clock.now();
-    if (col.status === 'pending') {
+    if (col.status === 'pending' && col.provider === 'ia2pay') {
+      await this.pollIa2PayCollection(col);
+    } else if (col.status === 'pending') {
       const sn = user.collector.foxbitSubMemberSn;
       if (sn) {
         try {

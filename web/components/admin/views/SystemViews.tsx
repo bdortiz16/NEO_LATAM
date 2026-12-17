@@ -6,7 +6,7 @@ import { formatDateTime, formatMinor, parseToMinor, pct, timeAgo } from "@/lib/f
 import { ROLE_LABEL, ROLES } from "@/lib/admin/rbac";
 import { useSession, useStreamEvent } from "@/lib/admin/session";
 import { useLoad } from "@/lib/admin/useLoad";
-import type { Admin, CreatedAdmin, LimitItem, Role, Tier } from "@/lib/admin/types";
+import type { Admin, CreatedAdmin, LimitItem, PixProvider, PixRouting, PixRoutingPatch, Role, Tier } from "@/lib/admin/types";
 import { RequirePerm } from "../AdminShell";
 import {
   Badge,
@@ -152,7 +152,8 @@ export function ProvidersView() {
 
   return (
     <>
-      <PageHead title="Conexiones con proveedores" sub="Estado de las integraciones: Bre-B, KYC, AML, socio BRL y OTP." />
+      <PageHead title="Conexiones con proveedores" sub="Estado de las integraciones: Bre-B, KYC, AML, PIX (Ia2Pay / Foxbit) y OTP." />
+      <PixRoutingPanel />
       <Panel bodyless>
         <div className={s.tableWrap}>
           <table className={s.table}>
@@ -212,6 +213,129 @@ export function ProvidersView() {
           </table>
         </div>
       </Panel>
+    </>
+  );
+}
+
+// ============================== Proveedor PIX (BRL) ==============================
+const PIX_NAME: Record<PixProvider, string> = { foxbit: "Foxbit", ia2pay: "Ia2Pay (Ia Crypto)" };
+
+function PixRoutingPanel() {
+  const toast = useToast();
+  const { api, can } = useSession();
+  const { data, setData, error, loading, reload } = useLoad((a) => a.pixRouting(), []);
+  const [pending, setPending] = useState<{ title: string; patch: PixRoutingPatch; confirm: string } | null>(null);
+  const [withMaintenance, setWithMaintenance] = useState(true);
+
+  if (error && !data) return <ErrorBox message={error} onRetry={() => void reload()} />;
+  if (loading && !data) return <Panel title="Proveedor PIX (Brasil)"><Skeleton rows={3} /></Panel>;
+  if (!data || !api) return null;
+
+  const cfg: PixRouting = data;
+  const other: PixProvider = cfg.collectorProvider === "foxbit" ? "ia2pay" : "foxbit";
+  const maintenanceUntil = cfg.maintenance.active && cfg.maintenance.until ? formatDateTime(cfg.maintenance.until) : null;
+
+  const switchPatch = (to: PixProvider): PixRoutingPatch => ({
+    collectorProvider: to,
+    // El proveedor que se deja de usar queda pausado (Ia2Pay nunca se pausa: Personas depende de él).
+    paused: { foxbit: to === "ia2pay", ia2pay: false },
+    maintenanceMinutes: withMaintenance ? 30 : 0,
+  });
+
+  return (
+    <>
+      <Panel title="Proveedor PIX (Brasil)">
+        <p className={s.muted} style={{ marginTop: 0 }}>
+          Personas cobra con <strong>Ia2Pay</strong>. Recaudadores cobra con el proveedor activo: cámbialo en caliente con un botón si uno
+          está bloqueado o en mantenimiento.
+        </p>
+        <div style={{ display: "flex", gap: 24, flexWrap: "wrap", alignItems: "center", margin: "12px 0" }}>
+          <div>
+            <div className={s.faint}>Recaudadores</div>
+            <strong style={{ fontSize: 18 }}>{PIX_NAME[cfg.collectorProvider]}</strong>
+          </div>
+          <div>
+            <div className={s.faint}>Personas</div>
+            <strong style={{ fontSize: 18 }}>{PIX_NAME[cfg.personProvider]}</strong>
+          </div>
+          <div>
+            <div className={s.faint}>Estado</div>
+            {cfg.maintenance.active ? <Badge tone="warn">Mantenimiento hasta {maintenanceUntil}</Badge> : <Badge tone="ok">Operativo</Badge>}
+            {cfg.paused.foxbit ? <Badge tone="warn">Foxbit pausado</Badge> : null}
+            {cfg.paused.ia2pay ? <Badge tone="warn">Ia2Pay pausado</Badge> : null}
+          </div>
+        </div>
+        <label style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12 }}>
+          <input type="checkbox" checked={withMaintenance} onChange={(e) => setWithMaintenance(e.target.checked)} />
+          <span>Abrir mantenimiento de 30 min al cambiar (no se crean cobros PIX nuevos durante ese tiempo)</span>
+        </label>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <GuardedButton
+            allowed={can("treasury:write") && cfg.configured[other]}
+            className={s.btnPrimary}
+            onClick={() =>
+              setPending({
+                title: `Cambiar Recaudadores a ${PIX_NAME[other]}`,
+                patch: switchPatch(other),
+                confirm: `Usar ${PIX_NAME[other]}`,
+              })
+            }
+          >
+            Cambiar Recaudadores a {PIX_NAME[other]}
+          </GuardedButton>
+          {cfg.maintenance.active ? (
+            <GuardedButton
+              allowed={can("treasury:write")}
+              className={s.btn}
+              onClick={() => setPending({ title: "Terminar mantenimiento ahora", patch: { maintenanceMinutes: 0 }, confirm: "Reanudar cobros" })}
+            >
+              Terminar mantenimiento
+            </GuardedButton>
+          ) : (
+            <GuardedButton
+              allowed={can("treasury:write")}
+              className={s.btn}
+              onClick={() => setPending({ title: "Poner en mantenimiento 30 min", patch: { maintenanceMinutes: 30 }, confirm: "Iniciar mantenimiento" })}
+            >
+              Mantenimiento 30 min
+            </GuardedButton>
+          )}
+          {cfg.paused.foxbit && !cfg.maintenance.active ? (
+            <GuardedButton
+              allowed={can("treasury:write")}
+              className={s.btn}
+              onClick={() => setPending({ title: "Reanudar Foxbit", patch: { paused: { foxbit: false } }, confirm: "Reanudar Foxbit" })}
+            >
+              Reanudar Foxbit
+            </GuardedButton>
+          ) : null}
+        </div>
+        {cfg.updatedBy ? (
+          <p className={s.faint} style={{ marginBottom: 0 }}>
+            Último cambio: {cfg.updatedBy}
+            {cfg.updatedAt ? ` · ${timeAgo(cfg.updatedAt)}` : ""}
+          </p>
+        ) : null}
+      </Panel>
+      <ReasonDialog
+        open={pending !== null}
+        title={pending?.title ?? ""}
+        description="El cambio aplica de inmediato a los cobros PIX nuevos y queda en el audit log."
+        confirmLabel={pending?.confirm}
+        onClose={() => setPending(null)}
+        onConfirm={async (reason) => {
+          if (!pending) return;
+          try {
+            const next = await api.updatePixRouting(pending.patch, reason);
+            setData(next);
+            toast("Ruteo PIX actualizado");
+            setPending(null);
+          } catch (ex) {
+            toast(ex instanceof Error ? ex.message : "Error", "bad");
+            throw ex;
+          }
+        }}
+      />
     </>
   );
 }

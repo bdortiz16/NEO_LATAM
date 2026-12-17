@@ -531,6 +531,24 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
     return admin.providers.check(id);
   });
 
+  // Ruteo PIX (BRL): proveedor de Recaudadores, pausa y mantenimiento en caliente.
+  app.get('/admin/providers/pix-routing', guard('dashboard:read'), async () => admin.pixRouting.get());
+
+  app.put('/admin/providers/pix-routing', guard('treasury:write'), async (req) => {
+    const b = parse(
+      z.object({
+        collectorProvider: z.enum(['foxbit', 'ia2pay']).optional(),
+        paused: z.object({ foxbit: z.boolean().optional(), ia2pay: z.boolean().optional() }).optional(),
+        maintenanceMinutes: z.number().int().min(0).max(24 * 60).optional(),
+        maintenanceMessage: z.string().max(300).nullable().optional(),
+        reason: Reason,
+      }),
+      req.body,
+    );
+    const { reason, ...patch } = b;
+    return admin.pixRouting.update(ctx(req), patch, reason);
+  });
+
   // ───────────── Audit log ─────────────
   app.get('/admin/audit-log', guard('audit:read'), async (req) => {
     const q = parse(AuditQuery, req.query);

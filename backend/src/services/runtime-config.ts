@@ -101,3 +101,66 @@ export async function assertNotFrozen(d: ServiceDeps, userId: string): Promise<v
     throw new AppError('ACCOUNT_FROZEN', 'Tu cuenta está temporalmente bloqueada. Contacta a soporte de Neo.');
   }
 }
+
+// ── Ruteo de proveedores PIX (BRL) · cambio en caliente desde el portal admin ──
+
+export type PixProviderId = 'foxbit' | 'ia2pay';
+
+export const PixRoutingSchema = z.object({
+  /** Proveedor que atiende los cobros PIX de Recaudadores (Personas siempre usa Ia2Pay). */
+  collectorProvider: z.enum(['foxbit', 'ia2pay']),
+  /** Proveedor pausado (p. ej. bloqueado o en mantenimiento): no recibe operaciones nuevas. */
+  paused: z.object({ foxbit: z.boolean(), ia2pay: z.boolean() }),
+  /** Fin de la ventana de mantenimiento (ISO). Pasada esa hora el servicio se reanuda solo. */
+  maintenanceUntil: z.string().datetime().nullable(),
+  maintenanceMessage: z.string().max(300).nullable(),
+});
+export type PixRouting = z.infer<typeof PixRoutingSchema>;
+
+const PIX_ROUTING_KEY = 'providers.brl_pix';
+
+export const DEFAULT_PIX_ROUTING: PixRouting = {
+  collectorProvider: 'foxbit',
+  paused: { foxbit: false, ia2pay: false },
+  maintenanceUntil: null,
+  maintenanceMessage: null,
+};
+
+export const DEFAULT_MAINTENANCE_MESSAGE =
+  'Estamos realizando un mantenimiento programado en los cobros PIX. Vuelve a intentarlo en unos minutos.';
+
+export async function getPixRouting(d: ServiceDeps): Promise<Versioned<PixRouting> & { maintenanceActive: boolean }> {
+  const rec = await d.repos.settings.get<PixRouting>(PIX_ROUTING_KEY);
+  const value: PixRouting = rec
+    ? {
+        collectorProvider: rec.value.collectorProvider === 'ia2pay' ? 'ia2pay' : 'foxbit',
+        paused: { foxbit: Boolean(rec.value.paused?.foxbit), ia2pay: Boolean(rec.value.paused?.ia2pay) },
+        maintenanceUntil: rec.value.maintenanceUntil ?? null,
+        maintenanceMessage: rec.value.maintenanceMessage ?? null,
+      }
+    : DEFAULT_PIX_ROUTING;
+  const maintenanceActive = value.maintenanceUntil !== null && new Date(value.maintenanceUntil).getTime() > d.clock.now().getTime();
+  return { value, updatedAt: rec?.updatedAt ?? null, updatedBy: rec?.updatedBy ?? null, maintenanceActive };
+}
+
+export async function setPixRouting(d: ServiceDeps, value: PixRouting, updatedBy: string): Promise<void> {
+  await d.repos.settings.set({ key: PIX_ROUTING_KEY, value: PixRoutingSchema.parse(value), updatedAt: d.clock.now(), updatedBy });
+}
+
+/**
+ * Devuelve el proveedor PIX activo para la audiencia o lanza un error de mantenimiento
+ * (visible tal cual en las apps) si hay ventana de mantenimiento o el proveedor está pausado.
+ * Personas siempre usa Ia2Pay; Recaudadores usa el proveedor elegido en el portal admin.
+ */
+export async function resolvePixProvider(d: ServiceDeps, audience: 'person' | 'collector'): Promise<PixProviderId> {
+  const routing = await getPixRouting(d);
+  const provider: PixProviderId = audience === 'person' ? 'ia2pay' : routing.value.collectorProvider;
+  if (routing.maintenanceActive || routing.value.paused[provider]) {
+    throw new AppError(
+      'PROVIDER_ERROR',
+      routing.value.maintenanceMessage?.trim() || DEFAULT_MAINTENANCE_MESSAGE,
+      { maintenance: true, until: routing.value.maintenanceUntil, provider },
+    );
+  }
+  return provider;
+}

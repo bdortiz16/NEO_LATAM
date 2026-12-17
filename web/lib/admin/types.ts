@@ -440,7 +440,7 @@ export interface ComplianceAlert {
 }
 
 export interface ProviderStatus {
-  id: "coinsenda" | "mono" | "sumsub" | "sartblock" | "brl_partner" | "otp";
+  id: "coinsenda" | "mono" | "sumsub" | "sartblock" | "brl_partner" | "otp" | "ia2pay" | "foxbit";
   name: string;
   status: "operational" | "degraded" | "down";
   mode: "mock" | "live";
@@ -448,6 +448,26 @@ export interface ProviderStatus {
   successRate24h: number;
   lastCheckAt: string;
   lastError: string | null;
+}
+
+export type PixProvider = "foxbit" | "ia2pay";
+
+export interface PixRouting {
+  collectorProvider: PixProvider;
+  personProvider: "ia2pay";
+  paused: Record<PixProvider, boolean>;
+  maintenance: { active: boolean; until: string | null; message: string | null };
+  configured: Record<PixProvider, boolean>;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface PixRoutingPatch {
+  collectorProvider?: PixProvider;
+  paused?: Partial<Record<PixProvider, boolean>>;
+  /** Minutos de mantenimiento desde ahora (0 = terminar mantenimiento). */
+  maintenanceMinutes?: number;
+  maintenanceMessage?: string | null;
 }
 
 export interface TreasuryAccount {
