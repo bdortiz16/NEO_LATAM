@@ -96,6 +96,9 @@ export interface BrebTarget {
   holderName: string;
   bankName: string;
   targetId: string | null;
+  /** Documento del titular cuando Bre-B lo entrega completo (para autollenar la cédula). */
+  documentType?: string | null;
+  documentNumber?: string | null;
 }
 export interface BusinessCard {
   id: string;

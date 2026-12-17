@@ -1320,6 +1320,8 @@ export class BusinessService {
       holderName: `${holder.firstName} ${holder.lastName}`.trim() || holder.alias,
       bankName: holder.bankName,
       targetId: holder.targetId ?? null,
+      documentType: holder.documentType || null,
+      documentNumber: holder.documentNumber || null,
     };
   }
 

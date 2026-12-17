@@ -131,6 +131,101 @@ function kycPillStyle(kycStatus: string): { label: string; bg: string; fg: strin
   return { label: "KYC sin iniciar", bg: "#F1F5F9", fg: "#475569" };
 }
 
+/** Bloque gris animado (shimmer) para los estados de carga. */
+function Sk({
+  w = "100%",
+  h = 14,
+  r = 8,
+  style,
+}: {
+  w?: number | string;
+  h?: number;
+  r?: number | string;
+  style?: React.CSSProperties;
+}) {
+  return <div className={s.skel} style={{ width: w, height: h, borderRadius: r, flexShrink: 0, ...style }} />;
+}
+
+const skelCard: React.CSSProperties = {
+  background: "#ffffff",
+  border: "1px solid #e8edf5",
+  borderRadius: 18,
+  padding: 16,
+};
+
+/** Esqueleto de la pantalla Recaudadores mientras llegan los datos del servidor. */
+function RecaudadoresSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Cargando recaudadores" style={{ display: "grid", gap: 18 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 14 }}>
+        <div style={{ display: "grid", gap: 10 }}>
+          <Sk w={210} h={30} r={10} />
+          <Sk w={340} h={14} />
+        </div>
+        <div style={{ display: "flex", gap: 10 }}>
+          <Sk w={104} h={38} r={12} />
+          <Sk w={176} h={40} r={14} />
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 22, borderBottom: "1px solid #e8edf5", paddingBottom: 12 }}>
+        {[64, 78, 92, 96].map((w, i) => (
+          <Sk key={i} w={w} h={16} />
+        ))}
+      </div>
+
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <Sk w={300} h={42} r={12} />
+        <Sk w={130} h={42} r={12} />
+        <Sk w={130} h={42} r={12} />
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(260px, 380px)", gap: 18, alignItems: "start" }}>
+        <div style={{ ...skelCard, display: "grid", gap: 4 }}>
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div
+              key={i}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                padding: "12px 6px",
+                borderTop: i === 0 ? "none" : "1px solid #f1f4f9",
+              }}
+            >
+              <Sk w={44} h={14} />
+              <Sk w={38} h={38} r="50%" />
+              <div style={{ display: "grid", gap: 7, flex: 1 }}>
+                <Sk w="46%" h={13} />
+                <Sk w="64%" h={11} />
+              </div>
+              <Sk w={56} h={13} />
+              <Sk w={70} h={13} />
+              <Sk w={64} h={24} r={999} />
+            </div>
+          ))}
+        </div>
+
+        <div style={{ ...skelCard, display: "grid", gap: 14 }}>
+          <Sk w="40%" h={18} />
+          <Sk w="55%" h={12} />
+          <div style={{ display: "flex", gap: 8 }}>
+            <Sk w={64} h={26} r={999} />
+            <Sk w={96} h={26} r={999} />
+          </div>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+              <Sk w="52%" h={13} />
+              <Sk w="24%" h={12} />
+            </div>
+          ))}
+          <Sk w="100%" h={44} r={14} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
   const [companyCode, setCompanyCode] = useState<string>("");
   const [collectors, setCollectors] = useState<BusinessCollectorItem[]>([]);
@@ -148,6 +243,7 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   // Edición rápida de límites en el panel derecho
   const [editingLimits, setEditingLimits] = useState(false);
@@ -173,6 +269,8 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
       setErr(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Error cargando recaudadores");
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -367,6 +465,8 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  if (loading) return <RecaudadoresSkeleton />;
 
   return (
     <div style={{ display: "grid", gap: 18 }}>
@@ -1399,11 +1499,22 @@ export function BeneficiariosPanel({
   const handleResolveBrebKey = async (rawKey: string) => {
     const clean = rawKey.trim();
     if (destinationType !== "breb" || clean.length < 4) return;
+    // Si la llave ES la cédula, el número de documento se completa solo (aunque la consulta falle).
+    if (brebKeyKind === "doc") {
+      const digits = clean.replace(/\D/g, "");
+      if (digits.length >= 5) setDocumentNumber(digits);
+    }
     setResolvingKey(true);
     try {
       const resolved = await empresasApi.resolveBreb(clean);
       if (resolved.holderName) setHolderName(resolved.holderName);
       if (resolved.bankName) setBankName(resolved.bankName);
+      // Documento del titular que devuelve Bre-B (solo si viene completo, sin enmascarar).
+      if (resolved.documentNumber && /^\d{5,}$/.test(resolved.documentNumber)) {
+        setDocumentNumber(resolved.documentNumber);
+        const dt = (resolved.documentType ?? "").toUpperCase();
+        if (dt === "CC" || dt === "CE" || dt === "NIT" || dt === "PA") setDocumentType(dt);
+      }
     } catch {
       // Si no resuelve automáticamente, el usuario puede escribir nombre y banco manualmente
     } finally {

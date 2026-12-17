@@ -1184,3 +1184,26 @@
   cursor: not-allowed;
 }
 
+
+
+/* Skeleton de carga (animación shimmer) */
+.skel {
+  background: linear-gradient(90deg, #eef1f6 25%, #e1e6ef 37%, #eef1f6 63%);
+  background-size: 400% 100%;
+  animation: skelShimmer 1.4s ease infinite;
+}
+
+@keyframes skelShimmer {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skel {
+    animation: none;
+  }
+}
