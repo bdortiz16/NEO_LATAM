@@ -536,21 +536,20 @@ struct DecodingTests {
 
         let initialKey = try await api.createBrebKey()
         store.brebKey = initialKey
-        #expect(initialKey.alias.hasPrefix("@xatechservic"))
-        #expect(initialKey.alias.count == "@xatechservic".count + 6)
+        #expect(initialKey.alias.hasPrefix("@XT"))
+        #expect(initialKey.alias.count == "@XT".count + 6)
 
         try await api.deleteBrebKey()
         store.clearBrebKey()
         #expect(store.brebKey == nil)
         #expect(store.brebKeyLoaded == true)
 
-        // Incluso si alguien pasara preferredAlias, siempre se asigna una llave genérica del sistema
+        // Con alias personalizado la llave se registra con el prefijo @XT (Mono)
         let recreatedGeneric = try await api.createBrebKey(preferredAlias: "bryan039")
-        #expect(recreatedGeneric.alias.hasPrefix("@xatechservic"))
-        #expect(recreatedGeneric.alias != "@xatechservicbryan039")
+        #expect(recreatedGeneric.alias.hasPrefix("@XT"))
 
         let regeneratedGeneric = try await api.changeBrebKey()
-        #expect(regeneratedGeneric.alias.hasPrefix("@xatechservic"))
+        #expect(regeneratedGeneric.alias.hasPrefix("@XT"))
         #expect(regeneratedGeneric.alias != recreatedGeneric.alias)
 
         #expect(APIError.biometricFailed.userMessage.contains("Face ID"))
