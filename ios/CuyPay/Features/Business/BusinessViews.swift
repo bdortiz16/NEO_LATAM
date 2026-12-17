@@ -366,13 +366,15 @@ struct BusinessHomeView: View {
                 lastRead: notifSheetBaseline
             ) { showNotifications = false }
         }
-        .alert("¿Salir de tu cuenta?", isPresented: $showLogoutConfirm) {
-            Button("Cancelar", role: .cancel) {}
-            Button("Salir", role: .destructive) {
-                Task { await app.logout() }
-            }
-        } message: {
-            Text("Volverás a la pantalla de cuentas guardadas. Podrás volver a entrar con Face ID cuando quieras.")
+        .neoConfirmDialog(
+            isPresented: $showLogoutConfirm,
+            icon: "rectangle.portrait.and.arrow.right",
+            tint: Theme.negative,
+            title: "¿Salir de tu cuenta?",
+            message: "Volverás a la pantalla de cuentas guardadas. Podrás volver a entrar con Face ID cuando quieras.",
+            confirmTitle: "Salir"
+        ) {
+            Task { await app.logout() }
         }
         .alert("¿Regenerar código de empresa?", isPresented: $showRegenerateAlert) {
             Button("Cancelar", role: .cancel) {}
