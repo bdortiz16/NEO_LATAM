@@ -470,13 +470,16 @@ export class PixService {
     const remote = await this.d.ia2pay.getOrder(order.providerOrderId);
     if (!remote) return order;
     const nextStatus = normalizeIa2PayOrderStatus(remote.status);
-    if (nextStatus !== 'completed') {
-      // Si el usuario canceló localmente pero Ia2Pay reporta 'open', mantenemos 'canceled' localmente
-      // (salvo que Ia2Pay ya esté 'processing', lo cual significa que el pago PIX sí llegó).
-      const shouldUpdate =
-        order.status === 'canceled'
-          ? nextStatus === 'processing'
-          : nextStatus !== order.status;
+    if (nextStatus !== order.status) {
+      this.d.logger.info(
+        { pixOrderId: order.id, providerOrderId: order.providerOrderId, remoteStatus: remote.status, normalized: nextStatus },
+        'ia2pay order status observed',
+      );
+    }
+    // El PIX ya está pagado cuando Ia2Pay marca «payment confirmed» (processing) o «completed»: acreditamos de inmediato.
+    if (nextStatus !== 'completed' && nextStatus !== 'processing') {
+      // Si el usuario canceló localmente, mantenemos 'canceled' (un pago real llega por la rama de acreditación).
+      const shouldUpdate = order.status === 'canceled' ? false : nextStatus !== order.status;
       if (shouldUpdate) {
         order.status = nextStatus;
         order.updatedAt = this.d.clock.now();

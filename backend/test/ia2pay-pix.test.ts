@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { pino } from 'pino';
-import { LiveIa2PayGateway, MockIa2PayGateway, signIa2PayRequest } from '../src/adapters/ia2pay/index.js';
+import { LiveIa2PayGateway, MockIa2PayGateway, normalizeIa2PayOrderStatus, signIa2PayRequest } from '../src/adapters/ia2pay/index.js';
 import { approveKyc, makeEnv, registerUser } from './helpers.js';
 
 describe('Ia2Pay Crypto API v2 · Recepción PIX (Neo Personas)', () => {
@@ -124,6 +124,36 @@ describe('Ia2Pay Crypto API v2 · Recepción PIX (Neo Personas)', () => {
       const cancelRes = await client.call('DELETE', `/v1/pix/orders/${ord2.id}`);
       expect(cancelRes.status).toBe(200);
       expect(cancelRes.body.status).toBe('canceled');
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('normaliza los estados de Ia2Pay: «payment confirmed» ya cuenta como PIX pagado', () => {
+    for (const raw of ['Payment Confirmed', 'payment_confirmed', 'Retrieving Crypto', 'Processing', 'Confirming']) {
+      expect(normalizeIa2PayOrderStatus(raw)).toBe('processing');
+    }
+    for (const raw of ['Completed', 'completed', 'Paid']) expect(normalizeIa2PayOrderStatus(raw)).toBe('completed');
+    expect(normalizeIa2PayOrderStatus('Open')).toBe('open');
+    expect(normalizeIa2PayOrderStatus('Canceled')).toBe('canceled');
+    expect(normalizeIa2PayOrderStatus('Expired')).toBe('expired');
+    expect(normalizeIa2PayOrderStatus('Failed')).toBe('failed');
+  });
+
+  it('acredita COP en cuanto Ia2Pay marca «Payment Confirmed» (sin esperar «Completed») y solo una vez', async () => {
+    const env = await makeEnv();
+    const ia2pay = env.container.deps.ia2pay as MockIa2PayGateway;
+    try {
+      const client = await registerUser(env, { firstName: 'Paula', lastName: 'Rey' });
+      await approveKyc(env, client);
+      const order = (await client.call('POST', '/v1/pix/orders', { amountBrlMinor: 25000 })).body;
+      ia2pay.orders.get(order.providerOrderId)!.status = 'Payment Confirmed';
+      const polled = await client.call('GET', `/v1/pix/orders/${order.id}`);
+      expect(polled.body.status).toBe('completed');
+      await client.call('GET', `/v1/pix/orders/${order.id}`);
+      const bal = await client.call('GET', '/v1/wallets');
+      const cop = (bal.body.items as Array<{ currency: string; availableMinor: number }>).find((w) => w.currency === 'COP');
+      expect(cop?.availableMinor).toBe(order.quotedCopMinor);
     } finally {
       await env.close();
     }

@@ -37,28 +37,35 @@ export interface Ia2PayGateway {
   cancelOrder(orderId: string): Promise<Ia2PayOrder | null>;
 }
 
-/** Normaliza el estado textual de Ia2Pay a estados internos de Neo. */
+/**
+ * Normaliza el estado textual de Ia2Pay a estados internos de Neo.
+ * Ia2Pay documenta los estados «open → payment confirmed → completed» (más «retrieving crypto»):
+ * «payment confirmed» ya significa que el PIX fue pagado, por eso cuenta como `processing`
+ * (Neo acredita desde ahí, sin esperar la entrega final del USDT).
+ */
 export function normalizeIa2PayOrderStatus(
   raw: string | null | undefined,
 ): 'open' | 'processing' | 'completed' | 'canceled' | 'expired' | 'failed' {
-  const s = (raw ?? '').trim().toLowerCase();
-  if (s === 'completed' || s === 'complete' || s === 'paid' || s === 'finished' || s === 'settled' || s === 'closed' || s === 'success') {
+  const s = (raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (['completed', 'complete', 'paid', 'finished', 'settled', 'closed', 'success', 'successful', 'done'].includes(s)) {
     return 'completed';
   }
+  if (s.includes('cancel')) return 'canceled';
+  if (s.includes('expir')) return 'expired';
+  if (['failed', 'rejected', 'error', 'refunded'].includes(s) || s.startsWith('fail')) return 'failed';
   if (
-    s === 'processing' ||
-    s === 'confirming' ||
-    s === 'in_progress' ||
-    s === 'sending' ||
-    s.includes('retrieving') ||
+    s.includes('confirm') ||
+    s.includes('processing') ||
+    s.includes('in_progress') ||
+    s.includes('sending') ||
+    s.includes('retriev') ||
     s.includes('crypto') ||
-    s.includes('awaiting_crypto')
+    s.includes('received') ||
+    s.includes('payment_made') ||
+    s.includes('paid')
   ) {
     return 'processing';
   }
-  if (s === 'canceled' || s === 'cancelled' || s.includes('cancel')) return 'canceled';
-  if (s === 'expired' || s.includes('expir')) return 'expired';
-  if (s === 'failed' || s === 'rejected' || s === 'error') return 'failed';
   return 'open';
 }
 

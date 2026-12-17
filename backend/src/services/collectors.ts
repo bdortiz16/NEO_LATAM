@@ -1923,17 +1923,16 @@ export class CollectorService {
       const remote = await this.d.ia2pay.getOrder(col.providerRequestId);
       if (remote) {
         const st = normalizeIa2PayOrderStatus(remote.status);
-        if (st === 'completed') {
+        if (st === 'completed' || st === 'processing') {
+          // «payment confirmed» ya implica PIX pagado: se acredita sin esperar la entrega final del USDT.
           await this.settlePaidCollection(col, { depositSn: remote.orderId, endToEndId: null });
         } else if (st === 'failed') {
           col.status = 'returned';
           col.rejectionReason = 'Pago rechazado por el proveedor';
           col.updatedAt = now;
         } else if (st === 'expired' || st === 'canceled' || now >= col.expiresAt) {
-          if (st !== 'processing') {
-            col.status = 'expired';
-            col.updatedAt = now;
-          }
+          col.status = 'expired';
+          col.updatedAt = now;
         }
       }
     } catch (err) {
