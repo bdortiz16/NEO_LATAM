@@ -358,6 +358,14 @@ export class BusinessService {
       k.paidAt = this.d.clock.now();
       dirty = true;
     }
+    if (k.status === 'pending' && ['failed', 'rejected', 'error', 'cancelled', 'canceled'].includes(col.state.toLowerCase())) {
+      // Mono no pudo activarla (p. ej. nombre ya tomado): se libera para que el usuario cree otra.
+      k.status = 'replaced';
+      dirty = true;
+      this.d.logger.warn({ userId: k.userId, collectionId: k.providerKeyId, state: col.state }, 'business breb key failed in Mono');
+    } else if (k.status === 'pending') {
+      this.d.logger.info({ userId: k.userId, collectionId: k.providerKeyId, state: col.state, enabled: col.enabled, hasKey: Boolean(col.keyValue) }, 'business breb key still pending');
+    }
     if (!col.enabled && k.status !== 'replaced') {
       k.status = 'replaced';
       dirty = true;

@@ -78,15 +78,25 @@ struct BusinessMainBrebReceiveView: View {
         .navigationTitle("Cuenta Bre-B")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
-        .confirmationDialog(
-            "¿Eliminar tu llave Bre-B?",
+        .neoConfirmDialog(
             isPresented: $confirmDelete,
-            titleVisibility: .visible
+            icon: "trash.fill",
+            tint: Theme.negative,
+            title: "¿Eliminar tu llave Bre-B?",
+            message: "Tus clientes dejarán de poder pagarte con esta llave y su QR. Podrás crear una nueva cuando quieras.",
+            confirmTitle: "Eliminar llave"
         ) {
-            Button("Eliminar llave", role: .destructive) { Task { await deleteKey() } }
-            Button("Cancelar", role: .cancel) {}
-        } message: {
-            Text("Tus clientes dejarán de poder pagarte con esta llave y su QR. Podrás crear una nueva cuando quieras.")
+            Task { await deleteKey() }
+        }
+        // Mientras la llave se activa en Bre-B, consulta cada 4 s (antes quedaba pegada hasta deslizar).
+        .task(id: key?.status) {
+            guard key != nil, keyText == nil else { return }
+            for _ in 0..<45 {
+                try? await Task.sleep(for: .seconds(4))
+                if Task.isCancelled { return }
+                await refreshSilently()
+                if keyText != nil || key == nil { return }
+            }
         }
     }
 
@@ -197,10 +207,20 @@ struct BusinessMainBrebReceiveView: View {
             Text("Activando tu llave Bre-B…")
                 .font(.headline)
                 .foregroundStyle(Theme.ink)
-            Text("Estamos terminando de crearla. Desliza hacia abajo para actualizar.")
+            Text("Estamos terminando de crearla. Se actualiza sola en unos segundos.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            Button(role: .destructive) {
+                Task { await deleteKey() }
+            } label: {
+                Text(isDeleting ? "Cancelando…" : "Cancelar y crear otra")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.red)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+            .disabled(isDeleting)
         }
         .padding(28)
         .frame(maxWidth: .infinity)
@@ -253,6 +273,13 @@ struct BusinessMainBrebReceiveView: View {
             if error.isCancelledRequest { return }
             errorMessage = error.userMessage
         }
+    }
+
+    /// Refresca la llave sin mostrar el skeleton ni errores (sondeo mientras se activa).
+    private func refreshSilently() async {
+        guard let overview = try? await app.api.businessOverview() else { return }
+        key = overview.key
+        if keyText != nil { await loadQr() }
     }
 
     /// Prefiere el QR principal (multiuso) de Mono; si no hay, lo dibuja a partir de la llave.
