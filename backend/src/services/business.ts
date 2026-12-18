@@ -21,7 +21,7 @@ import type { AuthService, AuthSessionResult } from './auth.js';
 import type { AdminContext, AuditService } from './admin/audit.js';
 import type { DepositService } from './deposits.js';
 import { KeyedMutex, type ServiceDeps } from './deps.js';
-import { assertNotFrozen } from './runtime-config.js';
+import { assertNotFrozen, computeTransferFeeMinor, getTransferFeesSettings } from './runtime-config.js';
 import type { LedgerService } from './ledger.js';
 
 const sha256Hex = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -249,10 +249,11 @@ export class BusinessService {
 
   async overview(user: User) {
     this.requireBusiness(user);
-    const [wallet, recaudoWallet, key] = await Promise.all([
+    const [wallet, recaudoWallet, key, fees] = await Promise.all([
       this.ledger.wallet(user.id, 'COP'),
       this.ledger.wallet(`${user.id}:recaudo`, 'COP'),
       this.currentKey(user),
+      getTransferFeesSettings(this.d),
     ]);
     return {
       business: this.presentProfile(user),
@@ -263,6 +264,7 @@ export class BusinessService {
         heldMinor: recaudoWallet.heldMinor.toString(),
       },
       key,
+      transferFeeRule: fees.value.empresas,
     };
   }
 
@@ -1392,6 +1394,10 @@ export class BusinessService {
       throw new AppError('VALIDATION_ERROR', 'El monto mínimo de envío es $100 COP.');
     }
 
+    const fees = await getTransferFeesSettings(this.d);
+    const feeMinor = computeTransferFeeMinor(input.amountMinor, fees.value.empresas);
+    const totalDebit = input.amountMinor + feeMinor;
+
     let sourceAccount: BrebKey | null = null;
     if (input.sourceAccountId) {
       const allKeys = await this.d.repos.brebKeys.listByUser(user.id);
@@ -1400,7 +1406,7 @@ export class BusinessService {
       const collected = sourceAccount.collectedMinor ?? 0n;
       const spent = sourceAccount.spentMinor ?? 0n;
       const available = collected > spent ? collected - spent : 0n;
-      if (available < input.amountMinor) {
+      if (available < totalDebit) {
         throw new AppError('INSUFFICIENT_FUNDS', 'Saldo disponible insuficiente en esta cuenta Bre-B.');
       }
     }
@@ -1409,7 +1415,7 @@ export class BusinessService {
     if (otp.userId !== user.id) throw new AppError('OTP_INVALID', 'Código de autorización inválido.');
 
     const wallet = await this.ledger.wallet(user.id, 'COP');
-    if (wallet.availableMinor < input.amountMinor) {
+    if (wallet.availableMinor < totalDebit) {
       throw new AppError('INSUFFICIENT_FUNDS', 'Saldo disponible insuficiente en COP.');
     }
 
@@ -1421,7 +1427,7 @@ export class BusinessService {
       direction: 'out',
       currency: 'COP',
       amountMinor: input.amountMinor,
-      feeMinor: 0n,
+      feeMinor,
       status: 'pending',
       title: input.holderName.trim() || input.targetKey.trim(),
       subtitle: sourceAccount
@@ -1438,7 +1444,7 @@ export class BusinessService {
       updatedAt: now,
     };
     await this.d.repos.transactions.create(txn);
-    await this.ledger.hold(user.id, 'COP', input.amountMinor, txn.id);
+    await this.ledger.hold(user.id, 'COP', totalDebit, txn.id);
 
     try {
       const res = await this.d.mono.createOutgoingTransfer({
@@ -1453,7 +1459,7 @@ export class BusinessService {
         txn.providerRef = res.transferId;
       }
       if (res.batchStatus === 'rejected') {
-        await this.ledger.releaseHold(user.id, 'COP', input.amountMinor, txn.id);
+        await this.ledger.releaseHold(user.id, 'COP', totalDebit, txn.id);
         txn.status = 'failed';
         txn.failureReason = res.rejectionReason ?? res.rejectionCode ?? 'mono_rejected';
         txn.updatedAt = this.d.clock.now();
@@ -1464,11 +1470,11 @@ export class BusinessService {
         });
       }
       if (res.state === 'successful') {
-        await this.ledger.settleHold(user.id, 'COP', input.amountMinor, 0n, txn.id);
+        await this.ledger.settleHold(user.id, 'COP', input.amountMinor, feeMinor, txn.id);
         txn.status = 'completed';
       }
       if (sourceAccount) {
-        sourceAccount.spentMinor = (sourceAccount.spentMinor ?? 0n) + input.amountMinor;
+        sourceAccount.spentMinor = (sourceAccount.spentMinor ?? 0n) + totalDebit;
         await this.d.repos.brebKeys.update(sourceAccount);
       }
       txn.updatedAt = this.d.clock.now();
@@ -1478,7 +1484,7 @@ export class BusinessService {
       if (txn.status !== 'pending') throw err;
       if (!txn.providerRef && isDefinitiveProviderRejection(err)) {
         // Rechazo DEFINITIVO (validación 4xx del proveedor): el pago no se ejecutó → se libera la retención.
-        await this.ledger.releaseHold(user.id, 'COP', input.amountMinor, txn.id).catch(() => undefined);
+        await this.ledger.releaseHold(user.id, 'COP', totalDebit, txn.id).catch(() => undefined);
         txn.status = 'failed';
         txn.failureReason = err instanceof Error ? err.message : 'provider_error';
         txn.updatedAt = this.d.clock.now();
@@ -1498,7 +1504,7 @@ export class BusinessService {
       );
       if (sourceAccount) {
         // Conservador: el monto se considera gastado mientras no se concilie (evita reutilizar el saldo si el pago salió).
-        sourceAccount.spentMinor = (sourceAccount.spentMinor ?? 0n) + input.amountMinor;
+        sourceAccount.spentMinor = (sourceAccount.spentMinor ?? 0n) + totalDebit;
         await this.d.repos.brebKeys.update(sourceAccount).catch(() => undefined);
       }
       return this.presentPayment(txn);

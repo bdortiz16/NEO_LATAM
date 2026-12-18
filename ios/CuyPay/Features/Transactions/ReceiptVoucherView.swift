@@ -125,7 +125,19 @@ struct CuyPayVoucherCard: View {
         case .conversion: return "Neo · Conversión FX"
         case .savings: return "Neo · Bolsillo de Ahorro"
         case .loan: return "Neo · Créditos"
-        default: return "ACH Colombia · Bre-B"
+        default:
+            if transaction.conversion?.fromCurrency == .brl
+                || transaction.title.localizedCaseInsensitiveContains("pix")
+                || transaction.subtitle.localizedCaseInsensitiveContains("pix") {
+                return "PIX · Brasil"
+            }
+            if transaction.conversion?.fromCurrency == .pen
+                || transaction.subtitle.localizedCaseInsensitiveContains("culqi")
+                || transaction.subtitle.localizedCaseInsensitiveContains("yape")
+                || transaction.subtitle.localizedCaseInsensitiveContains("perú") {
+                return "Perú · Culqi"
+            }
+            return "Bre-B"
         }
     }
 
@@ -257,7 +269,7 @@ struct CuyPayVoucherCard: View {
                     subtleLine
                     voucherRow(
                         label: "Tasa aplicada",
-                        primary: RateFormatter.headline(rate: conv.rate),
+                        primary: RateFormatter.headline(conversion: conv),
                         secondary: nil
                     )
                 }
@@ -273,7 +285,7 @@ struct CuyPayVoucherCard: View {
                 subtleLine
 
                 HStack(alignment: .center) {
-                    Text("Costo de envío")
+                    Text(isIncoming ? "Costo de operación" : "Costo de envío")
                         .font(Theme.fixedFont(12.5, weight: .medium))
                         .foregroundStyle(.white.opacity(0.62))
                     Spacer()

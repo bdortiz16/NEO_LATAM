@@ -14,10 +14,36 @@ enum RateFormatter {
         rate.formatted(.number.precision(.fractionLength(4...7)).locale(locale))
     }
 
-    /// Texto tipo web: `1 BRL = $ 763,36`.
+    /// Texto tipo web: `1 BRL = $ 763,36` (asume tasa en formato COP → BRL, es decir BRL por 1 COP).
     static func headline(rate: Decimal) -> String {
         guard rate > 0 else { return "—" }
-        return "1 BRL = $ " + copPerBRL(1 / rate)
+        let copPerUnit = rate < 1 ? (1 / rate) : rate
+        return "1 BRL = $ " + copPerBRL(copPerUnit)
+    }
+
+    /// Tasa aplicada para cualquier par de conversión en comprobantes (BRL→COP, PEN→COP, COP→BRL, etc.).
+    static func headline(conversion conv: ConversionDetail) -> String {
+        let rate = conv.rate
+        if conv.fromCurrency == .cop, conv.toCurrency == .brl {
+            guard rate > 0 else { return "—" }
+            let copPer = rate < 1 ? (1 / rate) : rate
+            return "1 BRL = $ " + copPerBRL(copPer) + " COP"
+        }
+        if conv.toCurrency == .cop {
+            let copPer: Decimal
+            if rate >= 1 {
+                copPer = rate
+            } else if rate > 0 {
+                copPer = 1 / rate
+            } else if conv.fromAmountMinor > 0 {
+                copPer = Decimal(conv.toAmountMinor) / Decimal(conv.fromAmountMinor)
+            } else {
+                return "—"
+            }
+            return "1 \(conv.fromCurrency.code) = $ " + copPerBRL(copPer) + " COP"
+        }
+        guard rate > 0 else { return "—" }
+        return "1 \(conv.fromCurrency.code) = \(copPerBRL(rate)) \(conv.toCurrency.code)"
     }
 
     /// Para gráficas (solo visualización).

@@ -13,7 +13,7 @@ import { requireKycApproved } from './kyc.js';
 import type { LedgerService } from './ledger.js';
 import type { LimitsService } from './limits.js';
 import { assertNewDeviceCooldown } from './identity.js';
-import { assertNotFrozen } from './runtime-config.js';
+import { assertNotFrozen, computeTransferFeeMinor, getTransferFeesSettings } from './runtime-config.js';
 
 const FINAL_OK: WithdrawState[] = ['accepted'];
 const FINAL_FAIL: WithdrawState[] = ['rejected', 'canceled', 'failed'];
@@ -34,8 +34,9 @@ export class TransferService {
     private readonly mutex: KeyedMutex,
   ) {}
 
-  private fee(): bigint {
-    return BigInt(this.d.config.TRANSFER_FEE_MINOR);
+  private async feeFor(amountMinor: bigint): Promise<bigint> {
+    const fees = await getTransferFeesSettings(this.d);
+    return computeTransferFeeMinor(amountMinor, fees.value.personas);
   }
 
   private async activeBeneficiary(userId: string, beneficiaryId: string) {
@@ -73,7 +74,7 @@ export class TransferService {
       throw new AppError('VALIDATION_ERROR', 'Destinatario requerido', { field: 'beneficiaryId' });
     }
     const amount = BigInt(amountMinor);
-    const fee = this.fee();
+    const fee = await this.feeFor(amount);
     await this.limits.assertWithin(user, 'transfer_out', amount);
     const wallet = await this.ledger.wallet(user.id, 'COP');
     if (wallet.availableMinor < amount + fee) {
@@ -137,7 +138,7 @@ export class TransferService {
     await assertNotFrozen(this.d, user.id);
     const b = await this.activeBeneficiary(user.id, input.beneficiaryId);
     const amount = BigInt(input.amountMinor);
-    const fee = this.fee();
+    const fee = await this.feeFor(amount);
     const total = amount + fee;
     await this.limits.assertWithin(user, 'transfer_out', amount);
     const wallet = await this.ledger.wallet(user.id, 'COP');

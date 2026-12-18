@@ -438,6 +438,7 @@ export class PixService {
       paidAt: null,
     };
     await this.d.repos.pixOrders.create(order);
+    await this.recordPixOrderAudit(user, 'pix_order.created', order, `QR PIX generado por R$ ${(input.amountBrlMinor / 100).toFixed(2)}`);
     this.d.logger.info({ userId: user.id, pixOrderId: order.id, providerOrderId: order.providerOrderId, amountBrlMinor: input.amountBrlMinor }, 'ia2pay receivepix order created');
     return this.presentOrder(order);
   }
@@ -537,6 +538,8 @@ export class PixService {
     o.status = 'canceled';
     o.updatedAt = this.d.clock.now();
     await this.d.repos.pixOrders.update(o);
+    const owner = await this.d.repos.users.byId(userId);
+    if (owner) await this.recordPixOrderAudit(owner, 'pix_order.canceled', o, 'Orden PIX cancelada por el cliente');
     return this.presentOrder(o);
   }
 
@@ -655,9 +658,156 @@ export class PixService {
       freshOrder.paidAt = freshOrder.paidAt ?? now;
       freshOrder.updatedAt = now;
       await this.d.repos.pixOrders.update(freshOrder);
+      await this.recordPixOrderAudit(
+        user,
+        'pix_order.credited',
+        freshOrder,
+        freshOrder.payerName
+          ? `PIX acreditado · pagador ${freshOrder.payerName}${freshOrder.endToEndId ? ` · E2E ${freshOrder.endToEndId}` : ''}`
+          : 'PIX acreditado automáticamente en COP',
+      );
       this.d.logger.info({ userId: user.id, pixOrderId: freshOrder.id, providerOrderId: freshOrder.providerOrderId, transactionId: freshOrder.transactionId }, 'ia2pay receivepix order credited');
       return freshOrder;
     });
+  }
+
+  private async recordPixOrderAudit(user: User, action: string, order: PixOrder, reason: string) {
+    try {
+      const now = this.d.clock.now();
+      await this.d.repos.audit.append({
+        id: newId('aud', now),
+        at: now,
+        actor: { id: user.id, email: user.email || user.phone, role: 'support' },
+        action,
+        targetType: 'pix_order',
+        targetId: order.id,
+        reason,
+        before: null,
+        after: {
+          orderId: order.id,
+          providerOrderId: order.providerOrderId,
+          userId: user.id,
+          customerName: `${user.firstName} ${user.lastName}`.trim() || user.email,
+          amountBrlMinor: toSafeNumber(order.amountBrlMinor),
+          quotedCopMinor: toSafeNumber(order.quotedCopMinor),
+          status: order.status,
+          payerName: order.payerName ?? null,
+          payerDocument: order.payerDocument ?? null,
+          payerBankIspb: order.payerBankIspb ?? null,
+          endToEndId: order.endToEndId ?? null,
+          transactionHash: order.transactionHash ?? null,
+          transactionId: order.transactionId ?? null,
+        },
+        ip: null,
+        userAgent: null,
+      });
+    } catch {
+      // auditoría best-effort: nunca bloquea el pago
+    }
+  }
+
+  /** Vista Admin: órdenes PIX temporales (QR Ia2Pay) con quién las generó, pagador, montos y auditoría. */
+  async adminListOrders(opts: { status?: string; q?: string; limit?: number } = {}) {
+    const [allOrders, allUsers, allAudit] = await Promise.all([
+      this.d.repos.pixOrders.listAll(),
+      this.d.repos.users.listAll(),
+      this.d.repos.audit.list(),
+    ]);
+    const userById = new Map(allUsers.map((u) => [u.id, u]));
+    const sorted = [...allOrders].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    let totalBrlMinor = 0n;
+    let totalCopMinor = 0n;
+    let completedCount = 0;
+    let openCount = 0;
+    let processingCount = 0;
+    let expiredOrCanceledCount = 0;
+
+    for (const o of sorted) {
+      if (o.status === 'completed') {
+        completedCount++;
+        totalBrlMinor += o.amountBrlMinor;
+        totalCopMinor += o.quotedCopMinor;
+      } else if (o.status === 'open') {
+        openCount++;
+      } else if (o.status === 'processing') {
+        processingCount++;
+      } else {
+        expiredOrCanceledCount++;
+      }
+    }
+
+    const qLower = opts.q?.trim().toLowerCase() || '';
+    const filtered = sorted
+      .map((o) => {
+        const u = userById.get(o.userId);
+        const customerName = u ? `${u.firstName} ${u.lastName}`.trim() || u.email : o.userId;
+        const brl = Number(o.amountBrlMinor);
+        const cop = Number(o.quotedCopMinor);
+        const effectiveRate = brl > 0 ? Number((cop / brl).toFixed(4)) : null;
+        return {
+          ...this.presentOrder(o),
+          userId: o.userId,
+          customerName,
+          customerEmail: u?.email ?? '',
+          customerPhone: u?.phone ?? '',
+          idempotencyKey: o.idempotencyKey,
+          effectiveRate,
+        };
+      })
+      .filter((o) => {
+        if (opts.status && o.status !== opts.status) return false;
+        if (!qLower) return true;
+        return [
+          o.id,
+          o.providerOrderId,
+          o.customerName,
+          o.customerEmail,
+          o.customerPhone,
+          o.payerName ?? '',
+          o.payerDocument ?? '',
+          o.endToEndId ?? '',
+          o.transactionHash ?? '',
+          o.transactionId ?? '',
+        ].some((field) => field.toLowerCase().includes(qLower));
+      })
+      .slice(0, Math.min(Math.max(opts.limit ?? 200, 1), 500));
+
+    const pixAudit = allAudit
+      .filter(
+        (e) =>
+          e.action.startsWith('pix') ||
+          e.targetType === 'pix_order' ||
+          e.targetType === 'pix_key' ||
+          e.action === 'treasury.fx_update' ||
+          e.action === 'provider.pix_routing_update',
+      )
+      .slice(-200)
+      .reverse()
+      .map((e) => ({
+        id: e.id,
+        at: e.at.toISOString(),
+        action: e.action,
+        actor: e.actor.email,
+        targetType: e.targetType,
+        targetId: e.targetId,
+        reason: e.reason,
+        after: e.after ?? null,
+      }));
+
+    return {
+      summary: {
+        totalCount: sorted.length,
+        completedCount,
+        openCount,
+        processingCount,
+        expiredOrCanceledCount,
+        totalBrlMinor: toSafeNumber(totalBrlMinor),
+        totalCopMinor: toSafeNumber(totalCopMinor),
+      },
+      items: filtered,
+      audit: pixAudit,
+    };
   }
 
   /** Procesa webhook de Ia2Pay: busca la orden y verifica su estado real en la API antes de acreditar. */

@@ -6,7 +6,7 @@ import { AppError } from '../../lib/errors.js';
 import { applySpread, rateToNumber } from '../../lib/money.js';
 import { periodRange } from '../../lib/time.js';
 import type { ServiceDeps } from '../deps.js';
-import { getFxSettings, getLimitsConfig, setFxSettings, setLimitsConfig, type FxSettings } from '../runtime-config.js';
+import { getFxSettings, getLimitsConfig, getTransferFeesSettings, setFxSettings, setLimitsConfig, setTransferFeesSettings, type FxSettings, type TransferFeesSettings } from '../runtime-config.js';
 import type { AdminContext, AuditService } from './audit.js';
 
 const STALE_MS = 10 * 60_000;
@@ -262,6 +262,7 @@ export class TreasuryService {
     let customerRate: number | null = null;
     let brlToCopMidRate: number | null = null;
     let brlToCopCustomerRate: number | null = null;
+    let businessBrlToCopCustomerRate: number | null = null;
     let penToCopMidRate: number | null = null;
     let penToCopCustomerRate: number | null = null;
     let rateError: string | null = null;
@@ -275,6 +276,14 @@ export class TreasuryService {
         s.value.manualBrlToCopRate && s.value.manualBrlToCopRate > 0
           ? s.value.manualBrlToCopRate
           : rateToNumber(applySpread(midBrlCop.rateScaled, s.value.spreadBps));
+      const bizManual =
+        s.value.businessManualBrlToCopRate && s.value.businessManualBrlToCopRate > 0
+          ? s.value.businessManualBrlToCopRate
+          : s.value.manualBrlToCopRate && s.value.manualBrlToCopRate > 0
+            ? s.value.manualBrlToCopRate
+            : null;
+      const bizSpread = s.value.businessSpreadBps ?? s.value.spreadBps;
+      businessBrlToCopCustomerRate = bizManual ?? rateToNumber(applySpread(midBrlCop.rateScaled, bizSpread));
     } catch (err) {
       rateError = (err as Error).message;
     }
@@ -303,11 +312,14 @@ export class TreasuryService {
       customerRate,
       brlToCopMidRate,
       brlToCopCustomerRate,
+      businessBrlToCopCustomerRate,
       penToCopMidRate,
       penToCopCustomerRate,
       ...s.value,
       manualBrlToCopRate: s.value.manualBrlToCopRate ?? null,
       manualPenToCopRate: s.value.manualPenToCopRate ?? null,
+      businessManualBrlToCopRate: s.value.businessManualBrlToCopRate ?? null,
+      businessSpreadBps: s.value.businessSpreadBps ?? null,
       quoteTtlSeconds: this.d.config.QUOTE_TTL_SECONDS,
       updatedAt: s.updatedAt?.toISOString() ?? null,
       updatedBy: s.updatedBy,
@@ -324,6 +336,36 @@ export class TreasuryService {
     await setFxSettings(this.d, next, ctx.admin.email);
     await this.audit.record(ctx, { action: 'treasury.fx_update', targetType: 'fx', targetId: 'COP/BRL', reason, before: current, after: next });
     return this.getFx();
+  }
+
+  // ── Costo por transferencia (Personas y Empresas) ──
+
+  async getTransferFees() {
+    const s = await getTransferFeesSettings(this.d);
+    return {
+      personas: s.value.personas,
+      empresas: s.value.empresas,
+      updatedAt: s.updatedAt?.toISOString() ?? null,
+      updatedBy: s.updatedBy,
+    };
+  }
+
+  async updateTransferFees(ctx: AdminContext, patch: Partial<TransferFeesSettings>, reason: string) {
+    const current = (await getTransferFeesSettings(this.d)).value;
+    const next: TransferFeesSettings = {
+      personas: patch.personas ?? current.personas,
+      empresas: patch.empresas ?? current.empresas,
+    };
+    await setTransferFeesSettings(this.d, next, ctx.admin.email);
+    await this.audit.record(ctx, {
+      action: 'treasury.transfer_fees_update',
+      targetType: 'transfer_fees',
+      targetId: 'COP',
+      reason,
+      before: current,
+      after: next,
+    });
+    return this.getTransferFees();
   }
 }
 

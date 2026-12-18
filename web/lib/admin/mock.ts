@@ -8,6 +8,8 @@ import type {
   Admin,
   AdminCard,
   AdminPixKey,
+  AdminPixOrdersPayload,
+  TransferFeesConfig,
   AdminBeneficiary,
   AdminBusiness,
   AdminCustomerDetail,
@@ -1301,6 +1303,76 @@ export function createMockApi(): AdminApi {
       audit("card.cancel", "card", cardId, reason, before, { status: "canceled", canceledReason: "admin" });
       return clone(card);
     },
+    async pixOrders(q) {
+      await latency();
+      requirePerm("dashboard:read");
+      const now = Date.now();
+      const iso = (h: number) => new Date(now - h * 3_600_000).toISOString();
+      const all: AdminPixOrdersPayload["items"] = [
+        {
+          id: "pxo_demo1",
+          providerOrderId: "ia2_a1b2c3d4e5",
+          idempotencyKey: "neo_pix_demo1",
+          provider: "ia2pay",
+          userId: "usr_1",
+          customerName: "María González",
+          customerEmail: "maria@ejemplo.com",
+          customerPhone: "+573001112233",
+          amountBrlMinor: 2000,
+          quotedCopMinor: 1183712,
+          effectiveRate: 591.856,
+          cryptoAmountUsdt: 3.63,
+          pixCode: "00020126580014br.gov.bcb.pix0136demo1",
+          status: "completed",
+          transactionId: "txn_demo_pix1",
+          payerName: "Maria da Silva",
+          payerDocument: "12345678900",
+          payerBankIspb: "60701190",
+          endToEndId: "E60701190202612181200abcdefghijk",
+          transactionHash: "0x4f1c0b7a9e2d83c65a1f0b3d7e9c2a48",
+          payers: [{ payerName: "Maria da Silva", payerDocument: "12345678900", payerBankIspb: "60701190", endToEndId: "E60701190202612181200abcdefghijk", amountBrl: 20 }],
+          createdAt: iso(2),
+          updatedAt: iso(1.9),
+          paidAt: iso(1.9),
+        },
+        {
+          id: "pxo_demo2",
+          providerOrderId: "ia2_f9e8d7c6b5",
+          idempotencyKey: "neo_pix_demo2",
+          provider: "ia2pay",
+          userId: "usr_2",
+          customerName: "Carlos Méndez",
+          customerEmail: "carlos@ejemplo.com",
+          customerPhone: "+573104445566",
+          amountBrlMinor: 15000,
+          quotedCopMinor: 8877840,
+          effectiveRate: 591.856,
+          cryptoAmountUsdt: 27.27,
+          pixCode: "00020126580014br.gov.bcb.pix0136demo2",
+          status: "open",
+          transactionId: null,
+          payerName: null,
+          payerDocument: null,
+          payerBankIspb: null,
+          endToEndId: null,
+          transactionHash: null,
+          payers: [],
+          createdAt: iso(0.2),
+          updatedAt: iso(0.2),
+          paidAt: null,
+        },
+      ];
+      const ql = q?.q?.trim().toLowerCase() ?? "";
+      const items = all.filter((o) => (!q?.status || o.status === q.status) && (!ql || `${o.customerName} ${o.payerName ?? ""} ${o.id} ${o.endToEndId ?? ""}`.toLowerCase().includes(ql)));
+      return {
+        summary: { totalCount: all.length, completedCount: 1, openCount: 1, processingCount: 0, expiredOrCanceledCount: 0, totalBrlMinor: 2000, totalCopMinor: 1183712 },
+        items,
+        audit: [
+          { id: "aud_px1", at: iso(1.9), action: "pix_order.credited", actor: "maria@ejemplo.com", targetType: "pix_order", targetId: "pxo_demo1", reason: "PIX acreditado · pagador Maria da Silva", after: { amountBrlMinor: 2000, quotedCopMinor: 1183712 } },
+          { id: "aud_px2", at: iso(0.2), action: "pix_order.created", actor: "carlos@ejemplo.com", targetType: "pix_order", targetId: "pxo_demo2", reason: "QR PIX generado por R$ 150.00", after: { amountBrlMinor: 15000 } },
+        ],
+      };
+    },
     async pixKeys(status) {
       await latency();
       requirePerm("dashboard:read");
@@ -1685,6 +1757,26 @@ export function createMockApi(): AdminApi {
         { spreadBps: before.spreadBps, feeBps: before.feeBps, minFeeMinor: before.minFeeMinor, enabled: before.enabled },
         { spreadBps: s.fx.spreadBps, feeBps: s.fx.feeBps, minFeeMinor: s.fx.minFeeMinor, enabled: s.fx.enabled });
       return clone(s.fx);
+    },
+
+    async transferFees() {
+      await latency();
+      requirePerm("treasury:read");
+      return clone(_mockTransferFees);
+    },
+    async updateTransferFees(input, reason) {
+      await latency();
+      const a = requirePerm("treasury:write");
+      requireReason(reason);
+      const before = clone(_mockTransferFees);
+      _mockTransferFees = {
+        personas: input.personas ?? _mockTransferFees.personas,
+        empresas: input.empresas ?? _mockTransferFees.empresas,
+        updatedAt: new Date().toISOString(),
+        updatedBy: a.email,
+      };
+      audit("treasury.transfer_fees_update", "transfer_fees", "COP", reason, before, _mockTransferFees);
+      return clone(_mockTransferFees);
     },
 
     async limitsConfig() {
@@ -2353,3 +2445,10 @@ function mockCollectorCollections(): AdminCollectorCollection[] {
     { id: "ccl_3", collectorUserId: "col_3", collectorName: "Rio Pay Ltda", companyName: "Distribuidora Pacífico", country: "BR", originalCurrency: "BRL", originalAmountMinor: 50000, copAmountMinor: 36500000, status: "expired", provider: "foxbit", paidAt: null, failureReason: null, createdAt: iso(30) },
   ];
 }
+
+let _mockTransferFees: TransferFeesConfig = {
+  personas: { mode: "none", fixedMinor: 0, percentBps: 0, minFeeMinor: 0, maxFeeMinor: null },
+  empresas: { mode: "none", fixedMinor: 0, percentBps: 0, minFeeMinor: 0, maxFeeMinor: null },
+  updatedAt: null,
+  updatedBy: null,
+};

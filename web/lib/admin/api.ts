@@ -4,6 +4,9 @@ import type {
   AdminCardsPage,
   AdminPixKey,
   AdminPixKeysPage,
+  AdminPixOrdersPayload,
+  TransferFeesConfig,
+  TransferFeesPatch,
   AdminBeneficiary,
   AdminBusiness,
   AdminBusinessDetail,
@@ -87,6 +90,7 @@ export interface AdminApi {
   cards(q: CardQuery): Promise<AdminCardsPage>;
   cancelCard(id: string, reason: string): Promise<AdminCard>;
 
+  pixOrders(q?: { status?: string; q?: string }): Promise<AdminPixOrdersPayload>;
   pixKeys(status?: PixKeyStatus): Promise<AdminPixKeysPage>;
   assignPixKey(id: string, input: PixAssignInput): Promise<AdminPixKey>;
   rejectPixKey(id: string, reason: string): Promise<AdminPixKey>;
@@ -111,6 +115,8 @@ export interface AdminApi {
   reconcile(reason: string): Promise<void>;
   fx(): Promise<FxConfig>;
   updateFx(input: FxConfigInput, reason: string): Promise<FxConfig>;
+  transferFees(): Promise<TransferFeesConfig>;
+  updateTransferFees(input: TransferFeesPatch, reason: string): Promise<TransferFeesConfig>;
 
   limitsConfig(): Promise<LimitsConfig>;
   updateLimitsConfig(tier: Tier, items: LimitItem[], reason: string): Promise<void>;
@@ -295,6 +301,7 @@ export function createHttpApi(baseUrl: string): AdminApi {
     migrateKyc: (dryRun) => req("POST", "/admin/kyc/migrate", { dryRun }),
     cards: (q) => req("GET", `/admin/cards${qs(q)}`),
     cancelCard: (id, reason) => req("POST", `/admin/cards/${encodeURIComponent(id)}/cancel`, { reason }),
+    pixOrders: (q) => req("GET", `/admin/pix-orders${qs({ status: q?.status, q: q?.q })}`),
     pixKeys: (status) => req("GET", `/admin/pix-keys${qs({ status })}`),
     assignPixKey: (id, input) => req("POST", `/admin/pix-keys/${encodeURIComponent(id)}/assign`, input),
     rejectPixKey: (id, reason) => req("POST", `/admin/pix-keys/${encodeURIComponent(id)}/reject`, { reason }),
@@ -316,6 +323,8 @@ export function createHttpApi(baseUrl: string): AdminApi {
     reconcile: (reason) => req("POST", "/admin/treasury/reconcile", { reason }),
     fx: () => req("GET", "/admin/treasury/fx"),
     updateFx: (input, reason) => req("PUT", "/admin/treasury/fx", { ...input, reason }),
+    transferFees: () => req("GET", "/admin/treasury/transfer-fees"),
+    updateTransferFees: (input, reason) => req("PUT", "/admin/treasury/transfer-fees", { ...input, reason }),
     limitsConfig: () => req("GET", "/admin/limits-config"),
     updateLimitsConfig: (tier, items, reason) => req("PUT", `/admin/limits-config/${tier}`, { items, reason }),
     providers: () => req("GET", "/admin/providers"),

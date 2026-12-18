@@ -16,12 +16,68 @@ export const FxSettingsSchema = z.object({
   minAmountMinor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   maxAmountMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
   enabled: z.boolean(),
-  /** Tasa fija manual BRL → COP (COP por 1 BRL). Null/vacío = usa la tasa real de mercado por API menos el spread. */
+  /** Tasa fija manual BRL → COP para Personas (COP por 1 BRL). Null/vacío = tasa de mercado menos spread. */
   manualBrlToCopRate: z.number().positive().max(100_000).nullable().optional(),
-  /** Tasa fija manual PEN → COP (COP por 1 Sol peruano). Null/vacío = usa la tasa real de mercado por API menos el spread. */
+  /** Tasa fija manual PEN → COP (COP por 1 Sol peruano). Null/vacío = tasa de mercado menos spread. */
   manualPenToCopRate: z.number().positive().max(100_000).nullable().optional(),
+  /** Tasa fija manual BRL → COP exclusiva para Empresas y Recaudadores. Null = hereda la configuración general. */
+  businessManualBrlToCopRate: z.number().positive().max(100_000).nullable().optional(),
+  /** Spread exclusivo para Empresas/Recaudadores en bps (100 = 1%). Null = hereda `spreadBps`. */
+  businessSpreadBps: z.number().int().min(0).max(5000).nullable().optional(),
 });
 export type FxSettings = z.infer<typeof FxSettingsSchema>;
+
+export const TransferFeeRuleSchema = z
+  .object({
+    /** 'none' = $0 (sin costo), 'fixed' = monto fijo COP, 'percent' = porcentaje en bps (100 bps = 1%). */
+    mode: z.enum(['none', 'fixed', 'percent']),
+    /** Valor fijo en centavos COP (ej. 150000 = $1.500 COP). */
+    fixedMinor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    /** Porcentaje en basis points (ej. 50 = 0.50%, máx 2000 = 20%). */
+    percentBps: z.number().int().min(0).max(2000),
+    /** Tope mínimo opcional en centavos COP cuando mode === 'percent'. */
+    minFeeMinor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
+    /** Tope máximo opcional en centavos COP cuando mode === 'percent'. Null = sin tope. */
+    maxFeeMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable().default(null),
+  })
+  .refine(
+    (v) => v.maxFeeMinor === null || v.maxFeeMinor >= v.minFeeMinor,
+    'El tope máximo de comisión debe ser mayor o igual al mínimo',
+  );
+export type TransferFeeRule = z.infer<typeof TransferFeeRuleSchema>;
+
+export const TransferFeesSettingsSchema = z.object({
+  personas: TransferFeeRuleSchema,
+  empresas: TransferFeeRuleSchema,
+});
+export type TransferFeesSettings = z.infer<typeof TransferFeesSettingsSchema>;
+
+export const DEFAULT_TRANSFER_FEE_RULE: TransferFeeRule = {
+  mode: 'none',
+  fixedMinor: 0,
+  percentBps: 0,
+  minFeeMinor: 0,
+  maxFeeMinor: null,
+};
+
+export const DEFAULT_TRANSFER_FEES: TransferFeesSettings = {
+  personas: { ...DEFAULT_TRANSFER_FEE_RULE },
+  empresas: { ...DEFAULT_TRANSFER_FEE_RULE },
+};
+
+/** Calcula el costo de una transferencia saliente en centavos COP según la regla activa. */
+export function computeTransferFeeMinor(amountMinor: bigint, rule: TransferFeeRule): bigint {
+  if (amountMinor <= 0n || rule.mode === 'none') return 0n;
+  if (rule.mode === 'fixed') return BigInt(Math.max(0, Math.round(rule.fixedMinor)));
+  let fee = (amountMinor * BigInt(rule.percentBps) + 5_000n) / 10_000n;
+  const minFee = BigInt(Math.max(0, Math.round(rule.minFeeMinor ?? 0)));
+  if (fee < minFee) fee = minFee;
+  if (rule.maxFeeMinor !== null && rule.maxFeeMinor !== undefined) {
+    const maxFee = BigInt(Math.max(0, Math.round(rule.maxFeeMinor)));
+    if (fee > maxFee) fee = maxFee;
+  }
+  return fee;
+}
 
 export interface Versioned<T> {
   value: T;
@@ -31,6 +87,7 @@ export interface Versioned<T> {
 
 const FX_KEY = 'fx.COP/BRL';
 const LIMITS_KEY = 'limits';
+const TRANSFER_FEES_KEY = 'fees.transfers';
 
 export async function getFxSettings(d: ServiceDeps): Promise<Versioned<FxSettings>> {
   const rec = await d.repos.settings.get<FxSettings>(FX_KEY);
@@ -40,6 +97,8 @@ export async function getFxSettings(d: ServiceDeps): Promise<Versioned<FxSetting
         ...rec.value,
         manualBrlToCopRate: rec.value.manualBrlToCopRate ?? null,
         manualPenToCopRate: rec.value.manualPenToCopRate ?? null,
+        businessManualBrlToCopRate: rec.value.businessManualBrlToCopRate ?? null,
+        businessSpreadBps: rec.value.businessSpreadBps ?? null,
       },
       updatedAt: rec.updatedAt,
       updatedBy: rec.updatedBy,
@@ -55,6 +114,8 @@ export async function getFxSettings(d: ServiceDeps): Promise<Versioned<FxSetting
       enabled: true,
       manualBrlToCopRate: null,
       manualPenToCopRate: null,
+      businessManualBrlToCopRate: null,
+      businessSpreadBps: null,
     },
     updatedAt: null,
     updatedBy: null,
@@ -63,6 +124,46 @@ export async function getFxSettings(d: ServiceDeps): Promise<Versioned<FxSetting
 
 export async function setFxSettings(d: ServiceDeps, value: FxSettings, updatedBy: string): Promise<void> {
   await d.repos.settings.set({ key: FX_KEY, value: FxSettingsSchema.parse(value), updatedAt: d.clock.now(), updatedBy });
+}
+
+export async function getTransferFeesSettings(d: ServiceDeps): Promise<Versioned<TransferFeesSettings>> {
+  const rec = await d.repos.settings.get<TransferFeesSettings>(TRANSFER_FEES_KEY);
+  if (rec) {
+    const norm = (r?: Partial<TransferFeeRule>): TransferFeeRule => ({
+      mode: r?.mode === 'fixed' || r?.mode === 'percent' ? r.mode : 'none',
+      fixedMinor: typeof r?.fixedMinor === 'number' && r.fixedMinor >= 0 ? Math.round(r.fixedMinor) : 0,
+      percentBps: typeof r?.percentBps === 'number' && r.percentBps >= 0 ? Math.round(r.percentBps) : 0,
+      minFeeMinor: typeof r?.minFeeMinor === 'number' && r.minFeeMinor >= 0 ? Math.round(r.minFeeMinor) : 0,
+      maxFeeMinor: typeof r?.maxFeeMinor === 'number' && r.maxFeeMinor > 0 ? Math.round(r.maxFeeMinor) : null,
+    });
+    return {
+      value: { personas: norm(rec.value?.personas), empresas: norm(rec.value?.empresas) },
+      updatedAt: rec.updatedAt,
+      updatedBy: rec.updatedBy,
+    };
+  }
+  const envFee = d.config.TRANSFER_FEE_MINOR;
+  return {
+    value: {
+      personas: envFee > 0 ? { ...DEFAULT_TRANSFER_FEE_RULE, mode: 'fixed', fixedMinor: envFee } : { ...DEFAULT_TRANSFER_FEE_RULE },
+      empresas: { ...DEFAULT_TRANSFER_FEE_RULE },
+    },
+    updatedAt: null,
+    updatedBy: null,
+  };
+}
+
+export async function setTransferFeesSettings(
+  d: ServiceDeps,
+  value: TransferFeesSettings,
+  updatedBy: string,
+): Promise<void> {
+  await d.repos.settings.set({
+    key: TRANSFER_FEES_KEY,
+    value: TransferFeesSettingsSchema.parse(value),
+    updatedAt: d.clock.now(),
+    updatedBy,
+  });
 }
 
 export async function getLimitsConfig(d: ServiceDeps): Promise<Versioned<LimitsConfig>> {

@@ -511,7 +511,10 @@ export interface FxConfig {
   customerRate: number;
   brlToCopMidRate?: number | null;
   brlToCopCustomerRate?: number | null;
+  businessBrlToCopCustomerRate?: number | null;
   manualBrlToCopRate?: number | null;
+  businessManualBrlToCopRate?: number | null;
+  businessSpreadBps?: number | null;
   penToCopMidRate?: number | null;
   penToCopCustomerRate?: number | null;
   manualPenToCopRate?: number | null;
@@ -528,9 +531,100 @@ export interface FxConfig {
 export type FxConfigInput = Partial<
   Pick<
     FxConfig,
-    "spreadBps" | "feeBps" | "minFeeMinor" | "minAmountMinor" | "maxAmountMinor" | "enabled" | "manualBrlToCopRate" | "manualPenToCopRate"
+    | "spreadBps"
+    | "feeBps"
+    | "minFeeMinor"
+    | "minAmountMinor"
+    | "maxAmountMinor"
+    | "enabled"
+    | "manualBrlToCopRate"
+    | "manualPenToCopRate"
+    | "businessManualBrlToCopRate"
+    | "businessSpreadBps"
   >
 >;
+
+export type TransferFeeMode = "none" | "fixed" | "percent";
+
+export interface TransferFeeRule {
+  mode: TransferFeeMode;
+  fixedMinor: number;
+  percentBps: number;
+  minFeeMinor: number;
+  maxFeeMinor: number | null;
+}
+
+export interface TransferFeesConfig {
+  personas: TransferFeeRule;
+  empresas: TransferFeeRule;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface TransferFeesPatch {
+  personas?: TransferFeeRule;
+  empresas?: TransferFeeRule;
+}
+
+export interface AdminPixOrderPayer {
+  payerName: string | null;
+  payerDocument: string | null;
+  payerBankIspb: string | null;
+  endToEndId: string | null;
+  amountBrl: number | null;
+}
+
+export interface AdminPixOrder {
+  id: string;
+  providerOrderId: string;
+  idempotencyKey: string;
+  provider: string;
+  userId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  amountBrlMinor: number;
+  quotedCopMinor: number;
+  effectiveRate: number | null;
+  cryptoAmountUsdt: number | null;
+  pixCode: string;
+  status: "open" | "processing" | "completed" | "canceled" | "expired" | "failed";
+  transactionId: string | null;
+  payerName: string | null;
+  payerDocument: string | null;
+  payerBankIspb: string | null;
+  endToEndId: string | null;
+  transactionHash: string | null;
+  payers: AdminPixOrderPayer[];
+  createdAt: string;
+  updatedAt: string;
+  paidAt: string | null;
+}
+
+export interface AdminPixAuditEntry {
+  id: string;
+  at: string;
+  action: string;
+  actor: string;
+  targetType: string;
+  targetId: string | null;
+  reason: string | null;
+  after: Record<string, unknown> | null;
+}
+
+export interface AdminPixOrdersPayload {
+  summary: {
+    totalCount: number;
+    completedCount: number;
+    openCount: number;
+    processingCount: number;
+    expiredOrCanceledCount: number;
+    totalBrlMinor: number;
+    totalCopMinor: number;
+  };
+  items: AdminPixOrder[];
+  audit: AdminPixAuditEntry[];
+}
 
 export interface SeriesPoint {
   date: string;

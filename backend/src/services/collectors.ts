@@ -27,7 +27,7 @@ import type { AdminContext, AuditService } from './admin/audit.js';
 import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { LedgerService } from './ledger.js';
 import type { PushNotificationService } from './push.js';
-import { assertNotFrozen, getFxSettings, getPixRouting, resolvePixProvider, type PixProviderId } from './runtime-config.js';
+import { assertNotFrozen, computeTransferFeeMinor, getFxSettings, getPixRouting, getTransferFeesSettings, resolvePixProvider, type PixProviderId } from './runtime-config.js';
 import { isIa2PayOrderPaid, normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -1654,10 +1654,14 @@ export class CollectorService {
   private async quoteBrlToCop(amountBrlMinor: bigint) {
     const fx = (await getFxSettings(this.d)).value;
     const mid = await this.d.brl.getMidRate('BRL', 'COP');
-    const rateScaled =
-      fx.manualBrlToCopRate && fx.manualBrlToCopRate > 0
-        ? parseRate(fx.manualBrlToCopRate.toFixed(6))
-        : applySpread(mid.rateScaled, fx.spreadBps);
+    const manualRate =
+      fx.businessManualBrlToCopRate && fx.businessManualBrlToCopRate > 0
+        ? fx.businessManualBrlToCopRate
+        : fx.manualBrlToCopRate && fx.manualBrlToCopRate > 0
+          ? fx.manualBrlToCopRate
+          : null;
+    const spreadBps = fx.businessSpreadBps ?? fx.spreadBps;
+    const rateScaled = manualRate ? parseRate(manualRate.toFixed(6)) : applySpread(mid.rateScaled, spreadBps);
     const copMinor = convertMinor(amountBrlMinor, 0n, rateScaled);
     return {
       copMinor,
@@ -2497,8 +2501,12 @@ export class CollectorService {
         const existing = this.dispersions.get(existingId);
         if (existing) return existing;
       }
+      const fees = await getTransferFeesSettings(this.d);
+      const feeMinor = computeTransferFeeMinor(amountMinor, fees.value.empresas);
+      const totalDebit = amountMinor + feeMinor;
+
       const wallet = await this.ledger.wallet(recaudoOwnerId, 'COP');
-      if (wallet.availableMinor < amountMinor) {
+      if (wallet.availableMinor < totalDebit) {
         throw new AppError('INSUFFICIENT_FUNDS', 'Saldo disponible insuficiente en el bolsillo Recaudo LATAM para realizar esta dispersión');
       }
 
@@ -2506,7 +2514,7 @@ export class CollectorService {
       const txnId = newId('txn', now);
       const ref = input.reference?.trim() || `Dispersión ${id}`;
 
-      await this.ledger.hold(recaudoOwnerId, 'COP', amountMinor, txnId);
+      await this.ledger.hold(recaudoOwnerId, 'COP', totalDebit, txnId);
 
       let res: CopDispersorPayoutResult;
       try {
@@ -2538,7 +2546,7 @@ export class CollectorService {
             direction: 'out',
             currency: 'COP',
             amountMinor,
-            feeMinor: 0n,
+            feeMinor,
             status: 'pending',
             title: input.destinationHolderName.trim(),
             subtitle: `Dispersión COP · ${this.d.copDispersor.providerId}`,
@@ -2591,7 +2599,7 @@ export class CollectorService {
       }
 
       if (res.status === 'failed') {
-        await this.ledger.releaseHold(recaudoOwnerId, 'COP', amountMinor, txnId);
+        await this.ledger.releaseHold(recaudoOwnerId, 'COP', totalDebit, txnId);
         const failedView: BusinessDispersionView = {
           id,
           companyUserId: businessUser.id,
@@ -2624,7 +2632,7 @@ export class CollectorService {
         return failedView;
       }
 
-      await this.ledger.settleHold(recaudoOwnerId, 'COP', amountMinor, 0n, txnId);
+      await this.ledger.settleHold(recaudoOwnerId, 'COP', amountMinor, feeMinor, txnId);
       const txn: Transaction = {
         id: txnId,
         userId: businessUser.id,
@@ -2632,7 +2640,7 @@ export class CollectorService {
         direction: 'out',
         currency: 'COP',
         amountMinor,
-        feeMinor: 0n,
+        feeMinor,
         status: res.status === 'completed' ? 'completed' : 'pending',
         title: input.destinationHolderName.trim(),
         subtitle: `Dispersión COP · ${res.provider}`,

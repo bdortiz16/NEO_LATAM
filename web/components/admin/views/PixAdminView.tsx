@@ -337,6 +337,325 @@ function DepositDialog({ item, onClose, onDone }: { item: AdminPixKey | null; on
 }
 
 export function PixAdminView() {
+  const [section, setSection] = useState<"orders" | "audit" | "legacy">("orders");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [search, setSearch] = useState("");
+  const [selectedOrder, setSelectedOrder] = useState<import("@/lib/admin/types").AdminPixOrder | null>(null);
+
+  const orders = useLoad((a) => a.pixOrders({ status: statusFilter || undefined, q: search.trim() || undefined }), [statusFilter, search]);
+
+  const ORDER_STATUS: Record<string, { label: string; tone: "ok" | "warn" | "bad" | "info" | "neutral" }> = {
+    open: { label: "Abierta (QR activo)", tone: "info" },
+    processing: { label: "Procesando", tone: "warn" },
+    completed: { label: "Pagada / Acreditada", tone: "ok" },
+    canceled: { label: "Cancelada", tone: "neutral" },
+    expired: { label: "Vencida", tone: "neutral" },
+    failed: { label: "Fallida", tone: "bad" },
+  };
+
+  const AUDIT_LABEL: Record<string, { label: string; tone: "ok" | "warn" | "bad" | "info" | "neutral" }> = {
+    "pix_order.created": { label: "QR PIX generado", tone: "info" },
+    "pix_order.credited": { label: "PIX acreditado", tone: "ok" },
+    "pix_order.canceled": { label: "Orden cancelada", tone: "neutral" },
+    "treasury.fx_update": { label: "Cambio de tasa FX", tone: "warn" },
+    "provider.pix_routing_update": { label: "Cambio de ruteo PIX", tone: "warn" },
+  };
+
+  const summary = orders.data?.summary;
+
+  return (
+    <>
+      <PageHead
+        title="Pix (BRL) · Personas"
+        sub="Seguimiento y auditoría de QR PIX temporales generados por clientes (Ia2Pay): quién los creó, monto BRL/COP, pagador en Brasil, referencia E2E y traza de eventos."
+        actions={
+          <button type="button" className={s.btn} onClick={() => void orders.reload()}>
+            Actualizar
+          </button>
+        }
+      />
+
+      {summary ? (
+        <div className={s.kpis}>
+          <Kpi label="QR PIX generados" value={summary.totalCount} sub={`${summary.openCount + summary.processingCount} en curso`} />
+          <Kpi label="Pagados / Acreditados" value={summary.completedCount} sub={`${summary.expiredOrCanceledCount} vencidos/cancelados`} />
+          <Kpi
+            label="Volumen BRL acreditado"
+            value={`R$ ${(summary.totalBrlMinor / 100).toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+          />
+          <Kpi label="Total COP acreditado" value={formatMinor(summary.totalCopMinor, "COP")} />
+        </div>
+      ) : null}
+
+      <div className={s.tabs} role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === "orders"}
+          className={cx(s.tab, section === "orders" && s.tabActive)}
+          onClick={() => setSection("orders")}
+        >
+          Órdenes PIX ({orders.data?.items.length ?? 0})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === "audit"}
+          className={cx(s.tab, section === "audit" && s.tabActive)}
+          onClick={() => setSection("audit")}
+        >
+          Auditoría PIX ({orders.data?.audit.length ?? 0})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === "legacy"}
+          className={cx(s.tab, section === "legacy" && s.tabActive)}
+          onClick={() => setSection("legacy")}
+        >
+          Llaves fijas (histórico)
+        </button>
+      </div>
+
+      {section === "orders" ? (
+        <Panel bodyless>
+          <div className={s.filters}>
+            <input
+              type="search"
+              className={s.input}
+              placeholder="Buscar cliente, pagador, CPF, E2E o ID de orden…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <select
+              className={s.select}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Estado de orden PIX"
+            >
+              <option value="">Estado: todos</option>
+              {Object.entries(ORDER_STATUS).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          {orders.error && !orders.data ? (
+            <div style={{ padding: 16 }}>
+              <ErrorBox message={orders.error} onRetry={() => void orders.reload()} />
+            </div>
+          ) : orders.loading && !orders.data ? (
+            <Skeleton rows={6} />
+          ) : (orders.data?.items.length ?? 0) === 0 ? (
+            <Empty>Aún no hay órdenes PIX temporales registradas con estos filtros.</Empty>
+          ) : (
+            <div className={s.tableWrap}>
+              <table className={s.table}>
+                <thead>
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Generado por</th>
+                    <th className={s.right}>Monto BRL</th>
+                    <th className={s.right}>COP / Tasa</th>
+                    <th>Pagador / E2E</th>
+                    <th>Estado</th>
+                    <th className={s.right}>Auditoría</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(orders.data?.items ?? []).map((o) => {
+                    const st = ORDER_STATUS[o.status] ?? { label: o.status, tone: "neutral" as const };
+                    return (
+                      <tr key={o.id}>
+                        <td className={s.faint}>
+                          <div>{formatDateTime(o.createdAt)}</div>
+                          <div className={s.mono} style={{ fontSize: 10.5 }} title={o.providerOrderId}>
+                            {o.id}
+                          </div>
+                        </td>
+                        <td>
+                          <Link href={`/admin-portal/customers/?id=${o.userId}`} style={{ fontWeight: 600 }}>
+                            {o.customerName}
+                          </Link>
+                          <div className={s.faint} style={{ fontSize: 11 }}>
+                            {[o.customerEmail, o.customerPhone].filter(Boolean).join(" · ")}
+                          </div>
+                        </td>
+                        <td className={cx(s.right, s.num)} style={{ fontWeight: 600 }}>
+                          R$ {(o.amountBrlMinor / 100).toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                        <td className={cx(s.right, s.num)}>
+                          <div>{formatMinor(o.quotedCopMinor, "COP")}</div>
+                          {o.effectiveRate ? (
+                            <div className={s.faint} style={{ fontSize: 11 }}>
+                              1 BRL = $ {o.effectiveRate.toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td>
+                          {o.payerName ? <div style={{ fontWeight: 600 }}>{o.payerName}</div> : <span className={s.faint}>Sin pagador aún</span>}
+                          {o.payerDocument || o.payerBankIspb ? (
+                            <div className={s.faint} style={{ fontSize: 11 }}>
+                              {[o.payerDocument ? `Doc: ${o.payerDocument}` : null, o.payerBankIspb ? `ISPB: ${o.payerBankIspb}` : null]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </div>
+                          ) : null}
+                          {o.endToEndId ? (
+                            <div className={s.mono} style={{ fontSize: 10.5, opacity: 0.78 }} title={o.endToEndId}>
+                              E2E: {o.endToEndId.length > 22 ? `${o.endToEndId.slice(0, 20)}…` : o.endToEndId}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td>
+                          <Badge tone={st.tone}>{st.label}</Badge>
+                          {o.paidAt ? (
+                            <div className={s.faint} style={{ fontSize: 10.5 }}>
+                              Pagado {formatDateTime(o.paidAt)}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className={s.right}>
+                          <button type="button" className={cx(s.btn, s.btnSm)} onClick={() => setSelectedOrder(o)}>
+                            Ver detalle
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      ) : section === "audit" ? (
+        <Panel title="Auditoría PIX (eventos de generación, acreditación, cancelación y tasa)" bodyless>
+          {orders.loading && !orders.data ? (
+            <Skeleton rows={6} />
+          ) : (orders.data?.audit.length ?? 0) === 0 ? (
+            <Empty>Sin eventos de auditoría PIX todavía.</Empty>
+          ) : (
+            <div className={s.tableWrap}>
+              <table className={s.table}>
+                <thead>
+                  <tr>
+                    <th>Fecha y hora</th>
+                    <th>Evento</th>
+                    <th>Actor</th>
+                    <th>Orden / Objetivo</th>
+                    <th>Detalle</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(orders.data?.audit ?? []).map((ev) => {
+                    const meta = AUDIT_LABEL[ev.action] ?? { label: ev.action, tone: "neutral" as const };
+                    return (
+                      <tr key={ev.id}>
+                        <td className={s.faint}>{formatDateTime(ev.at)}</td>
+                        <td>
+                          <Badge tone={meta.tone}>{meta.label}</Badge>
+                          <div className={s.mono} style={{ fontSize: 10.5, opacity: 0.65 }}>
+                            {ev.action}
+                          </div>
+                        </td>
+                        <td className={s.faint}>{ev.actor}</td>
+                        <td className={s.mono} style={{ fontSize: 11.5 }}>
+                          {ev.targetId ?? "—"}
+                        </td>
+                        <td>{ev.reason ?? "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      ) : (
+        <LegacyPixKeysSection />
+      )}
+
+      {selectedOrder ? (
+        <div
+          className={s.backdrop}
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedOrder(null);
+          }}
+        >
+          <div className={s.dialog} style={{ maxWidth: 620 }}>
+            <div className={s.spread} style={{ marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Auditoría de orden PIX · {selectedOrder.id}</h3>
+              <button type="button" className={cx(s.btn, s.btnSm)} onClick={() => setSelectedOrder(null)}>
+                Cerrar
+              </button>
+            </div>
+            <dl className={s.dl}>
+              <dt>Generada por</dt>
+              <dd>
+                <Link href={`/admin-portal/customers/?id=${selectedOrder.userId}`} style={{ fontWeight: 600 }}>
+                  {selectedOrder.customerName}
+                </Link>{" "}
+                <span className={s.faint}>({selectedOrder.customerEmail || selectedOrder.customerPhone})</span>
+              </dd>
+              <dt>Estado</dt>
+              <dd>
+                <Badge tone={(ORDER_STATUS[selectedOrder.status] ?? { tone: "neutral" as const }).tone}>
+                  {(ORDER_STATUS[selectedOrder.status] ?? { label: selectedOrder.status }).label}
+                </Badge>
+              </dd>
+              <dt>Monto BRL</dt>
+              <dd className={s.num}>
+                R$ {(selectedOrder.amountBrlMinor / 100).toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </dd>
+              <dt>COP acreditado</dt>
+              <dd className={s.num}>
+                {formatMinor(selectedOrder.quotedCopMinor, "COP")}
+                {selectedOrder.effectiveRate
+                  ? ` (1 BRL = $ ${selectedOrder.effectiveRate.toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} COP)`
+                  : ""}
+              </dd>
+              <dt>ID Ia2Pay</dt>
+              <dd className={s.mono}>{selectedOrder.providerOrderId}</dd>
+              <dt>Idempotency Key</dt>
+              <dd className={s.mono}>{selectedOrder.idempotencyKey}</dd>
+              <dt>Transacción Neo</dt>
+              <dd className={s.mono}>
+                {selectedOrder.transactionId ? (
+                  <Link href={`/admin-portal/transactions/?id=${selectedOrder.transactionId}`}>{selectedOrder.transactionId}</Link>
+                ) : (
+                  "—"
+                )}
+              </dd>
+              <dt>Pagador (Brasil)</dt>
+              <dd>{selectedOrder.payerName ?? "—"}</dd>
+              <dt>Documento (CPF/CNPJ)</dt>
+              <dd className={s.mono}>{selectedOrder.payerDocument ?? "—"}</dd>
+              <dt>Banco ISPB</dt>
+              <dd className={s.mono}>{selectedOrder.payerBankIspb ?? "—"}</dd>
+              <dt>End-to-End ID</dt>
+              <dd className={s.mono} style={{ wordBreak: "break-all" }}>
+                {selectedOrder.endToEndId ?? "—"}
+              </dd>
+              <dt>Tx Hash (USDT)</dt>
+              <dd className={s.mono} style={{ wordBreak: "break-all" }}>
+                {selectedOrder.transactionHash ?? "—"}
+              </dd>
+              <dt>Creada / Pagada</dt>
+              <dd className={s.faint}>
+                {formatDateTime(selectedOrder.createdAt)} · {selectedOrder.paidAt ? formatDateTime(selectedOrder.paidAt) : "Pendiente"}
+              </dd>
+            </dl>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function LegacyPixKeysSection() {
   const toast = useToast();
   const { api, can } = useSession();
   const [tab, setTab] = useState<PixKeyStatus>("requested");
@@ -355,10 +674,9 @@ export function PixAdminView() {
 
   return (
     <>
-      <PageHead
-        title="Pix (BRL)"
-        sub="Los clientes de Neo solicitan una llave Pix para recibir reales. Asigna una llave de la cuenta de Neo en Brasil y registra aquí cada pago recibido: se convierte automáticamente a COP y se acredita en la billetera del cliente."
-      />
+      <p className={s.faint} style={{ marginTop: 0, marginBottom: 14, fontSize: 12.5 }}>
+        Flujo histórico de llaves Pix fijas manuales. Las operaciones actuales de Personas usan QR PIX temporal (Ia2Pay) en la pestaña «Órdenes PIX».
+      </p>
       {data ? (
         <div className={s.kpis}>
           <Kpi label="Solicitudes pendientes" value={data.counts.requested} />

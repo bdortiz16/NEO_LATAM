@@ -52,6 +52,17 @@ const EMPRESAS_NAV: NavGroup[] = [
     items: [
       { href: "/admin-portal/empresas/", label: "Empresas y solicitudes", perm: "dashboard:read" },
       { href: "/admin-portal/empresas/?tab=invites", label: "Links de registro", perm: "dashboard:read" },
+      { href: "/admin-portal/transactions/", label: "Transacciones", perm: "dashboard:read" },
+      { href: "/admin-portal/cards/", label: "Tarjetas virtuales", perm: "dashboard:read" },
+      { href: "/admin-portal/compliance/", label: "Cumplimiento", perm: "compliance:read", countKey: "compliance" },
+    ],
+  },
+  {
+    group: "Finanzas · Empresas",
+    items: [
+      { href: "/admin-portal/empresas/finanzas/", label: "Tasa BRL/COP y Tarifas", perm: "treasury:read" },
+      { href: "/admin-portal/treasury/", label: "Tesorería", perm: "treasury:read" },
+      { href: "/admin-portal/limits/", label: "Límites", perm: "dashboard:read" },
     ],
   },
   {

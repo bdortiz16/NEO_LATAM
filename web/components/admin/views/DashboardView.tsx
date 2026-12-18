@@ -252,7 +252,7 @@ export function DashboardView() {
                   <span style={{ fontSize: 22 }}>🇨🇴</span>
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 13 }}>Colombia · Bre-B</div>
-                    <div className={cx(s.faint, s.num)} style={{ fontSize: 11 }}>ACH Colombia · Llaves activas</div>
+                    <div className={cx(s.faint, s.num)} style={{ fontSize: 11 }}>Bre-B · Llaves activas</div>
                   </div>
                 </div>
                 <StatusBadge value="operational" />

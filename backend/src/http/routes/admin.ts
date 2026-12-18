@@ -8,7 +8,7 @@ import type { AdminContext } from '../../services/admin/audit.js';
 import { AdminPresenter, presentAdmin } from '../../services/admin/presenters.js';
 import { PROVIDER_IDS, type ProviderId } from '../../services/admin/providers.js';
 import { can, permissionsOf, type Permission } from '../../services/admin/rbac.js';
-import { FxSettingsSchema } from '../../services/runtime-config.js';
+import { FxSettingsSchema, TransferFeeRuleSchema } from '../../services/runtime-config.js';
 import { parse, type RouteHelpers } from '../app.js';
 
 declare module 'fastify' {
@@ -393,6 +393,18 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
   const PixStatus = z.enum(['requested', 'active', 'rejected', 'revoked']);
   const PixAmount = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
+  app.get('/admin/pix-orders', guard('dashboard:read'), async (req) => {
+    const q = parse(
+      z.object({
+        status: z.enum(['open', 'processing', 'completed', 'canceled', 'expired', 'failed']).optional(),
+        q: z.string().trim().max(120).optional(),
+        limit: z.coerce.number().int().min(1).max(500).optional(),
+      }),
+      req.query,
+    );
+    return admin.pix.adminListOrders(q);
+  });
+
   app.get('/admin/pix-keys', guard('dashboard:read'), async (req) => {
     const q = parse(z.object({ status: PixStatus.optional() }), req.query);
     return admin.pix.adminList(q.status, presenter(req));
@@ -533,6 +545,23 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
     const b = parse(FxSettingsSchema.partial().extend({ reason: Reason }), req.body);
     const { reason, ...patch } = b;
     return admin.treasury.updateFx(ctx(req), patch, reason);
+  });
+
+  app.get('/admin/treasury/transfer-fees', guard('treasury:read'), async () => admin.treasury.getTransferFees());
+
+  app.put('/admin/treasury/transfer-fees', guard('treasury:write'), async (req) => {
+    const b = parse(
+      z
+        .object({
+          personas: TransferFeeRuleSchema.optional(),
+          empresas: TransferFeeRuleSchema.optional(),
+          reason: Reason,
+        })
+        .refine((v) => v.personas !== undefined || v.empresas !== undefined, 'Debes enviar tarifas de personas y/o empresas'),
+      req.body,
+    );
+    const { reason, ...patch } = b;
+    return admin.treasury.updateTransferFees(ctx(req), patch, reason);
   });
 
   // ───────────── Límites ─────────────

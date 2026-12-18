@@ -7,6 +7,7 @@ import { useSession, useStreamEvent } from "@/lib/admin/session";
 import { useLoad } from "@/lib/admin/useLoad";
 import type { FxConfig, FxConfigInput } from "@/lib/admin/types";
 import { RequirePerm } from "../AdminShell";
+import { TransferFeeCard } from "../TransferFeeCard";
 import { css as s, cx, ErrorBox, GuardedButton, Kpi, Money, PageHead, Panel, ReasonDialog, Skeleton, StatusBadge, useToast } from "../ui";
 
 const BREAK_LABEL: Record<string, string> = {
@@ -29,6 +30,7 @@ function Treasury() {
   const toast = useToast();
   const { data: t, setData, error, loading, reload } = useLoad((a) => a.treasury(), []);
   const fx = useLoad((a) => a.fx(), []);
+  const transferFees = useLoad((a) => a.transferFees(), []);
   const savingsPool = useLoad((a) => a.savingsPool(), []);
   const loansPool = useLoad((a) => a.loansPool(), []);
   const [reconOpen, setReconOpen] = useState(false);
@@ -274,13 +276,26 @@ function Treasury() {
               <dd className={s.num}>
                 {f.brlToCopMidRate ? `1 BRL = $ ${f.brlToCopMidRate.toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} COP` : "—"}
               </dd>
-              <dt>BRL → COP (cliente PIX)</dt>
+              <dt>BRL → COP (cliente PIX · Personas)</dt>
               <dd className={s.num}>
                 {f.brlToCopCustomerRate
                   ? `1 BRL = $ ${f.brlToCopCustomerRate.toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} COP`
                   : "—"}{" "}
                 <span style={{ fontSize: 11, opacity: 0.7 }}>
                   {f.manualBrlToCopRate ? "(Manual fija)" : `(API − ${(f.spreadBps / 100).toFixed(2)}%)`}
+                </span>
+              </dd>
+              <dt>BRL → COP (Empresas / Recaudadores)</dt>
+              <dd className={s.num}>
+                {(f.businessBrlToCopCustomerRate ?? f.brlToCopCustomerRate)
+                  ? `1 BRL = $ ${(f.businessBrlToCopCustomerRate ?? f.brlToCopCustomerRate)!.toLocaleString("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} COP`
+                  : "—"}{" "}
+                <span style={{ fontSize: 11, opacity: 0.7 }}>
+                  {f.businessManualBrlToCopRate
+                    ? "(Fija Empresas)"
+                    : f.businessSpreadBps != null
+                      ? `(Spread Empresas ${(f.businessSpreadBps / 100).toFixed(2)}%)`
+                      : "(Hereda general)"}
                 </span>
               </dd>
               <dt>PEN → COP (mercado API)</dt>
@@ -317,6 +332,31 @@ function Treasury() {
             </dl>
           )}
         </Panel>
+      </div>
+
+      <div style={{ height: 18 }} />
+
+      <div className={s.grid2}>
+        <TransferFeeCard
+          scope="personas"
+          title="Costo por transferencia · Personas"
+          subtitle="Por ahora en $0 (sin costo). Puedes activar valor fijo COP o porcentaje sobre envíos Bre-B de Personas."
+          data={transferFees.data}
+          loading={transferFees.loading && !transferFees.data}
+          error={transferFees.error}
+          onReload={() => void transferFees.reload()}
+          onUpdated={(next) => transferFees.setData(next)}
+        />
+        <TransferFeeCard
+          scope="empresas"
+          title="Costo por transferencia · Empresas"
+          subtitle="Por ahora en $0 (sin costo). Aplica a envíos Bre-B y dispersiones COP de Empresas."
+          data={transferFees.data}
+          loading={transferFees.loading && !transferFees.data}
+          error={transferFees.error}
+          onReload={() => void transferFees.reload()}
+          onUpdated={(next) => transferFees.setData(next)}
+        />
       </div>
 
       <ReasonDialog
