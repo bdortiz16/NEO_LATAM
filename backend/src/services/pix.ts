@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isIa2PayOrderPaid, normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
+import { isIa2PayOrderPaid, normalizeIa2PayOrderStatus, type Ia2PayOrder } from '../adapters/ia2pay/index.js';
 import { presentTransaction } from '../domain/presenters.js';
 import type { PixKey, PixKeyType, PixOrder, Transaction, User } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
@@ -334,10 +334,46 @@ export class PixService {
       pixCode: o.pixCode,
       status: o.status,
       transactionId: o.transactionId,
+      payerName: o.payerName ?? null,
+      payerDocument: o.payerDocument ?? null,
+      payerBankIspb: o.payerBankIspb ?? null,
+      endToEndId: o.endToEndId ?? null,
+      transactionHash: o.transactionHash ?? null,
+      payers: o.payers ?? [],
       createdAt: o.createdAt.toISOString(),
       updatedAt: o.updatedAt.toISOString(),
       paidAt: o.paidAt ? o.paidAt.toISOString() : null,
     };
+  }
+
+  private static applyIa2PayMetadata(order: PixOrder, remote: Ia2PayOrder): boolean {
+    let changed = false;
+    const primary = remote.payers[0] ?? null;
+    if (primary) {
+      if (primary.payerName && order.payerName !== primary.payerName) { order.payerName = primary.payerName; changed = true; }
+      if (primary.payerDocument && order.payerDocument !== primary.payerDocument) { order.payerDocument = primary.payerDocument; changed = true; }
+      if (primary.payerBankIspb && order.payerBankIspb !== primary.payerBankIspb) { order.payerBankIspb = primary.payerBankIspb; changed = true; }
+      if (primary.endToEndId && order.endToEndId !== primary.endToEndId) { order.endToEndId = primary.endToEndId; changed = true; }
+    }
+    if (remote.payers.length > 0 && (!order.payers || order.payers.length !== remote.payers.length)) {
+      order.payers = remote.payers.map((x) => ({ ...x }));
+      changed = true;
+    }
+    if (remote.transactionHash && order.transactionHash !== remote.transactionHash) {
+      order.transactionHash = remote.transactionHash;
+      changed = true;
+    }
+    return changed;
+  }
+
+  private static buildPayerDescription(o: PixOrder): string | null {
+    const parts: string[] = [];
+    if (o.payerName) parts.push(`Pagador: ${o.payerName}`);
+    if (o.payerDocument) parts.push(`Doc: ${o.payerDocument}`);
+    if (o.payerBankIspb) parts.push(`ISPB: ${o.payerBankIspb}`);
+    if (o.endToEndId) parts.push(`E2E: ${o.endToEndId}`);
+    if (o.transactionHash) parts.push(`Tx: ${o.transactionHash}`);
+    return parts.length ? parts.join(' · ') : null;
   }
 
   async quoteReceivePix(amountBrlMinor: number) {
@@ -468,7 +504,12 @@ export class PixService {
   async getOrder(userId: string, id: string) {
     const o = await this.d.repos.pixOrders.byId(id);
     if (!o || o.userId !== userId) throw new AppError('NOT_FOUND', 'Orden PIX no encontrada.');
-    if (this.shouldSyncOrder(o)) {
+    const needsMetadataBackfill =
+      o.status === 'completed' &&
+      !o.payerName &&
+      !o.endToEndId &&
+      this.d.clock.now().getTime() - o.createdAt.getTime() < 24 * 60 * 60 * 1000;
+    if (this.shouldSyncOrder(o) || needsMetadataBackfill) {
       return this.presentOrder(await this.syncIa2PayOrder(o).catch(() => o));
     }
     return this.presentOrder(o);
@@ -526,7 +567,24 @@ export class PixService {
 
     return this.mutex.run(order.userId, async () => {
       const freshOrder = (await this.d.repos.pixOrders.byId(order.id)) ?? order;
-      if (freshOrder.status === 'completed' && freshOrder.transactionId) return freshOrder;
+      const metaChanged = PixService.applyIa2PayMetadata(freshOrder, remote);
+      if (freshOrder.status === 'completed' && freshOrder.transactionId) {
+        if (metaChanged) {
+          freshOrder.updatedAt = this.d.clock.now();
+          await this.d.repos.pixOrders.update(freshOrder);
+          const existingTxn = await this.d.repos.transactions.byId(freshOrder.transactionId);
+          if (existingTxn) {
+            if (freshOrder.payerName && existingTxn.title === 'Depósito PIX (Brasil)') {
+              existingTxn.title = `PIX · ${freshOrder.payerName}`;
+            }
+            const desc = PixService.buildPayerDescription(freshOrder);
+            if (desc && existingTxn.description !== desc) existingTxn.description = desc;
+            existingTxn.updatedAt = this.d.clock.now();
+            await this.d.repos.transactions.update(existingTxn);
+          }
+        }
+        return freshOrder;
+      }
 
       const user = await this.d.repos.users.byId(freshOrder.userId);
       if (!user) return freshOrder;
@@ -560,9 +618,9 @@ export class PixService {
           amountMinor: copMinor,
           feeMinor: 0n,
           status: 'completed',
-          title: 'Depósito PIX (Brasil)',
+          title: freshOrder.payerName ? `PIX · ${freshOrder.payerName}` : 'Depósito PIX (Brasil)',
           subtitle: `PIX · R$ ${(Number(amountBrl) / 100).toFixed(2)}`,
-          description: null,
+          description: PixService.buildPayerDescription(freshOrder),
           conversion: {
             fromCurrency: 'BRL',
             fromAmountMinor: amountBrl,

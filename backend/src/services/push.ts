@@ -97,8 +97,11 @@ export class PushNotificationService {
       : `Recibiste ${formattedAmount} por Bre-B en tu cuenta Neo.`;
 
     if (txn.providerRef?.startsWith('ia2pay:')) {
+      const pixPayer = txn.title?.startsWith('PIX · ') ? txn.title.slice(6).trim() : '';
       title = '¡PIX acreditado!';
-      body = `Tu pago PIX fue confirmado: ya tienes ${formattedAmount} disponibles en tu cuenta Neo.`;
+      body = pixPayer
+        ? `Recibiste ${formattedAmount} por PIX de ${pixPayer} en tu cuenta Neo.`
+        : `Tu pago PIX fue confirmado: ya tienes ${formattedAmount} disponibles en tu cuenta Neo.`;
     } else if (isSavingsMaturity) {
       title = `¡Recibiste ${formattedAmount}!`;
       body = `Se reintegró tu Bolsillo de Ahorro (capital + intereses) por ${formattedAmount} en tu cuenta Neo.`;

@@ -1276,6 +1276,12 @@ struct BusinessHomeView: View {
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(Theme.ink)
                             .lineLimit(1)
+                        if let payer = col.payerName, !payer.isEmpty {
+                            Text(col.payerDocument.map { "Pagador: \(payer) · \($0)" } ?? "Pagador: \(payer)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                         Text(col.createdAt.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption2)
                             .foregroundStyle(.secondary)

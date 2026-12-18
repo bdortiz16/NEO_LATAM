@@ -202,6 +202,7 @@ function CollectorDetailPanel({ id, onBack }: { id: string; onBack: () => void }
               <thead>
                 <tr>
                   <th>Fecha</th>
+                  <th>Pagador / Ref.</th>
                   <th className={s.right}>Monto</th>
                   <th className={s.right}>Acreditado (COP)</th>
                   <th>Proveedor</th>
@@ -214,6 +215,26 @@ function CollectorDetailPanel({ id, onBack }: { id: string; onBack: () => void }
                   return (
                     <tr key={c.id}>
                       <td className={s.faint}>{formatDateTime(c.createdAt)}</td>
+                      <td>
+                        {c.payerName ? <div style={{ fontWeight: 600 }}>{c.payerName}</div> : <span className={s.faint}>—</span>}
+                        {c.payerDocument || c.payerBankIspb ? (
+                          <div className={s.faint} style={{ fontSize: 11 }}>
+                            {[c.payerDocument ? `Doc: ${c.payerDocument}` : null, c.payerBankIspb ? `ISPB: ${c.payerBankIspb}` : null]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        ) : null}
+                        {c.endToEndId ? (
+                          <div className={s.mono} style={{ fontSize: 10.5, opacity: 0.75 }} title={c.endToEndId}>
+                            E2E: {c.endToEndId.length > 20 ? `${c.endToEndId.slice(0, 18)}…` : c.endToEndId}
+                          </div>
+                        ) : null}
+                        {c.transactionHash ? (
+                          <div className={s.mono} style={{ fontSize: 10.5, opacity: 0.7 }} title={c.transactionHash}>
+                            Tx: {c.transactionHash.length > 16 ? `${c.transactionHash.slice(0, 14)}…` : c.transactionHash}
+                          </div>
+                        ) : null}
+                      </td>
                       <td className={s.right}>R$ {(c.originalAmountMinor / 100).toLocaleString("es-CO", { minimumFractionDigits: 2 })}</td>
                       <td className={s.right}>{c.status === "paid" ? formatMinor(c.copAmountMinor, "COP") : "—"}</td>
                       <td>{PROVIDER[c.provider] ?? c.provider}</td>
@@ -538,6 +559,7 @@ export function CollectorsAdminView() {
                     <th>Fecha</th>
                     <th>Recaudador</th>
                     <th>Empresa</th>
+                    <th>Pagador / Ref.</th>
                     <th className={s.right}>Monto</th>
                     <th className={s.right}>Acreditado (COP)</th>
                     <th>Proveedor</th>
@@ -552,6 +574,26 @@ export function CollectorsAdminView() {
                         <td className={s.faint}>{formatDateTime(c.createdAt)}</td>
                         <td>{c.collectorName}</td>
                         <td>{c.companyName}</td>
+                        <td>
+                          {c.payerName ? <div style={{ fontWeight: 600 }}>{c.payerName}</div> : <span className={s.faint}>—</span>}
+                          {c.payerDocument || c.payerBankIspb ? (
+                            <div className={s.faint} style={{ fontSize: 11 }}>
+                              {[c.payerDocument ? `Doc: ${c.payerDocument}` : null, c.payerBankIspb ? `ISPB: ${c.payerBankIspb}` : null]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </div>
+                          ) : null}
+                          {c.endToEndId ? (
+                            <div className={s.mono} style={{ fontSize: 10.5, opacity: 0.75 }} title={c.endToEndId}>
+                              E2E: {c.endToEndId.length > 20 ? `${c.endToEndId.slice(0, 18)}…` : c.endToEndId}
+                            </div>
+                          ) : null}
+                          {c.transactionHash ? (
+                            <div className={s.mono} style={{ fontSize: 10.5, opacity: 0.7 }} title={c.transactionHash}>
+                              Tx: {c.transactionHash.length > 16 ? `${c.transactionHash.slice(0, 14)}…` : c.transactionHash}
+                            </div>
+                          ) : null}
+                        </td>
                         <td className={s.right}>R$ {(c.originalAmountMinor / 100).toLocaleString("es-CO", { minimumFractionDigits: 2 })}</td>
                         <td className={s.right}>{c.status === "paid" ? formatMinor(c.copAmountMinor, "COP") : "—"}</td>
                         <td>{PROVIDER[c.provider] ?? c.provider}</td>

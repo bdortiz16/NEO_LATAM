@@ -3,6 +3,7 @@ import type {
   CollectorAddress,
   CollectorCollection,
   CollectorCollectionStatus,
+  PixPayer,
   CollectorLanguage,
   CollectorLinkStatus,
   CollectorProfile,
@@ -173,6 +174,11 @@ export interface CollectorCollectionView {
   paidAt: string | null;
   depositSn: string | null;
   endToEndId: string | null;
+  payerName: string | null;
+  payerDocument: string | null;
+  payerBankIspb: string | null;
+  transactionHash: string | null;
+  payers: PixPayer[];
   sweepTransferId: string | null;
   companyTransactionId: string | null;
   rejectionReason: string | null;
@@ -1690,6 +1696,11 @@ export class CollectorService {
       paidAt: c.paidAt ? c.paidAt.toISOString() : null,
       depositSn: c.depositSn,
       endToEndId: c.endToEndId,
+      payerName: c.payerName ?? null,
+      payerDocument: c.payerDocument ?? null,
+      payerBankIspb: c.payerBankIspb ?? null,
+      transactionHash: c.transactionHash ?? null,
+      payers: c.payers ?? [],
       sweepTransferId: c.sweepTransferId,
       companyTransactionId: c.companyTransactionId,
       rejectionReason: c.rejectionReason,
@@ -1889,16 +1900,63 @@ export class CollectorService {
    * 3) Acredita COP de forma idempotente en la billetera de la Empresa y envía Push APNs.
    * Si algún tramo falla, marca `pending_settlement` con motivo sin perder ni duplicar dinero.
    */
+  private static buildCollectionDescription(col: CollectorCollection, prov: string): string {
+    const parts: string[] = [];
+    if (col.payerName) parts.push(`Pagador: ${col.payerName}`);
+    if (col.payerDocument) parts.push(`Doc: ${col.payerDocument}`);
+    if (col.payerBankIspb) parts.push(`ISPB: ${col.payerBankIspb}`);
+    if (col.endToEndId) parts.push(`E2E: ${col.endToEndId}`);
+    if (col.transactionHash) parts.push(`Tx: ${col.transactionHash}`);
+    if (parts.length > 0) return parts.join(' · ');
+    return col.endToEndId ? `Ref ${prov === 'ia2pay' ? 'Ia2Pay' : 'Foxbit'}: ${col.endToEndId}` : `Cobro ${col.id}`;
+  }
+
   private async settlePaidCollection(
     col: CollectorCollection,
-    paymentInfo: { depositSn?: string | null; endToEndId?: string | null },
+    paymentInfo: {
+      depositSn?: string | null;
+      endToEndId?: string | null;
+      payerName?: string | null;
+      payerDocument?: string | null;
+      payerBankIspb?: string | null;
+      transactionHash?: string | null;
+      payers?: PixPayer[];
+    },
   ): Promise<CollectorCollection> {
     return this.mutex.run(`col:${col.id}`, async () => {
-      if (col.status === 'paid') return col;
       const now = this.d.clock.now();
+      let metaChanged = false;
+      if (paymentInfo.depositSn && col.depositSn !== paymentInfo.depositSn) { col.depositSn = paymentInfo.depositSn; metaChanged = true; }
+      if (paymentInfo.endToEndId && col.endToEndId !== paymentInfo.endToEndId) { col.endToEndId = paymentInfo.endToEndId; metaChanged = true; }
+      if (paymentInfo.payerName && col.payerName !== paymentInfo.payerName) { col.payerName = paymentInfo.payerName; metaChanged = true; }
+      if (paymentInfo.payerDocument && col.payerDocument !== paymentInfo.payerDocument) { col.payerDocument = paymentInfo.payerDocument; metaChanged = true; }
+      if (paymentInfo.payerBankIspb && col.payerBankIspb !== paymentInfo.payerBankIspb) { col.payerBankIspb = paymentInfo.payerBankIspb; metaChanged = true; }
+      if (paymentInfo.transactionHash && col.transactionHash !== paymentInfo.transactionHash) { col.transactionHash = paymentInfo.transactionHash; metaChanged = true; }
+      if (paymentInfo.payers && paymentInfo.payers.length > 0 && (!col.payers || col.payers.length !== paymentInfo.payers.length)) {
+        col.payers = paymentInfo.payers.map((x) => ({ ...x }));
+        metaChanged = true;
+      }
 
-      col.depositSn = paymentInfo.depositSn ?? col.depositSn;
-      col.endToEndId = paymentInfo.endToEndId ?? col.endToEndId;
+      if (col.status === 'paid') {
+        // Si los datos del pagador / txHash llegaron después de liquidar, solo enriquecemos metadatos (NUNCA reacreditamos).
+        if (metaChanged) {
+          col.updatedAt = now;
+          if (col.companyTransactionId) {
+            const txn = await this.d.repos.transactions.byId(col.companyTransactionId);
+            if (txn) {
+              const provLabel = col.provider === 'ia2pay' ? 'ia2pay' : 'foxbit';
+              const brlText = `R$ ${(Number(col.originalAmountMinor) / 100).toFixed(2)}`;
+              txn.subtitle = col.payerName
+                ? `Brasil · PIX ${brlText} · ${col.payerName} · Tasa ${col.appliedRate.toFixed(2)}`
+                : `Brasil · PIX ${brlText} · Tasa ${col.appliedRate.toFixed(2)}`;
+              txn.description = CollectorService.buildCollectionDescription(col, provLabel);
+              txn.updatedAt = now;
+              await this.d.repos.transactions.update(txn);
+            }
+          }
+        }
+        return col;
+      }
       const prov = col.provider === 'ia2pay' ? 'ia2pay' : 'foxbit';
       this.upsertLeg(col, {
         leg: 'collection',
@@ -2028,8 +2086,10 @@ export class CollectorService {
           feeMinor: col.feeMinor,
           status: 'completed',
           title: `Recaudo · ${col.collectorName}`,
-          subtitle: `Brasil · PIX ${brlText} · Tasa ${col.appliedRate.toFixed(2)}`,
-          description: col.endToEndId ? `Ref ${prov === 'ia2pay' ? 'Ia2Pay' : 'Foxbit'}: ${col.endToEndId}` : `Cobro ${col.id}`,
+          subtitle: col.payerName
+            ? `Brasil · PIX ${brlText} · ${col.payerName} · Tasa ${col.appliedRate.toFixed(2)}`
+            : `Brasil · PIX ${brlText} · Tasa ${col.appliedRate.toFixed(2)}`,
+          description: CollectorService.buildCollectionDescription(col, prov),
           conversion: {
             fromCurrency: 'BRL',
             fromAmountMinor: col.originalAmountMinor,
@@ -2083,6 +2143,11 @@ export class CollectorService {
             copAmountMinor: Number(col.copAmountMinor),
             sweepTransferId: col.sweepTransferId,
             companyTransactionId: col.companyTransactionId,
+            payerName: col.payerName ?? null,
+            payerDocument: col.payerDocument ?? null,
+            payerBankIspb: col.payerBankIspb ?? null,
+            endToEndId: col.endToEndId ?? null,
+            transactionHash: col.transactionHash ?? null,
           },
         );
       }
@@ -2100,8 +2165,17 @@ export class CollectorService {
       if (remote) {
         const st = normalizeIa2PayOrderStatus(remote.status);
         if (isIa2PayOrderPaid(remote.status)) {
+          const primary = remote.payers[0] ?? null;
           // «payment confirmed» ya implica PIX pagado: se acredita sin esperar la entrega final del USDT.
-          await this.settlePaidCollection(col, { depositSn: remote.orderId, endToEndId: null });
+          await this.settlePaidCollection(col, {
+            depositSn: remote.orderId,
+            endToEndId: primary?.endToEndId ?? null,
+            payerName: primary?.payerName ?? null,
+            payerDocument: primary?.payerDocument ?? null,
+            payerBankIspb: primary?.payerBankIspb ?? null,
+            transactionHash: remote.transactionHash ?? null,
+            payers: remote.payers,
+          });
         } else if (st === 'failed') {
           col.status = 'returned';
           col.rejectionReason = 'Pago rechazado por el proveedor';
@@ -2157,7 +2231,13 @@ export class CollectorService {
       throw new AppError('NOT_FOUND', 'Cobro no encontrado');
     }
     const now = this.d.clock.now();
-    if (col.status === 'pending' && col.provider === 'ia2pay') {
+    const needsIa2PayMetadata =
+      col.status === 'paid' &&
+      col.provider === 'ia2pay' &&
+      !col.payerName &&
+      !col.endToEndId &&
+      now.getTime() - col.createdAt.getTime() < 24 * 60 * 60 * 1000;
+    if ((col.status === 'pending' || needsIa2PayMetadata) && col.provider === 'ia2pay') {
       await this.pollIa2PayCollection(col);
     } else if (col.status === 'pending') {
       const sn = user.collector.foxbitSubMemberSn;
@@ -2314,6 +2394,11 @@ export class CollectorService {
       'monto_cop',
       'estado',
       'proveedor',
+      'pagador',
+      'documento_pagador',
+      'banco_ispb',
+      'end_to_end_id',
+      'transaction_hash',
       'referencia_pago',
       'referencia_barrido',
       'tramo_fallido',
@@ -2331,6 +2416,11 @@ export class CollectorService {
         (c.copAmountMinor / 100).toFixed(2),
         c.status,
         c.provider,
+        c.payerName ?? '',
+        c.payerDocument ?? '',
+        c.payerBankIspb ?? '',
+        c.endToEndId ?? '',
+        c.transactionHash ?? '',
         c.endToEndId ?? c.depositSn ?? c.providerRequestId,
         c.sweepTransferId ?? '',
         c.failedLeg ?? '',

@@ -854,6 +854,11 @@ export interface AdminCollectorCollection {
   copAmountMinor: number;
   status: "pending" | "paid" | "expired" | "returned" | "pending_settlement";
   provider: string;
+  payerName?: string | null;
+  payerDocument?: string | null;
+  payerBankIspb?: string | null;
+  endToEndId?: string | null;
+  transactionHash?: string | null;
   paidAt: string | null;
   failureReason: string | null;
   createdAt: string;

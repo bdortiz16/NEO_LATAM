@@ -853,6 +853,32 @@ struct ReceiveView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
 
+                if order.payerName != nil || order.endToEndId != nil {
+                    VStack(spacing: 4) {
+                        if let payer = order.payerName, !payer.isEmpty {
+                            Text("Pagador: \(payer)")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.ink)
+                        }
+                        if let doc = order.payerDocument, !doc.isEmpty {
+                            Text("Documento: \(doc)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let e2e = order.endToEndId, !e2e.isEmpty {
+                            Text("E2E: \(e2e)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.inkDeepSolid.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
                 PrimaryButton(title: "Generar nuevo QR PIX", systemImage: "qrcode") {
                     withAnimation(.snappy) {
                         pixPaidJustNow = nil
@@ -893,9 +919,10 @@ struct ReceiveView: View {
                     } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: item.amountBrl.formatted())
+                                Text(verbatim: item.payerName.map { "\(item.amountBrl.formatted()) · \($0)" } ?? item.amountBrl.formatted())
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
+                                    .lineLimit(1)
                                 Text(verbatim: "≈ \(item.quotedCop.formatted()) · \(item.createdAt.formatted(date: .abbreviated, time: .shortened))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)

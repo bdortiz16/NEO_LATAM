@@ -1433,6 +1433,18 @@ struct CollectorHomeView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.spruce)
                             .multilineTextAlignment(.center)
+                            if let payer = active.payerName, !payer.isEmpty {
+                                Text(isPt ? "Pagador: \(payer)" : "Pagador: \(payer)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.ink)
+                            }
+                            if let e2e = active.endToEndId, !e2e.isEmpty {
+                                Text("E2E: \(e2e)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                         }
                         .padding(.vertical, 8)
                     } else {

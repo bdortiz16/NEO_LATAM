@@ -441,7 +441,7 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
   };
 
   const downloadCsv = () => {
-    const header = "id,fecha,recaudador,pais,moneda_origen,monto_origen,tasa,monto_cop,estado,proveedor,referencia";
+    const header = "id,fecha,recaudador,pais,moneda_origen,monto_origen,tasa,monto_cop,estado,proveedor,pagador,documento_pagador,banco_ispb,end_to_end_id,transaction_hash,referencia";
     const rows = collections.map((c) =>
       [
         c.id,
@@ -454,6 +454,11 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
         (c.copAmountMinor / 100).toFixed(2),
         c.status,
         c.provider,
+        `"${(c.payerName ?? "").replace(/"/g, '""')}"`,
+        c.payerDocument ?? "",
+        c.payerBankIspb ?? "",
+        c.endToEndId ?? "",
+        c.transactionHash ?? "",
         c.endToEndId ?? c.depositSn ?? "",
       ].join(","),
     );
@@ -928,10 +933,17 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
                         <div style={{ minWidth: 0 }}>
                           <div style={{ fontSize: 13, fontWeight: 600, color: "#0f172a" }}>
                             {formatOrig(item.originalAmountMinor, item.originalCurrency)}
+                            {item.payerName ? ` · ${item.payerName}` : ""}
                           </div>
                           <div style={{ fontSize: 11.5, color: "#64748b" }}>
                             Tasa {item.appliedRate.toFixed(2)} · {item.status}
+                            {item.payerDocument ? ` · Doc ${item.payerDocument}` : ""}
                           </div>
+                          {item.endToEndId ? (
+                            <div style={{ fontSize: 10.5, color: "#94a3b8", fontFamily: "monospace" }} title={item.endToEndId}>
+                              E2E: {item.endToEndId.length > 24 ? `${item.endToEndId.slice(0, 22)}…` : item.endToEndId}
+                            </div>
+                          ) : null}
                         </div>
                       </div>
                       <div style={{ textAlign: "right" }}>

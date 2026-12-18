@@ -41,6 +41,14 @@ export interface SourceOfFundsQuestionnaire {
   submittedAt: Date;
 }
 
+export interface PixPayer {
+  payerName: string | null;
+  payerDocument: string | null;
+  payerBankIspb: string | null;
+  endToEndId: string | null;
+  amountBrl: number | null;
+}
+
 export interface CollectorCollection {
   id: string;
   idempotencyKey: string;
@@ -65,6 +73,11 @@ export interface CollectorCollection {
   paidAt: Date | null;
   depositSn: string | null;
   endToEndId: string | null;
+  payerName?: string | null;
+  payerDocument?: string | null;
+  payerBankIspb?: string | null;
+  transactionHash?: string | null;
+  payers?: PixPayer[];
   sweepTransferId: string | null;
   companyTransactionId: string | null;
   rejectionReason: string | null;
@@ -463,6 +476,12 @@ export interface PixOrder {
   pixCode: string;
   status: PixOrderStatus;
   transactionId: string | null;
+  payerName?: string | null;
+  payerDocument?: string | null;
+  payerBankIspb?: string | null;
+  endToEndId?: string | null;
+  transactionHash?: string | null;
+  payers?: PixPayer[];
   createdAt: Date;
   updatedAt: Date;
   paidAt: Date | null;

@@ -206,4 +206,106 @@ describe('Ia2Pay Crypto API v2 · Recepción PIX (Neo Personas)', () => {
       await env.close();
     }
   });
+
+  it('LiveIa2PayGateway.getOrder parsea payers (nombre, documento, ISPB, E2E, monto) y transaction_hash de Ia2Pay 2.0.0', async () => {
+    const fetchMock: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            order_id: 'a1b2c3d4e5',
+            creation_date: '2026-12-18 10:30:00',
+            close_time: '2026-12-18 10:31:00',
+            idempotency_key: 'idem_123',
+            type: 'ReceivePix',
+            coin: 'USDT',
+            fiat: 'BRL',
+            crypto_amount: 18.5,
+            fiat_amount: 100,
+            status: 'Completed',
+            pix_code: '00020126580014br.gov.bcb.pix...',
+            transaction_hash: '0x4f1c0b7a9e2d83c65a1f0b3d7e9c2a48b6d5f10e3a7c9b2d4e6f8a0c1b3d5e7f',
+            payers: [
+              {
+                payer_name: 'Maria da Silva',
+                payer_document: '12345678900',
+                payer_bank_ispb: '60701190',
+                end_to_end_id: 'E60701190202612181200abcdefghijk',
+                amount: 100,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+
+    const gw = new LiveIa2PayGateway({
+      baseUrl: 'https://api.ia2pay.net',
+      apiKey: 'k_test',
+      apiSecret: 's_test',
+      logger: pino({ level: 'silent' }),
+      fetchImpl: fetchMock,
+    });
+
+    const ord = await gw.getOrder('a1b2c3d4e5');
+    expect(ord).not.toBeNull();
+    expect(ord!.transactionHash).toBe('0x4f1c0b7a9e2d83c65a1f0b3d7e9c2a48b6d5f10e3a7c9b2d4e6f8a0c1b3d5e7f');
+    expect(ord!.payers).toEqual([
+      {
+        payerName: 'Maria da Silva',
+        payerDocument: '12345678900',
+        payerBankIspb: '60701190',
+        endToEndId: 'E60701190202612181200abcdefghijk',
+        amountBrl: 100,
+      },
+    ]);
+  });
+
+  it('PixService guarda pagador y transactionHash en la orden/transacción y hace backfill si llegan después (sin reacreditar)', async () => {
+    const env = await makeEnv();
+    const ia2pay = env.container.deps.ia2pay as MockIa2PayGateway;
+    try {
+      const client = await registerUser(env, { firstName: 'Laura', lastName: 'Rios' });
+      await approveKyc(env, client);
+      const order = (await client.call('POST', '/v1/pix/orders', { amountBrlMinor: 10000 })).body;
+
+      // 1) Se confirma pago primero sin payers todavía
+      ia2pay.orders.get(order.providerOrderId)!.status = 'Payment Confirmed';
+      const first = await client.call('GET', `/v1/pix/orders/${order.id}`);
+      expect(first.body.status).toBe('completed');
+      expect(first.body.payerName).toBeNull();
+
+      // 2) Luego Ia2Pay completa con payers y transaction_hash → se enriquece sin duplicar saldo
+      ia2pay.markOrderPaid(order.providerOrderId, {
+        transactionHash: '0xabc123def456',
+        payers: [
+          {
+            payerName: 'Maria da Silva',
+            payerDocument: '12345678900',
+            payerBankIspb: '60701190',
+            endToEndId: 'E60701190202612181200abcdefghijk',
+            amountBrl: 100,
+          },
+        ],
+      });
+      const enriched = await client.call('GET', `/v1/pix/orders/${order.id}`);
+      expect(enriched.body.payerName).toBe('Maria da Silva');
+      expect(enriched.body.payerDocument).toBe('12345678900');
+      expect(enriched.body.payerBankIspb).toBe('60701190');
+      expect(enriched.body.endToEndId).toBe('E60701190202612181200abcdefghijk');
+      expect(enriched.body.transactionHash).toBe('0xabc123def456');
+
+      const txn = await env.container.deps.repos.transactions.byId(enriched.body.transactionId);
+      expect(txn?.title).toBe('PIX · Maria da Silva');
+      expect(txn?.description).toContain('E2E: E60701190202612181200abcdefghijk');
+      expect(txn?.description).toContain('Doc: 12345678900');
+
+      const bal = await client.call('GET', '/v1/wallets');
+      const cop = (bal.body.items as Array<{ currency: string; availableMinor: number }>).find((w) => w.currency === 'COP');
+      expect(cop?.availableMinor).toBe(order.quotedCopMinor);
+    } finally {
+      await env.close();
+    }
+  });
 });
+

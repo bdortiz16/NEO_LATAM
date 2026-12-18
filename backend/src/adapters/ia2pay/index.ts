@@ -9,6 +9,14 @@ export interface Ia2PayQuote {
   fiat: 'BRL';
 }
 
+export interface Ia2PayPayer {
+  payerName: string | null;
+  payerDocument: string | null;
+  payerBankIspb: string | null;
+  endToEndId: string | null;
+  amountBrl: number | null;
+}
+
 export interface Ia2PayOrder {
   orderId: string;
   idempotencyKey: string | null;
@@ -20,6 +28,8 @@ export interface Ia2PayOrder {
   status: string;
   pixCode: string | null;
   walletAddress: string | null;
+  transactionHash: string | null;
+  payers: Ia2PayPayer[];
   creationDate: string | null;
   closeTime: string | null;
   raw: unknown;
@@ -181,8 +191,28 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
     throw new AppError('PROVIDER_ERROR', message, { provider: 'ia2pay', status: res.status, code });
   }
 
+  private static parsePayers(rawPayers: unknown): Ia2PayPayer[] {
+    if (!Array.isArray(rawPayers)) return [];
+    const out: Ia2PayPayer[] = [];
+    for (const item of rawPayers) {
+      if (!item || typeof item !== 'object') continue;
+      const p = item as Record<string, unknown>;
+      const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+      const amtNum = p.amount !== undefined && p.amount !== null ? Number(p.amount) : NaN;
+      out.push({
+        payerName: str(p.payer_name ?? p.payerName ?? p.name),
+        payerDocument: str(p.payer_document ?? p.payerDocument ?? p.document ?? p.cpf ?? p.cnpj),
+        payerBankIspb: str(p.payer_bank_ispb ?? p.payerBankIspb ?? p.bank_ispb ?? p.ispb),
+        endToEndId: str(p.end_to_end_id ?? p.endToEndId ?? p.e2e_id),
+        amountBrl: Number.isFinite(amtNum) && amtNum > 0 ? amtNum : null,
+      });
+    }
+    return out;
+  }
+
   private static toOrder(raw: Record<string, unknown>): Ia2PayOrder {
     const d = (raw.data && typeof raw.data === 'object' ? raw.data : raw) as Record<string, unknown>;
+    const txHash = typeof d.transaction_hash === 'string' && d.transaction_hash.trim() ? d.transaction_hash.trim() : null;
     return {
       orderId: String(d.order_id ?? d.id ?? ''),
       idempotencyKey: typeof d.idempotency_key === 'string' ? d.idempotency_key : null,
@@ -194,6 +224,8 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
       status: typeof d.status === 'string' ? d.status : 'Open',
       pixCode: typeof d.pix_code === 'string' ? d.pix_code : null,
       walletAddress: typeof d.wallet_address === 'string' ? d.wallet_address : null,
+      transactionHash: txHash,
+      payers: LiveIa2PayGateway.parsePayers(d.payers),
       creationDate: typeof d.creation_date === 'string' ? d.creation_date : null,
       closeTime: typeof d.close_time === 'string' ? d.close_time : null,
       raw,
@@ -284,32 +316,39 @@ export class MockIa2PayGateway implements Ia2PayGateway {
       status: 'Open',
       pixCode,
       walletAddress: null,
+      transactionHash: null,
+      payers: [],
       creationDate: new Date().toISOString(),
       closeTime: null,
       raw: { mock: true },
     };
     this.orders.set(orderId, order);
-    return { ...order };
+    return { ...order, payers: [...order.payers] };
   }
 
   async getOrder(orderId: string): Promise<Ia2PayOrder | null> {
     const o = this.orders.get(orderId);
-    return o ? { ...o } : null;
+    return o ? { ...o, payers: [...o.payers] } : null;
   }
 
   async cancelOrder(orderId: string): Promise<Ia2PayOrder | null> {
     const o = this.orders.get(orderId);
     if (!o) return null;
     o.status = 'Canceled';
-    return { ...o };
+    return { ...o, payers: [...o.payers] };
   }
 
   /** Helper para tests: simula que el cliente pagó el PIX en Brasil y Ia2Pay completó la orden. */
-  markOrderPaid(orderId: string): Ia2PayOrder | null {
+  markOrderPaid(
+    orderId: string,
+    opts?: { payers?: Ia2PayPayer[]; transactionHash?: string | null },
+  ): Ia2PayOrder | null {
     const o = this.orders.get(orderId);
     if (!o) return null;
     o.status = 'Completed';
     o.closeTime = new Date().toISOString();
-    return { ...o };
+    if (opts?.payers) o.payers = opts.payers;
+    if (opts?.transactionHash !== undefined) o.transactionHash = opts.transactionHash;
+    return { ...o, payers: [...o.payers] };
   }
 }

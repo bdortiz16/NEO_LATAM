@@ -462,6 +462,10 @@ export interface BusinessCollectionItem {
   status: string;
   provider: string;
   endToEndId: string | null;
+  payerName?: string | null;
+  payerDocument?: string | null;
+  payerBankIspb?: string | null;
+  transactionHash?: string | null;
   depositSn: string | null;
   failedLeg: string | null;
   failureReason: string | null;

@@ -442,6 +442,11 @@ struct PixOrderItem: Codable, Hashable, Sendable, Identifiable {
     var createdAt: Date
     var updatedAt: Date
     var paidAt: Date?
+    var payerName: String? = nil
+    var payerDocument: String? = nil
+    var payerBankIspb: String? = nil
+    var endToEndId: String? = nil
+    var transactionHash: String? = nil
 
     var amountBrl: Money { Money(minorUnits: amountBrlMinor, currency: .brl) }
     var quotedCop: Money { Money(minorUnits: quotedCopMinor, currency: .cop) }
@@ -1636,6 +1641,10 @@ struct CollectorCollectionItem: Codable, Hashable, Sendable, Identifiable {
     var paidAt: Date?
     var depositSn: String?
     var endToEndId: String?
+    var payerName: String? = nil
+    var payerDocument: String? = nil
+    var payerBankIspb: String? = nil
+    var transactionHash: String? = nil
     var sweepTransferId: String?
     var companyTransactionId: String?
     var rejectionReason: String?
