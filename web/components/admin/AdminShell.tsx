@@ -10,7 +10,7 @@ import { AdminSessionProvider, useSession, useStreamEvent } from "@/lib/admin/se
 import { getAdminApiBase, setMockMode } from "@/lib/admin/api";
 import { cx, css as s, errorMessage, ToastProvider, useToast } from "./ui";
 
-type AdminVertical = "personas" | "empresas";
+type AdminVertical = "personas" | "empresas" | "recaudadores";
 const VERTICAL_KEY = "neo_admin_vertical";
 
 type NavGroup = { group: string; items: { href: string; label: string; perm: Permission; countKey?: "compliance" | "savings" | "loans" }[] };
@@ -64,6 +64,24 @@ const EMPRESAS_NAV: NavGroup[] = [
   },
 ];
 
+const RECAUDADORES_NAV: NavGroup[] = [
+  {
+    group: "Operación · Recaudadores",
+    items: [
+      { href: "/admin-portal/recaudadores/", label: "Recaudadores", perm: "dashboard:read" },
+      { href: "/admin-portal/recaudadores/?tab=cobros", label: "Cobros PIX", perm: "dashboard:read" },
+    ],
+  },
+  {
+    group: "Sistema",
+    items: [
+      { href: "/admin-portal/providers/", label: "Conexiones", perm: "dashboard:read" },
+      { href: "/admin-portal/audit/", label: "Audit log", perm: "audit:read" },
+      { href: "/admin-portal/users/", label: "Usuarios admin", perm: "admins:manage" },
+    ],
+  },
+];
+
 const LOGIN_PATH = "/admin-portal/login/";
 
 function normalize(p: string | null) {
@@ -101,8 +119,9 @@ function Gate({ children }: { children: React.ReactNode }) {
     const t = setTimeout(() => {
       try {
         const saved = sessionStorage.getItem(VERTICAL_KEY);
-        if (saved === "personas" || saved === "empresas") setVertical(saved);
+        if (saved === "personas" || saved === "empresas" || saved === "recaudadores") setVertical(saved);
         else if (pathname.startsWith("/admin-portal/empresas/")) setVertical("empresas");
+        else if (pathname.startsWith("/admin-portal/recaudadores/")) setVertical("recaudadores");
       } catch {
         /* ignore */
       }
@@ -119,7 +138,7 @@ function Gate({ children }: { children: React.ReactNode }) {
         /* ignore */
       }
       setVertical(v);
-      router.push(v === "empresas" ? "/admin-portal/empresas/" : "/admin-portal/");
+      router.push(v === "empresas" ? "/admin-portal/empresas/" : v === "recaudadores" ? "/admin-portal/recaudadores/" : "/admin-portal/");
     },
     [router],
   );
@@ -153,7 +172,7 @@ function VerticalPicker({ adminName, onSelect }: { adminName: string; onSelect: 
         </div>
         <h1 style={{ color: "#0f172a", fontSize: 28, margin: "0 0 8px" }}>Hola, {adminName}</h1>
         <p style={{ color: "#475569", margin: "0 0 28px", fontSize: 15 }}>
-          ¿A qué módulo deseas ingresar? Puedes cambiar entre Personas y Empresas en cualquier momento desde el menú lateral.
+          ¿A qué módulo deseas ingresar? Puedes cambiar entre Personas, Empresas y Recaudadores en cualquier momento desde el menú lateral.
         </p>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 18 }}>
           <button
@@ -208,6 +227,32 @@ function VerticalPicker({ adminName, onSelect }: { adminName: string; onSelect: 
               QRs Bre-B, envíos y tarjetas para clientes.
             </div>
             <div style={{ marginTop: 6, fontWeight: 700, color: "#ea580c" }}>Entrar a Empresas →</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelect("recaudadores")}
+            style={{
+              textAlign: "left",
+              padding: 24,
+              borderRadius: 16,
+              background: "#ffffff",
+              border: "1px solid #a7f3d0",
+              boxShadow: "0 8px 24px rgba(15,23,42,0.06)",
+              color: "#0f172a",
+              cursor: "pointer",
+              display: "grid",
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "#0f9d6b" }}>
+              App iOS · Cobros PIX
+            </div>
+            <div style={{ fontSize: 22, fontWeight: 800 }}>Recaudadores</div>
+            <div style={{ fontSize: 14, lineHeight: 1.5, color: "#475569" }}>
+              Cobradores vinculados a una empresa que generan cobros PIX en Brasil: estado KYC, vínculo, límites, bloqueo y cobros en tiempo real.
+            </div>
+            <div style={{ marginTop: 6, fontWeight: 700, color: "#0f9d6b" }}>Entrar a Recaudadores →</div>
           </button>
         </div>
       </div>
@@ -275,7 +320,7 @@ function Shell({
   }, [refreshCounts, pathname]);
   useStreamEvent(["compliance.alert", "beneficiary.review_required", "transaction.created"], () => void refreshCounts());
 
-  const navGroups = vertical === "empresas" ? EMPRESAS_NAV : PERSONAS_NAV;
+  const navGroups = vertical === "empresas" ? EMPRESAS_NAV : vertical === "recaudadores" ? RECAUDADORES_NAV : PERSONAS_NAV;
   const current = navGroups
     .flatMap((g) => g.items)
     .filter((i) => {
@@ -298,10 +343,10 @@ function Shell({
           <Isotype size={24} />
           <span>
             neo
-            <small>Back-office · {vertical === "empresas" ? "Empresas" : "Personas"}</small>
+            <small>Back-office · {vertical === "empresas" ? "Empresas" : vertical === "recaudadores" ? "Recaudadores" : "Personas"}</small>
           </span>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, margin: "0 12px 14px", padding: 3, borderRadius: 10, background: "#f1f4f9" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4, margin: "0 12px 14px", padding: 3, borderRadius: 10, background: "#f1f4f9" }}>
           <button
             type="button"
             onClick={() => onSwitchVertical("personas")}
@@ -333,6 +378,22 @@ function Shell({
             }}
           >
             Empresas
+          </button>
+          <button
+            type="button"
+            onClick={() => onSwitchVertical("recaudadores")}
+            style={{
+              border: 0,
+              borderRadius: 7,
+              padding: "6px 8px",
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: "pointer",
+              background: vertical === "recaudadores" ? "#0f9d6b" : "transparent",
+              color: vertical === "recaudadores" ? "#fff" : "#475569",
+            }}
+          >
+            Recaudadores
           </button>
         </div>
         {navGroups.map((g) => {

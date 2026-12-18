@@ -815,3 +815,46 @@ export interface CreateBusinessInput {
   password: string;
   note?: string;
 }
+
+// ───────────── Recaudadores (back-office) ─────────────
+export type CollectorLinkStatus = "unlinked" | "pending_approval" | "approved" | "blocked";
+
+export interface AdminCollector {
+  userId: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  entityType: "individual" | "company";
+  country: string;
+  kycStatus: string;
+  linkStatus: CollectorLinkStatus;
+  blockReason: string | null;
+  companyId: string | null;
+  companyName: string | null;
+  canCollect: boolean;
+  limitPerCollectionMinor: number | null;
+  limitDailyMinor: number | null;
+  createdAt: string;
+  approvedAt: string | null;
+  blockedAt: string | null;
+  paidCount: number;
+  paidCopMinor: number;
+  pendingCount: number;
+  lastCollectionAt: string | null;
+}
+
+export interface AdminCollectorCollection {
+  id: string;
+  collectorUserId: string;
+  collectorName: string;
+  companyName: string;
+  country: string;
+  originalCurrency: string;
+  originalAmountMinor: number;
+  copAmountMinor: number;
+  status: "pending" | "paid" | "expired" | "returned" | "pending_settlement";
+  provider: string;
+  paidAt: string | null;
+  failureReason: string | null;
+  createdAt: string;
+}

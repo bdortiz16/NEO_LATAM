@@ -39,6 +39,8 @@ import type {
   Tier,
   TimelineEvent,
   TreasurySnapshot,
+  AdminCollector,
+  AdminCollectorCollection,
 } from "./types";
 import { ApiError } from "./types";
 
@@ -1720,6 +1722,29 @@ export function createMockApi(): AdminApi {
       return clone(p);
     },
 
+    async collectors() {
+      await latency();
+      requireAuth();
+      return { items: clone(mockCollectors()) };
+    },
+    async collectorCollections(status?: string) {
+      await latency();
+      requireAuth();
+      return { items: clone(mockCollectorCollections().filter((c) => !status || c.status === status)) };
+    },
+    async setCollectorBlocked(id: string, blocked: boolean, reason: string) {
+      await latency();
+      requirePerm("customers:freeze");
+      requireReason(reason);
+      const c = mockCollectors().find((x) => x.userId === id);
+      if (!c) throw new ApiError(404, "NOT_FOUND", "Recaudador no encontrado");
+      c.linkStatus = blocked ? "blocked" : "approved";
+      c.blockReason = blocked ? reason : null;
+      c.blockedAt = blocked ? new Date().toISOString() : null;
+      audit(blocked ? "collector.admin_block" : "collector.admin_unblock", "customer", id, reason, null, { linkStatus: c.linkStatus });
+      return clone(c);
+    },
+
     async pixRouting() {
       await latency();
       requireAuth();
@@ -2261,4 +2286,27 @@ export function createMockApi(): AdminApi {
     },
   };
   return api;
+}
+
+
+// ───────────── Datos demo de Recaudadores ─────────────
+let _mockCollectors: AdminCollector[] | null = null;
+function mockCollectors(): AdminCollector[] {
+  if (!_mockCollectors) {
+    const iso = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
+    _mockCollectors = [
+      { userId: "col_1", name: "Ana Souza", email: "ana@exemplo.com.br", phone: "+5511999990001", entityType: "individual", country: "BR", kycStatus: "approved", linkStatus: "approved", blockReason: null, companyId: "usr_biz1", companyName: "Comercial Andina SAS", canCollect: true, limitPerCollectionMinor: 500000000, limitDailyMinor: 2000000000, createdAt: iso(20), approvedAt: iso(18), blockedAt: null, paidCount: 14, paidCopMinor: 4120000000, pendingCount: 1, lastCollectionAt: iso(0) },
+      { userId: "col_2", name: "Carlos Lima", email: "carlos@exemplo.com.br", phone: null, entityType: "individual", country: "BR", kycStatus: "pending", linkStatus: "pending_approval", blockReason: null, companyId: "usr_biz1", companyName: "Comercial Andina SAS", canCollect: false, limitPerCollectionMinor: null, limitDailyMinor: null, createdAt: iso(2), approvedAt: null, blockedAt: null, paidCount: 0, paidCopMinor: 0, pendingCount: 0, lastCollectionAt: null },
+      { userId: "col_3", name: "Rio Pay Ltda", email: "ops@riopay.com.br", phone: null, entityType: "company", country: "BR", kycStatus: "approved", linkStatus: "blocked", blockReason: "Revisión de cumplimiento", companyId: "usr_biz2", companyName: "Distribuidora Pacífico", canCollect: false, limitPerCollectionMinor: null, limitDailyMinor: null, createdAt: iso(40), approvedAt: iso(38), blockedAt: iso(3), paidCount: 5, paidCopMinor: 880000000, pendingCount: 0, lastCollectionAt: iso(4) },
+    ];
+  }
+  return _mockCollectors;
+}
+function mockCollectorCollections(): AdminCollectorCollection[] {
+  const iso = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+  return [
+    { id: "ccl_1", collectorUserId: "col_1", collectorName: "Ana Souza", companyName: "Comercial Andina SAS", country: "BR", originalCurrency: "BRL", originalAmountMinor: 25000, copAmountMinor: 18250000, status: "paid", provider: "ia2pay", paidAt: iso(1), failureReason: null, createdAt: iso(1.1) },
+    { id: "ccl_2", collectorUserId: "col_1", collectorName: "Ana Souza", companyName: "Comercial Andina SAS", country: "BR", originalCurrency: "BRL", originalAmountMinor: 10000, copAmountMinor: 7300000, status: "pending", provider: "ia2pay", paidAt: null, failureReason: null, createdAt: iso(0.1) },
+    { id: "ccl_3", collectorUserId: "col_3", collectorName: "Rio Pay Ltda", companyName: "Distribuidora Pacífico", country: "BR", originalCurrency: "BRL", originalAmountMinor: 50000, copAmountMinor: 36500000, status: "expired", provider: "foxbit", paidAt: null, failureReason: null, createdAt: iso(30) },
+  ];
 }

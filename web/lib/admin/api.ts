@@ -28,6 +28,8 @@ import type {
   Dashboard,
   FxConfig,
   PixRouting,
+  AdminCollector,
+  AdminCollectorCollection,
   PixRoutingPatch,
   FxConfigInput,
   LimitItem,
@@ -115,6 +117,9 @@ export interface AdminApi {
   providers(): Promise<{ items: ProviderStatus[] }>;
   checkProvider(id: string): Promise<ProviderStatus>;
   pixRouting(): Promise<PixRouting>;
+  collectors(): Promise<{ items: AdminCollector[] }>;
+  collectorCollections(status?: string): Promise<{ items: AdminCollectorCollection[] }>;
+  setCollectorBlocked(id: string, blocked: boolean, reason: string): Promise<AdminCollector>;
   updatePixRouting(patch: PixRoutingPatch, reason: string): Promise<PixRouting>;
 
   auditLog(q: AuditQuery): Promise<Page<AuditEntry>>;
@@ -314,6 +319,10 @@ export function createHttpApi(baseUrl: string): AdminApi {
     providers: () => req("GET", "/admin/providers"),
     checkProvider: (id) => req("POST", `/admin/providers/${encodeURIComponent(id)}/check`),
     pixRouting: () => req("GET", "/admin/providers/pix-routing"),
+    collectors: () => req("GET", "/admin/collectors"),
+    collectorCollections: (status) => req("GET", `/admin/collector-collections${qs({ status, limit: 300 })}`),
+    setCollectorBlocked: (id, blocked, reason) =>
+      req("PATCH", `/admin/collectors/${encodeURIComponent(id)}/block`, { blocked, reason }),
     updatePixRouting: (patch, reason) => req("PUT", "/admin/providers/pix-routing", { ...patch, reason }),
     auditLog: (q) => req("GET", `/admin/audit-log${qs(q)}`),
     users: () => req("GET", "/admin/users"),

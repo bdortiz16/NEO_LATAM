@@ -368,6 +368,23 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
     return services.business.adminRevokeInvite(ctx(req), id, reason);
   });
 
+  // ───────────── Recaudadores (back-office) ─────────────
+  app.get('/admin/collectors', guard('dashboard:read'), async () => ({
+    items: await services.collectors.adminListCollectors(),
+  }));
+  app.get('/admin/collector-collections', guard('dashboard:read'), async (req) => {
+    const q = parse(
+      z.object({ limit: z.coerce.number().int().min(1).max(500).optional(), status: z.string().trim().max(30).optional() }),
+      req.query ?? {},
+    );
+    return { items: services.collectors.adminListCollections(q.limit ?? 200, q.status || undefined) };
+  });
+  app.patch('/admin/collectors/:id/block', guard('customers:freeze'), async (req) => {
+    const { id } = parse(IdParam, req.params);
+    const b = parse(z.object({ blocked: z.boolean(), reason: Reason }), req.body);
+    return services.collectors.adminSetCollectorBlocked(ctx(req), id, b.blocked, b.reason);
+  });
+
   // ───────────── Llaves Pix (BRL) ─────────────
   const PixStatus = z.enum(['requested', 'active', 'rejected', 'revoked']);
   const PixAmount = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);

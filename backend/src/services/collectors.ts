@@ -21,7 +21,7 @@ import {
 } from '../providers/router.js';
 import type { OperationLegTrace, SupportedCountryCode } from '../providers/types.js';
 import type { AuthService, AuthSessionResult } from './auth.js';
-import type { AuditService } from './admin/audit.js';
+import type { AdminContext, AuditService } from './admin/audit.js';
 import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { LedgerService } from './ledger.js';
 import type { PushNotificationService } from './push.js';
@@ -1419,6 +1419,106 @@ export class CollectorService {
       .catch((err) => this.d.logger.warn({ err, collectorId: collectorUser.id }, 'push block failed'));
 
     return this.presentCollectorMe(collectorUser);
+  }
+
+  // ───────────── Back-office (portal admin · Recaudadores) ─────────────
+
+  /** Lista todos los recaudadores de la plataforma con su empresa, estado y totales cobrados. */
+  async adminListCollectors() {
+    const users = (await this.d.repos.users.listAll()).filter((u) => u.accountType === 'collector' && u.collector);
+    const totals = new Map<string, { paidCount: number; paidCopMinor: bigint; pendingCount: number; lastAt: Date | null }>();
+    for (const col of this.collections.values()) {
+      const t = totals.get(col.collectorUserId) ?? { paidCount: 0, paidCopMinor: 0n, pendingCount: 0, lastAt: null };
+      if (col.status === 'paid') {
+        t.paidCount += 1;
+        t.paidCopMinor += col.copAmountMinor;
+      }
+      if (col.status === 'pending' || col.status === 'pending_settlement') t.pendingCount += 1;
+      if (!t.lastAt || col.createdAt > t.lastAt) t.lastAt = col.createdAt;
+      totals.set(col.collectorUserId, t);
+    }
+    users.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return users.map((u) => {
+      const me = this.presentCollectorMe(u);
+      const t = totals.get(u.id);
+      return {
+        userId: u.id,
+        name: `${u.firstName} ${u.lastName}`.trim(),
+        email: u.email,
+        phone: u.phone,
+        entityType: me.entityType,
+        country: me.country,
+        kycStatus: me.kycStatus,
+        linkStatus: me.linkStatus,
+        blockReason: me.blockReason,
+        companyId: me.companyId,
+        companyName: me.companyName,
+        canCollect: me.permissions.canCollect,
+        limitPerCollectionMinor: me.limitPerCollectionMinor,
+        limitDailyMinor: me.limitDailyMinor,
+        createdAt: me.createdAt,
+        approvedAt: me.approvedAt,
+        blockedAt: me.blockedAt,
+        paidCount: t?.paidCount ?? 0,
+        paidCopMinor: Number(t?.paidCopMinor ?? 0n),
+        pendingCount: t?.pendingCount ?? 0,
+        lastCollectionAt: t?.lastAt ? t.lastAt.toISOString() : null,
+      };
+    });
+  }
+
+  /** Últimos cobros de todos los recaudadores (más recientes primero). */
+  adminListCollections(limit = 200, status?: string) {
+    const rows = [...this.collections.values()]
+      .filter((c) => !status || c.status === status)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, Math.min(Math.max(limit, 1), 500));
+    return rows.map((c) => this.presentCollection(c));
+  }
+
+  /** Bloquea / desbloquea (re-aprueba) un recaudador desde el portal admin, con motivo y auditoría. */
+  async adminSetCollectorBlocked(ctx: AdminContext, collectorUserId: string, blocked: boolean, reason: string) {
+    const u = await this.d.repos.users.byId(collectorUserId);
+    if (!u || u.accountType !== 'collector' || !u.collector) throw new AppError('NOT_FOUND', 'Recaudador no encontrado');
+    const now = this.d.clock.now();
+    const prev = u.collector.linkStatus;
+    if (blocked) {
+      u.collector.linkStatus = 'blocked';
+      u.collector.blockedAt = now;
+      u.collector.blockedBy = ctx.admin.id;
+      u.collector.blockReason = reason;
+    } else {
+      if (prev !== 'blocked') throw new AppError('CONFLICT', 'El recaudador no está bloqueado.');
+      u.collector.linkStatus = u.collector.companyId ? 'approved' : 'unlinked';
+      u.collector.blockedAt = null;
+      u.collector.blockedBy = null;
+      u.collector.blockReason = null;
+    }
+    u.updatedAt = now;
+    await this.d.repos.users.update(u);
+    await this.audit.record(ctx, {
+      action: blocked ? 'collector.admin_block' : 'collector.admin_unblock',
+      targetType: 'customer',
+      targetId: u.id,
+      reason,
+      before: { linkStatus: prev },
+      after: { linkStatus: u.collector.linkStatus },
+    });
+    const pt = u.collector.language === 'pt';
+    void this.push
+      .notifyUser(
+        u.id,
+        blocked ? (pt ? 'Acesso bloqueado' : 'Acceso bloqueado') : pt ? 'Acesso restabelecido' : 'Acceso restablecido',
+        blocked
+          ? reason
+          : pt
+            ? 'Seu acesso foi restabelecido. Já pode gerar cobranças.'
+            : 'Tu acceso fue restablecido. Ya puedes generar cobros.',
+        blocked ? 'collector.blocked' : 'collector.approved',
+        `collector-admin-${u.id}`,
+      )
+      .catch((err) => this.d.logger.warn({ err, collectorId: u.id }, 'push admin collector status failed'));
+    return (await this.adminListCollectors()).find((c) => c.userId === u.id)!;
   }
 
   async updateCollectorLimits(
