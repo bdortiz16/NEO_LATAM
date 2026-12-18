@@ -5,8 +5,21 @@ import SwiftUI
 struct LoginView: View {
     @Environment(AppModel.self) private var app
     @State private var attemptedAutomatically = false
-    @State private var showForgetConfirmation = false
-    @State private var showPasswordLogin = false
+    private enum ActiveSheet: Identifiable {
+        case passwordLogin
+        case reauth(SavedAccount)
+        case forgetConfirmation
+
+        var id: String {
+            switch self {
+            case .passwordLogin: return "passwordLogin"
+            case .reauth(let acc): return "reauth-\(acc.id)"
+            case .forgetConfirmation: return "forgetConfirmation"
+            }
+        }
+    }
+
+    @State private var activeSheet: ActiveSheet?
 
     private var greetingTitle: String {
         if let first = app.rememberedFirstName, !first.isEmpty {
@@ -38,7 +51,7 @@ struct LoginView: View {
                 // Tarjeta central: si hay varias cuentas guardadas (o una cuenta Empresa/Recaudador), muestra el selector con rol y Face ID
                 if app.savedAccounts.count >= 2 || app.savedAccounts.contains(where: { $0.accountType != "person" }) {
                     SavedAccountsPickerCard(accounts: app.savedAccounts) {
-                        showPasswordLogin = true
+                        activeSheet = .passwordLogin
                     }
                 } else {
                     VStack(spacing: 22) {
@@ -151,11 +164,11 @@ struct LoginView: View {
                     }
 
                     SecondaryButton(title: "Iniciar sesión o crear cuenta", systemImage: "person.2.badge.key.fill") {
-                        showPasswordLogin = true
+                        activeSheet = .passwordLogin
                     }
 
                     Button {
-                        showForgetConfirmation = true
+                        activeSheet = .forgetConfirmation
                     } label: {
                         Text("Olvidar cuentas de este iPhone")
                             .font(Theme.font(13, weight: .semibold, relativeTo: .footnote))
@@ -170,56 +183,72 @@ struct LoginView: View {
             .animation(.smooth, value: app.loginError)
         }
         .sensoryFeedback(.error, trigger: app.loginError) { _, newValue in newValue != nil }
-        .sheet(isPresented: $showPasswordLogin) {
-            AccountLoginSelectorSheet()
-        }
-        .sheet(item: Binding(
-            get: { app.reauthAccount },
-            set: { app.reauthAccount = $0 }
-        )) { account in
-            switch account.accountType {
-            case "collector":
-                NavigationStack {
-                    CollectorLoginView(initialIdentifier: account.subtitle) { user in
-                        app.reauthAccount = nil
-                        app.didAuthenticate(user)
-                        Task { await app.refreshSavedAccounts() }
-                    }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cerrar") { app.reauthAccount = nil }
-                        }
-                    }
-                }
-            case "business":
-                NavigationStack {
-                    BusinessAuthView(initialMode: .login, initialEmail: account.subtitle) { user in
-                        app.reauthAccount = nil
-                        app.didAuthenticate(user)
-                        Task { await app.refreshSavedAccounts() }
-                    }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cerrar") { app.reauthAccount = nil }
-                        }
-                    }
-                }
-            default:
-                PasswordLoginSheet {
-                    app.reauthAccount = nil
-                }
+        .onChange(of: app.reauthAccount) { _, account in
+            if let account {
+                activeSheet = .reauth(account)
+            } else if case .reauth = activeSheet {
+                activeSheet = nil
             }
         }
-        .sheet(isPresented: $showForgetConfirmation) {
-            BankingConfirmationSheet(
-                icon: "person.crop.circle.badge.minus",
-                tint: Theme.negative,
-                title: "¿Olvidar las cuentas de este iPhone?",
-                message: "Desvincularemos las cuentas guardadas de este dispositivo para que puedas empezar desde cero.",
-                confirmTitle: "Olvidar cuentas",
-                cancelTitle: "Cancelar"
-            ) {
-                await app.forgetDevice()
+        .sheet(item: $activeSheet, onDismiss: {
+            app.reauthAccount = nil
+        }) { sheet in
+            switch sheet {
+            case .passwordLogin:
+                AccountLoginSelectorSheet()
+            case .reauth(let account):
+                switch account.accountType {
+                case "collector":
+                    NavigationStack {
+                        CollectorLoginView(initialIdentifier: account.subtitle) { user in
+                            activeSheet = nil
+                            app.reauthAccount = nil
+                            app.didAuthenticate(user)
+                            Task { await app.refreshSavedAccounts() }
+                        }
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cerrar") {
+                                    activeSheet = nil
+                                    app.reauthAccount = nil
+                                }
+                            }
+                        }
+                    }
+                case "business":
+                    NavigationStack {
+                        BusinessAuthView(initialMode: .login, initialEmail: account.subtitle) { user in
+                            activeSheet = nil
+                            app.reauthAccount = nil
+                            app.didAuthenticate(user)
+                            Task { await app.refreshSavedAccounts() }
+                        }
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cerrar") {
+                                    activeSheet = nil
+                                    app.reauthAccount = nil
+                                }
+                            }
+                        }
+                    }
+                default:
+                    PasswordLoginSheet {
+                        activeSheet = nil
+                        app.reauthAccount = nil
+                    }
+                }
+            case .forgetConfirmation:
+                BankingConfirmationSheet(
+                    icon: "person.crop.circle.badge.minus",
+                    tint: Theme.negative,
+                    title: "¿Olvidar las cuentas de este iPhone?",
+                    message: "Desvincularemos las cuentas guardadas de este dispositivo para que puedas empezar desde cero.",
+                    confirmTitle: "Olvidar cuentas",
+                    cancelTitle: "Cancelar"
+                ) {
+                    await app.forgetDevice()
+                }
             }
         }
         .task {

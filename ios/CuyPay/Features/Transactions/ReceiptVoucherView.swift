@@ -990,9 +990,10 @@ enum VoucherSharePresenter {
               var topController = keyWindow.rootViewController
         else { return }
 
-        while let presented = topController.presentedViewController {
+        while let presented = topController.presentedViewController, !presented.isBeingDismissed {
             topController = presented
         }
+        guard !topController.isBeingDismissed, !topController.isBeingPresented else { return }
 
         if let popover = activityVC.popoverPresentationController {
             popover.sourceView = topController.view

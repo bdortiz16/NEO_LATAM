@@ -1439,7 +1439,9 @@ export class AuthService {
 
   async createChallenge(deviceId: string) {
     const device = await this.d.repos.devices.byId(deviceId);
-    if (!device || device.revokedAt) throw new AppError('UNAUTHORIZED', 'Dispositivo no reconocido');
+    if (!device || device.revokedAt || !device.publicKey || device.publicKey === 'web-session' || device.publicKey.length < 32) {
+      throw new AppError('UNAUTHORIZED', 'Dispositivo no reconocido');
+    }
     const now = this.d.clock.now();
     const challenge = {
       id: newId('chl', now),
