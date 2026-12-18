@@ -173,6 +173,43 @@ struct LoginView: View {
         .sheet(isPresented: $showPasswordLogin) {
             AccountLoginSelectorSheet()
         }
+        .sheet(item: Binding(
+            get: { app.reauthAccount },
+            set: { app.reauthAccount = $0 }
+        )) { account in
+            switch account.accountType {
+            case "collector":
+                NavigationStack {
+                    CollectorLoginView(initialIdentifier: account.subtitle) { user in
+                        app.reauthAccount = nil
+                        app.didAuthenticate(user)
+                        Task { await app.refreshSavedAccounts() }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cerrar") { app.reauthAccount = nil }
+                        }
+                    }
+                }
+            case "business":
+                NavigationStack {
+                    BusinessAuthView(initialMode: .login, initialEmail: account.subtitle) { user in
+                        app.reauthAccount = nil
+                        app.didAuthenticate(user)
+                        Task { await app.refreshSavedAccounts() }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cerrar") { app.reauthAccount = nil }
+                        }
+                    }
+                }
+            default:
+                PasswordLoginSheet {
+                    app.reauthAccount = nil
+                }
+            }
+        }
         .sheet(isPresented: $showForgetConfirmation) {
             BankingConfirmationSheet(
                 icon: "person.crop.circle.badge.minus",

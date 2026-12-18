@@ -226,10 +226,15 @@ struct CollectorLoginView: View {
     @Environment(AppModel.self) private var app
     let onAuthenticated: (User) -> Void
 
-    @State private var identifier = ""
+    @State private var identifier: String
     @State private var password = ""
     @State private var isSubmitting = false
     @State private var errorMessage: String?
+
+    init(initialIdentifier: String = "", onAuthenticated: @escaping (User) -> Void) {
+        self.onAuthenticated = onAuthenticated
+        _identifier = State(initialValue: initialIdentifier)
+    }
 
     private var canSubmit: Bool {
         identifier.trimmingCharacters(in: .whitespaces).count >= 4 && password.count >= 4
@@ -287,11 +292,12 @@ struct CollectorLoginView: View {
         defer { isSubmitting = false }
 
         do {
+            let pubKey = await app.devicePublicKeyForSession()
             let req = LoginCollectorRequest(
                 identifier: identifier.trimmingCharacters(in: .whitespacesAndNewlines),
                 password: password,
                 deviceName: UIDevice.current.name,
-                devicePublicKey: nil
+                devicePublicKey: pubKey
             )
             let res = try await app.api.loginCollector(req)
             onAuthenticated(res.user)
@@ -371,6 +377,8 @@ struct SavedAccountsPickerCard: View {
                     Image(systemName: "plus.circle.fill")
                     Text("Agregar otra cuenta (Recaudador, Empresa o Persona)")
                         .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundStyle(Theme.blueSolid)
                 .frame(maxWidth: .infinity)

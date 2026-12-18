@@ -32,6 +32,8 @@ final class AppModel {
     var user: User?
     var isAuthenticating = false
     var loginError: String?
+    /// Cuenta guardada cuya sesión venció y requiere confirmar contraseña para volver a activar Face ID.
+    var reauthAccount: SavedAccount?
     /// Señal reactiva que se incrementa al volver a primer plano, desbloquear o recibir una notificación push:
     /// cualquier vista activa (Personas, Recibir PIX/Perú, Empresas, Recaudadores) refresca al instante.
     var liveRefreshTrigger: Int = 0
@@ -434,6 +436,7 @@ final class AppModel {
             store.reset()
         }
         loginError = nil
+        reauthAccount = nil
         isLocked = false
         backgroundedAt = nil
         liveRefreshTrigger &+= 1
@@ -449,6 +452,16 @@ final class AppModel {
                 await store.refreshAll()
             }
         }
+    }
+
+    /// Devuelve la clave pública P-256 del Secure Enclave de este iPhone (reutiliza la existente sin sobrescribirla,
+    /// o crea una nueva si el dispositivo todavía no tenía). Permite re-ingresar con Face ID a Persona, Empresa y Recaudador
+    /// aunque el refresh token venza o sea rotado.
+    func devicePublicKeyForSession() async -> String? {
+        if deviceKeys.hasKey(), let existing = try? deviceKeys.publicKeyBase64(), !existing.isEmpty {
+            return existing
+        }
+        return try? await deviceKeys.createKey()
     }
 
     /// Atajo para demos en modo mock (sin registro).
@@ -481,11 +494,26 @@ final class AppModel {
         savedAccounts = await api.savedAccounts()
     }
 
+    private static func isSessionExpiredError(_ error: any Error) -> Bool {
+        if let apiError = error as? APIError {
+            switch apiError {
+            case .notAuthenticated:
+                return true
+            case .server(let status, let code, _, _):
+                return status == 401 || code == .unauthorized
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
     /// Cambia a otra cuenta guardada en este iPhone verificando Face ID / Touch ID o código.
     func switchToSavedAccount(_ account: SavedAccount) async {
         guard !isAuthenticating else { return }
         isAuthenticating = true
         loginError = nil
+        reauthAccount = nil
         defer {
             isBiometricPrompt = false
             isAuthenticating = false
@@ -513,9 +541,15 @@ final class AppModel {
             didAuthenticate(freshUser)
             await refreshSavedAccounts()
         } catch {
-            // Si el refreshToken venció o fue rotado y es cuenta Persona con llave en el Secure Enclave,
-            // renovamos la sesión automáticamente firmando un reto criptográfico con Face ID.
-            if account.accountType == "person", deviceKeys.hasKey() {
+            // Si el problema fue de red o del servidor (no 401), mostramos el error real sin culpar a la sesión.
+            if !Self.isSessionExpiredError(error) {
+                loginError = error.userMessage
+                return
+            }
+
+            // Si el refreshToken venció o fue rotado y el dispositivo tiene llave P-256 en el Secure Enclave,
+            // renovamos la sesión automáticamente firmando un reto criptográfico con Face ID (Persona, Empresa o Recaudador).
+            if deviceKeys.hasKey(), !account.deviceId.isEmpty {
                 do {
                     let challenge = try await api.challenge(deviceId: account.deviceId)
                     isBiometricPrompt = true
@@ -535,10 +569,12 @@ final class AppModel {
                     await refreshSavedAccounts()
                     return
                 } catch {
-                    // Si el deviceId también fue revocado, cae al mensaje normal abajo
+                    // Si el deviceId correspondía a una sesión web previa (sin clave P-256) o fue revocado, abrimos el re-ingreso directo.
                 }
             }
-            loginError = "Tu sesión de \(account.displayName) venció. Toca «Iniciar sesión o crear cuenta» para volver a ingresar."
+
+            loginError = "Tu sesión de \(account.displayName) venció. Confirma tu contraseña una vez para reactivar el ingreso con Face ID."
+            reauthAccount = account
         }
     }
 

@@ -168,9 +168,9 @@ protocol CuyPayAPI: Sendable {
 
     // MARK: Neo Empresas (Fase 3 & 4)
     func businessSignup(_ request: BusinessSignupRequest) async throws -> BusinessOtpChallengeResponse
-    func businessSignupVerify(otpId: String, code: String) async throws -> AuthSession
+    func businessSignupVerify(otpId: String, code: String, deviceName: String?, devicePublicKey: String?) async throws -> AuthSession
     func businessLogin(email: String, password: String) async throws -> BusinessOtpChallengeResponse
-    func businessLoginVerify(otpId: String, code: String) async throws -> AuthSession
+    func businessLoginVerify(otpId: String, code: String, deviceName: String?, devicePublicKey: String?) async throws -> AuthSession
     func businessOverview() async throws -> BusinessOverviewResponse
     func businessPayments() async throws -> BusinessPaymentsResponse
     func businessSumsubToken() async throws -> SumsubCollectorTokenResponse
@@ -218,6 +218,14 @@ extension CuyPayAPI {
         try await createCollectorPix(amountBrlMinor: amountBrlMinor, idempotencyKey: nil)
     }
 
+    func businessSignupVerify(otpId: String, code: String) async throws -> AuthSession {
+        try await businessSignupVerify(otpId: otpId, code: code, deviceName: nil, devicePublicKey: nil)
+    }
+
+    func businessLoginVerify(otpId: String, code: String) async throws -> AuthSession {
+        try await businessLoginVerify(otpId: otpId, code: code, deviceName: nil, devicePublicKey: nil)
+    }
+
     func businessCollections() async throws -> BusinessCollectionsResponse {
         try await businessCollections(collectorId: nil, country: nil, status: nil)
     }
@@ -251,9 +259,9 @@ extension CuyPayAPI {
     func collectorCollection(id: String) async throws -> CollectorCollectionItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func cancelCollectorCollection(id: String) async throws -> CollectorCollectionItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func businessSignup(_ request: BusinessSignupRequest) async throws -> BusinessOtpChallengeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
-    func businessSignupVerify(otpId: String, code: String) async throws -> AuthSession { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessSignupVerify(otpId: String, code: String, deviceName: String?, devicePublicKey: String?) async throws -> AuthSession { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func businessLogin(email: String, password: String) async throws -> BusinessOtpChallengeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
-    func businessLoginVerify(otpId: String, code: String) async throws -> AuthSession { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func businessLoginVerify(otpId: String, code: String, deviceName: String?, devicePublicKey: String?) async throws -> AuthSession { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func businessOverview() async throws -> BusinessOverviewResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func businessPayments() async throws -> BusinessPaymentsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func businessCompanyCode() async throws -> BusinessCompanyCodeResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }

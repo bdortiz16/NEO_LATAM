@@ -14,9 +14,10 @@ struct BusinessAuthView: View {
 
     @State private var mode: Mode
 
-    init(initialMode: Mode = .signup, onAuthenticated: @escaping (User) -> Void) {
+    init(initialMode: Mode = .signup, initialEmail: String = "", onAuthenticated: @escaping (User) -> Void) {
         self.onAuthenticated = onAuthenticated
         _mode = State(initialValue: initialMode)
+        _email = State(initialValue: initialEmail)
     }
 
     // Campos de registro (mismos campos que Neo Empresas web)
@@ -27,7 +28,7 @@ struct BusinessAuthView: View {
     @State private var representativeName = ""
     @State private var representativeDocType = "CC"
     @State private var representativeDocNumber = ""
-    @State private var email = ""
+    @State private var email: String
     @State private var phone = "+57"
     @State private var password = ""
 
@@ -252,11 +253,23 @@ struct BusinessAuthView: View {
         defer { isSubmitting = false }
 
         do {
+            let pubKey = await app.devicePublicKeyForSession()
+            let deviceName = UIDevice.current.name
             let session: AuthSession
             if mode == .signup {
-                session = try await app.api.businessSignupVerify(otpId: otpId, code: otpCode)
+                session = try await app.api.businessSignupVerify(
+                    otpId: otpId,
+                    code: otpCode,
+                    deviceName: deviceName,
+                    devicePublicKey: pubKey
+                )
             } else {
-                session = try await app.api.businessLoginVerify(otpId: otpId, code: otpCode)
+                session = try await app.api.businessLoginVerify(
+                    otpId: otpId,
+                    code: otpCode,
+                    deviceName: deviceName,
+                    devicePublicKey: pubKey
+                )
             }
             otpPhase = .success
             try? await Task.sleep(for: .milliseconds(650))

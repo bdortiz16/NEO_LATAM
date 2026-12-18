@@ -739,8 +739,9 @@ actor APIClient: CuyPayAPI {
         try await send(try .post("/business/signup", body: request, auth: false))
     }
 
-    func businessSignupVerify(otpId: String, code: String) async throws -> AuthSession {
-        let session: AuthSession = try await send(try .post("/business/signup/verify", body: BusinessVerifyCodeRequest(otpId: otpId, code: code), auth: false))
+    func businessSignupVerify(otpId: String, code: String, deviceName: String? = nil, devicePublicKey: String? = nil) async throws -> AuthSession {
+        let body = BusinessVerifyCodeRequest(otpId: otpId, code: code, deviceName: deviceName, devicePublicKey: devicePublicKey)
+        let session: AuthSession = try await send(try .post("/business/signup/verify", body: body, auth: false))
         try await storeSession(session)
         return session
     }
@@ -749,8 +750,9 @@ actor APIClient: CuyPayAPI {
         try await send(try .post("/business/login", body: BusinessLoginRequest(email: email, password: password), auth: false))
     }
 
-    func businessLoginVerify(otpId: String, code: String) async throws -> AuthSession {
-        let session: AuthSession = try await send(try .post("/business/login/verify", body: BusinessVerifyCodeRequest(otpId: otpId, code: code), auth: false))
+    func businessLoginVerify(otpId: String, code: String, deviceName: String? = nil, devicePublicKey: String? = nil) async throws -> AuthSession {
+        let body = BusinessVerifyCodeRequest(otpId: otpId, code: code, deviceName: deviceName, devicePublicKey: devicePublicKey)
+        let session: AuthSession = try await send(try .post("/business/login/verify", body: body, auth: false))
         try await storeSession(session)
         return session
     }

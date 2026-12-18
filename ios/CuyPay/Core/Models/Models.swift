@@ -1582,6 +1582,7 @@ struct CollectorSignupVerifyRequest: Encodable, Sendable {
     var otpId: String
     var code: String
     var deviceName: String?
+    var devicePublicKey: String? = nil
 }
 
 /// «Verificar identidad»: Persona (`individual`) o Empresa (`company`) → token del SDK de Sumsub.
@@ -1705,6 +1706,8 @@ struct BusinessOtpChallengeResponse: Codable, Hashable, Sendable {
 struct BusinessVerifyCodeRequest: Encodable, Sendable {
     var otpId: String
     var code: String
+    var deviceName: String? = nil
+    var devicePublicKey: String? = nil
 }
 
 struct BusinessProfileDTO: Codable, Hashable, Sendable, Identifiable {

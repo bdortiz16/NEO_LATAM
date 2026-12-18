@@ -422,8 +422,14 @@ struct CollectorRegistrationView: View {
         errorMessage = nil
         otpPhase = .checking
         do {
+            let pubKey = await app.devicePublicKeyForSession()
             let response = try await app.api.collectorSignupVerify(
-                CollectorSignupVerifyRequest(otpId: otpId, code: otpCode, deviceName: UIDevice.current.name)
+                CollectorSignupVerifyRequest(
+                    otpId: otpId,
+                    code: otpCode,
+                    deviceName: UIDevice.current.name,
+                    devicePublicKey: pubKey
+                )
             )
             otpPhase = .success
             try? await Task.sleep(for: .milliseconds(650))

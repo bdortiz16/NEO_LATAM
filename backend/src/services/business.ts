@@ -216,7 +216,7 @@ export class BusinessService {
     return this.auth.sendEmailCode(user, 'email_verify');
   }
 
-  async signupVerify(input: { otpId: string; code: string }): Promise<AuthSessionResult> {
+  async signupVerify(input: { otpId: string; code: string; deviceName?: string; devicePublicKey?: string }): Promise<AuthSessionResult> {
     const otp = await this.auth.consumeEmailCode(input.otpId, input.code, 'email_verify');
     const user = otp.userId ? await this.d.repos.users.byId(otp.userId) : null;
     if (!user?.business) throw new AppError('NOT_FOUND', 'Cuenta no encontrada');
@@ -226,7 +226,9 @@ export class BusinessService {
     user.updatedAt = now;
     await this.d.repos.users.update(user);
     this.d.logger.info({ userId: user.id, nit: user.business.nit }, 'business signup verified (pending review)');
-    return this.auth.issueWebSession(user);
+    return input.deviceName && input.devicePublicKey
+      ? this.auth.issueDeviceSession(user, input.deviceName, input.devicePublicKey)
+      : this.auth.issueWebSession(user);
   }
 
   /** Contraseña correcta → código al correo (segundo factor). */
@@ -242,7 +244,7 @@ export class BusinessService {
     return this.auth.sendEmailCode(user, 'login_step_up');
   }
 
-  async loginVerify(input: { otpId: string; code: string }): Promise<AuthSessionResult> {
+  async loginVerify(input: { otpId: string; code: string; deviceName?: string; devicePublicKey?: string }): Promise<AuthSessionResult> {
     const otp = await this.d.repos.otps.byId(input.otpId);
     if (otp?.purpose === 'email_verify') return this.signupVerify(input);
     const consumed = await this.auth.consumeEmailCode(input.otpId, input.code, 'login_step_up');
@@ -251,7 +253,9 @@ export class BusinessService {
     if (user.business.status === 'blocked' || user.business.status === 'suspended') {
       throw new AppError('FORBIDDEN', 'Tu cuenta de empresa está suspendida o bloqueada.');
     }
-    return this.auth.issueWebSession(user);
+    return input.deviceName && input.devicePublicKey
+      ? this.auth.issueDeviceSession(user, input.deviceName, input.devicePublicKey)
+      : this.auth.issueWebSession(user);
   }
 
   // ───────────── Panel ─────────────

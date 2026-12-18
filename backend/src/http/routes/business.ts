@@ -24,7 +24,12 @@ const SignupBody = z.object({
   phone: z.string().trim().min(10).max(20),
   password: z.string().min(8).max(200),
 });
-const CodeBody = z.object({ otpId: z.string().min(1).max(64), code: z.string().trim().regex(/^\d{6}$/, 'Código de 6 dígitos') });
+const CodeBody = z.object({
+  otpId: z.string().min(1).max(64),
+  code: z.string().trim().regex(/^\d{6}$/, 'Código de 6 dígitos'),
+  deviceName: z.string().trim().min(1).max(100).optional(),
+  devicePublicKey: z.string().min(80).max(120).optional(),
+});
 const LoginBody = z.object({ email: z.string().trim().email().max(254), password: z.string().min(1).max(200) });
 const KeyBody = z.object({ kind: z.enum(['name', 'document', 'number']), value: z.string().trim().min(1).max(120) });
 
