@@ -25,9 +25,17 @@ final class SendFlowModel {
     var pickerErrorMessage: String?
     var errorMessage: String?
 
-    /// Una clave por intento de envío (se genera al crear el resumen): si la red falla y el usuario
-    /// reintenta, el backend no duplica el envío.
-    private var idempotencyKey = UUID().uuidString.lowercased()
+    private struct IdempotencyFingerprint: Equatable {
+        var recipientKey: String
+        var amountMinor: Int64
+        var note: String
+    }
+
+    /// Una clave por intento de envío vinculada a `(destinatario, monto, nota)`:
+    /// si la red falla o hay un 5xx ambiguo se conserva para no duplicar el envío;
+    /// si cambia la nota/monto/destinatario o hay un rechazo definitivo (4xx / biometría), se regenera.
+    private var idempotencyKey: String?
+    private var idempotencyFingerprint: IdempotencyFingerprint?
 
     init(api: any CuyPayAPI, preselected: Beneficiary?) {
         self.api = api
@@ -35,6 +43,22 @@ final class SendFlowModel {
             beneficiary = preselected
             path = [.amount]
         }
+    }
+
+    private func resolveIdempotencyKey(recipientKey: String, amountMinor: Int64, note: String) -> String {
+        let fingerprint = IdempotencyFingerprint(recipientKey: recipientKey, amountMinor: amountMinor, note: note)
+        if let existingKey = idempotencyKey, idempotencyFingerprint == fingerprint {
+            return existingKey
+        }
+        let freshKey = UUID().uuidString.lowercased()
+        idempotencyKey = freshKey
+        idempotencyFingerprint = fingerprint
+        return freshKey
+    }
+
+    private func resetIdempotencyKey() {
+        idempotencyKey = nil
+        idempotencyFingerprint = nil
     }
 
     // MARK: - Destinatario activo (beneficiario guardado o comercio/cliente recién escaneado)
@@ -111,6 +135,7 @@ final class SendFlowModel {
         self.beneficiary = beneficiary
         self.resolvedRecipient = nil
         applyPaymentSuggestions(amountMinor: suggestedAmountMinor, reference: suggestedReference)
+        resetIdempotencyKey()
         pickerErrorMessage = nil
         errorMessage = nil
         path = [.amount]
@@ -171,6 +196,7 @@ final class SendFlowModel {
                 amountMinor: resolution.suggestedAmountMinor ?? parsed.amountMinor,
                 reference: resolution.suggestedReference ?? parsed.reference
             )
+            resetIdempotencyKey()
             path = [.amount]
         } catch {
             pickerErrorMessage = error.userMessage
@@ -184,7 +210,7 @@ final class SendFlowModel {
             input.clear()
         }
         if let reference, !reference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            note = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+            note = String(reference.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
         } else {
             note = ""
         }
@@ -219,7 +245,7 @@ final class SendFlowModel {
                 resolutionId: beneficiary == nil ? resolvedRecipient?.resolutionId : nil,
                 amountMinor: input.minorUnits
             )
-            idempotencyKey = UUID().uuidString.lowercased()
+            resetIdempotencyKey()
             path.append(.review)
         } catch {
             errorMessage = error.userMessage
@@ -242,7 +268,13 @@ final class SendFlowModel {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
-        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNote = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
+        let recipientKey = beneficiary?.id ?? resolvedRecipient?.resolutionId ?? ""
+        let key = resolveIdempotencyKey(
+            recipientKey: recipientKey,
+            amountMinor: preview.amountMinor,
+            note: trimmedNote
+        )
         do {
             let usedDirectResolution = (beneficiary == nil && resolvedRecipient != nil)
             transaction = try await api.createTransfer(
@@ -250,13 +282,26 @@ final class SendFlowModel {
                 resolutionId: beneficiary == nil ? resolvedRecipient?.resolutionId : nil,
                 amountMinor: preview.amountMinor,
                 description: trimmedNote.isEmpty ? nil : trimmedNote,
-                idempotencyKey: idempotencyKey
+                idempotencyKey: key
             )
+            resetIdempotencyKey()
             path.append(.receipt)
             await store.refreshAfterMovement()
             if usedDirectResolution {
                 await store.refreshBeneficiaries()
             }
+        } catch let apiError as APIError {
+            // Solo conservamos la clave de idempotencia ante errores ambiguos (red o 5xx).
+            // Ante rechazos definitivos (4xx o biometría), regeneramos para evitar 409 o errores cacheados.
+            switch apiError {
+            case .network, .decoding, .unknown:
+                break
+            case .server(let status, _, _, _) where status >= 500:
+                break
+            default:
+                resetIdempotencyKey()
+            }
+            errorMessage = apiError.userMessage
         } catch {
             errorMessage = error.userMessage
         }

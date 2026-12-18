@@ -10,7 +10,7 @@ export type Tier = 'basic' | 'full';
 
 export type CollectorLanguage = 'es' | 'pt';
 export type CollectorLinkStatus = 'unlinked' | 'pending_approval' | 'approved' | 'blocked';
-export type CollectorCollectionStatus = 'pending' | 'paid' | 'expired' | 'returned' | 'pending_settlement';
+export type CollectorCollectionStatus = 'pending' | 'paid' | 'expired' | 'returned' | 'pending_settlement' | 'canceled';
 export type CollectorEntityType = 'individual' | 'company';
 
 export interface BeneficialOwner {
@@ -630,6 +630,8 @@ export interface Transaction {
   beneficiaryId: string | null;
   quoteId: string | null;
   providerRef: string | null; // id de depósito / retiro en Coinsenda, o ref. del proveedor BRL
+  /** Subcuenta Bre-B de origen cuando una Empresa envía desde una subcuenta (para revertir spentMinor si Mono falla/reversa). */
+  sourceAccountId?: string | null;
   flagged: boolean; // marcado para cumplimiento (p. ej. depósito sobre límite)
   failureReason: string | null;
   createdAt: Date;

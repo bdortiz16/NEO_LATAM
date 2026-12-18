@@ -113,12 +113,19 @@ struct ReceiveView: View {
             .task {
                 await store.refreshBrebKey()
             }
-            .task(id: store.brebKey?.status) {
-                guard store.brebKey?.status == .pending else { return }
-                while !Task.isCancelled, store.brebKey?.status == .pending {
+            .task(id: "\(store.brebKey?.status.rawValue ?? "")-\(store.brebKey?.qrPayload == nil)") {
+                let needsPoll = store.brebKey?.status == .pending
+                    || (store.brebKey?.status == .active && (store.brebKey?.qrPayload ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                guard needsPoll else { return }
+                while !Task.isCancelled {
+                    let stillNeedsPoll = store.brebKey?.status == .pending
+                        || (store.brebKey?.status == .active && (store.brebKey?.qrPayload ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    guard stillNeedsPoll else { break }
                     try? await Task.sleep(for: .seconds(3))
                     guard !Task.isCancelled else { break }
-                    await store.refreshBrebKey()
+                    if !app.isPrivacyCoverVisible && !app.isLocked {
+                        await store.refreshBrebKey()
+                    }
                 }
             }
             .sensoryFeedback(.success, trigger: copied) { _, newValue in newValue }
@@ -139,7 +146,7 @@ struct ReceiveView: View {
                 guard !Task.isCancelled else { return }
                 await refreshPixQuote()
             }
-            .task(id: activePixOrder?.id) {
+            .task(id: "\(selectedTab.rawValue)-\(activePixOrder?.id ?? "")") {
                 guard selectedTab == .brl, let orderId = activePixOrder?.id else { return }
                 while !Task.isCancelled, selectedTab == .brl, activePixOrder?.id == orderId, activePixOrder?.status.isPending == true {
                     try? await Task.sleep(for: .seconds(3))
@@ -155,7 +162,7 @@ struct ReceiveView: View {
                 guard !Task.isCancelled else { return }
                 await refreshPeruQuote()
             }
-            .task(id: activePeruOrder?.id) {
+            .task(id: "\(selectedTab.rawValue)-\(activePeruOrder?.id ?? "")") {
                 guard selectedTab == .pen, let orderId = activePeruOrder?.id else { return }
                 while !Task.isCancelled, selectedTab == .pen, activePeruOrder?.id == orderId, activePeruOrder?.status.isPending == true {
                     try? await Task.sleep(for: .seconds(3))
@@ -306,6 +313,21 @@ struct ReceiveView: View {
                                 .strokeBorder(Color.black.opacity(0.06), lineWidth: 1)
                         )
                         .accessibilityLabel(Text("Código QR de tu llave Bre-B"))
+                } else if key.status != .blocked {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text("Generando QR Bre-B…")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(width: 210, height: 210)
+                    .padding(12)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(Color.black.opacity(0.06), lineWidth: 1)
+                    )
                 }
 
                 VStack(spacing: 6) {
@@ -587,7 +609,8 @@ struct ReceiveView: View {
     }
 
     private var isValidPixAmount: Bool {
-        (parsedPixBrlMinor ?? 0) >= 500
+        guard let minor = parsedPixBrlMinor else { return false }
+        return minor >= 500 && minor <= 100_000_000
     }
 
     @ViewBuilder
@@ -689,9 +712,15 @@ struct ReceiveView: View {
                                     .font(Theme.font(20, weight: .bold, relativeTo: .title3))
                                     .foregroundStyle(Theme.spruce)
                             } else if !pixAmountText.isEmpty && !isValidPixAmount {
-                                Text("Monto mínimo: R$ 5,00")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(Theme.negative)
+                                if let minor = parsedPixBrlMinor, minor > 100_000_000 {
+                                    Text("Monto máximo: R$ 1.000.000,00")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Theme.negative)
+                                } else {
+                                    Text("Monto mínimo: R$ 5,00")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Theme.negative)
+                                }
                             } else {
                                 Text("Ingresa un monto")
                                     .font(.subheadline)
@@ -1110,20 +1139,26 @@ struct ReceiveView: View {
     }
 
     private func refreshPixQuote() async {
-        guard let minor = parsedPixBrlMinor, minor >= 500 else {
+        guard let minor = parsedPixBrlMinor, minor >= 500, minor <= 100_000_000 else {
             pixQuote = nil
             return
         }
         isLoadingPixQuote = true
         defer { isLoadingPixQuote = false }
-        if let quote = try? await app.api.pixQuote(amountBrlMinor: minor) {
-            pixQuote = quote
+        do {
+            pixQuote = try await app.api.pixQuote(amountBrlMinor: minor)
+        } catch {
+            pixQuote = nil
         }
     }
 
     private func createPixOrder() async {
         guard let minor = parsedPixBrlMinor, minor >= 500 else {
             errorMessage = "El monto mínimo para recibir por PIX es R$ 5,00."
+            return
+        }
+        guard minor <= 100_000_000 else {
+            errorMessage = "El monto máximo por cobro PIX es R$ 1.000.000,00."
             return
         }
         isCreatingPixOrder = true
@@ -1187,10 +1222,23 @@ struct ReceiveView: View {
             withAnimation(.snappy) {
                 if let idx = pixOrders.firstIndex(where: { $0.id == canceled.id }) {
                     pixOrders[idx] = canceled
+                } else {
+                    pixOrders.insert(canceled, at: 0)
                 }
-                activePixOrder = nil
+                if canceled.status == .completed {
+                    pixPaidJustNow = canceled
+                    activePixOrder = nil
+                    createdCount += 1
+                } else if canceled.status == .processing {
+                    activePixOrder = canceled
+                } else {
+                    activePixOrder = nil
+                    deletedCount += 1
+                }
             }
-            deletedCount += 1
+            if canceled.status == .completed {
+                await store.refreshAfterMovement()
+            }
         } catch {
             errorMessage = error.userMessage
         }
@@ -1201,24 +1249,27 @@ struct ReceiveView: View {
             .folding(options: [.diacriticInsensitive, .widthInsensitive], locale: .current)
             .uppercased()
             .replacingOccurrences(of: "@", with: "")
-        let filtered = folded.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        var filtered = folded.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        if filtered.hasPrefix("XT") && filtered.count > 2 {
+            filtered = String(filtered.dropFirst(2))
+        }
         return String(filtered.prefix(12))
     }
 
     private static func brebQRImage(for key: BrebKey) -> UIImage? {
-        if let qr = key.qrPayload, !qr.isEmpty {
-            if qr.hasPrefix("data:image/"),
-               let commaIdx = qr.firstIndex(of: ",") {
-                let base64 = String(qr[qr.index(after: commaIdx)...])
-                if let data = Data(base64Encoded: base64), let img = UIImage(data: data) {
-                    return img
-                }
-            }
-            if let img = QRCodeGenerator.image(for: qr) {
-                return img
-            }
+        guard let qr = key.qrPayload?.trimmingCharacters(in: .whitespacesAndNewlines), !qr.isEmpty else {
+            return nil
         }
-        return QRCodeGenerator.image(for: key.alias)
+        if qr.hasPrefix("data:image/") {
+            guard let commaIdx = qr.firstIndex(of: ",") else { return nil }
+            let base64 = String(qr[qr.index(after: commaIdx)...])
+            guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
+                  let img = UIImage(data: data) else {
+                return nil
+            }
+            return img
+        }
+        return QRCodeGenerator.image(for: qr)
     }
 
     private func createKey() async {
@@ -1283,10 +1334,67 @@ struct ReceiveView: View {
 
     // MARK: - Perú (Culqi: Yape, Plin y Tarjeta → COP)
 
+    private static func parsePenMinor(_ raw: String) -> Int64? {
+        let cleaned = raw
+            .replacingOccurrences(of: "S/", with: "")
+            .replacingOccurrences(of: "s/", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        let normalized: String
+        if cleaned.contains(",") && cleaned.contains(".") {
+            if let lastComma = cleaned.lastIndex(of: ","),
+               let lastDot = cleaned.lastIndex(of: ".") {
+                if lastComma > lastDot {
+                    normalized = cleaned.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+                } else {
+                    normalized = cleaned.replacingOccurrences(of: ",", with: "")
+                }
+            } else {
+                normalized = cleaned
+            }
+        } else if cleaned.contains(",") {
+            let parts = cleaned.split(separator: ",", omittingEmptySubsequences: false)
+            if parts.count > 2 || (parts.count == 2 && parts[1].count == 3 && !parts[0].isEmpty && parts[0] != "0") {
+                normalized = cleaned.replacingOccurrences(of: ",", with: "")
+            } else {
+                normalized = cleaned.replacingOccurrences(of: ",", with: ".")
+            }
+        } else if cleaned.contains(".") {
+            let parts = cleaned.split(separator: ".", omittingEmptySubsequences: false)
+            if parts.count > 2 || (parts.count == 2 && parts[1].count == 3 && !parts[0].isEmpty && parts[0] != "0") {
+                normalized = cleaned.replacingOccurrences(of: ".", with: "")
+            } else {
+                normalized = cleaned
+            }
+        } else {
+            normalized = cleaned
+        }
+
+        let parts = normalized.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2 else { return nil }
+        let wholeStr = parts[0].isEmpty ? "0" : String(parts[0])
+        guard let whole = Int64(wholeStr), whole >= 0 else { return nil }
+
+        var cents: Int64 = 0
+        if parts.count == 2 {
+            let fracStr = String(parts[1].prefix(2))
+            if !fracStr.isEmpty {
+                guard let parsedFrac = Int64(fracStr), parsedFrac >= 0 else { return nil }
+                cents = fracStr.count == 1 ? parsedFrac * 10 : parsedFrac
+            }
+        }
+
+        let (majorMinor, overflow1) = whole.multipliedReportingOverflow(by: 100)
+        guard !overflow1 else { return nil }
+        let (total, overflow2) = majorMinor.addingReportingOverflow(cents)
+        guard !overflow2 else { return nil }
+        return total
+    }
+
     private var parsedPeruMinor: Int64 {
-        let cleaned = peruAmountText.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
-        guard let val = Double(cleaned), val > 0 else { return 0 }
-        return Int64((val * 100.0).rounded())
+        Self.parsePenMinor(peruAmountText) ?? 0
     }
 
     private var isValidPeruAmount: Bool {
@@ -1297,16 +1405,23 @@ struct ReceiveView: View {
     private var peruContent: some View {
         if !app.isKYCApproved {
             kycRequired
-        } else if let paid = peruPaidJustNow {
-            peruPaidSuccessCard(paid)
-        } else if let active = activePeruOrder {
-            peruActiveOrderCard(active)
+        } else if !peruOrdersLoaded {
+            ProgressView("Cargando Perú…")
+                .padding(.top, 80)
         } else {
-            peruCreateFormCard
-        }
+            VStack(spacing: 20) {
+                if let paid = peruPaidJustNow {
+                    peruPaidSuccessCard(paid)
+                } else if let active = activePeruOrder, active.status.isPending {
+                    peruActiveOrderCard(active)
+                } else {
+                    peruCreateFormCard
+                }
 
-        if !peruOrders.isEmpty {
-            peruRecentOrdersCard
+                if !peruOrders.isEmpty {
+                    peruRecentOrdersCard
+                }
+            }
         }
     }
 
@@ -1361,6 +1476,11 @@ struct ReceiveView: View {
 
                     TextField("Concepto (opcional, ej. Pago servicio)", text: $peruDescriptionText)
                         .font(.subheadline)
+                        .onChange(of: peruDescriptionText) { _, newValue in
+                            if newValue.count > 80 {
+                                peruDescriptionText = String(newValue.prefix(80))
+                            }
+                        }
                         .padding(10)
                         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
 
@@ -1517,27 +1637,29 @@ struct ReceiveView: View {
                     .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
-                .disabled(isRefreshingPeruOrder)
+                .disabled(isRefreshingPeruOrder || isCancelingPeruOrder)
 
-                Button(role: .destructive) {
-                    Task { await cancelPeruOrder(order) }
-                } label: {
-                    HStack(spacing: 6) {
-                        if isCancelingPeruOrder {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "xmark.circle")
+                if order.status == .open {
+                    Button(role: .destructive) {
+                        Task { await cancelPeruOrder(order) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isCancelingPeruOrder {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "xmark.circle")
+                            }
+                            Text("Cancelar")
                         }
-                        Text("Cancelar")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Theme.negative.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        .foregroundStyle(Theme.negative)
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Theme.negative.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                    .foregroundStyle(Theme.negative)
+                    .buttonStyle(.plain)
+                    .disabled(isCancelingPeruOrder || isRefreshingPeruOrder)
                 }
-                .buttonStyle(.plain)
-                .disabled(isCancelingPeruOrder)
             }
         }
     }
@@ -1567,6 +1689,7 @@ struct ReceiveView: View {
                         peruPaidJustNow = nil
                         activePeruOrder = nil
                     }
+                    Task { await refreshPeruQuote() }
                 }
             }
             .padding(.vertical, 8)
@@ -1592,7 +1715,10 @@ struct ReceiveView: View {
                 ForEach(peruOrders.prefix(8)) { ord in
                     Button {
                         if ord.status.isPending {
-                            withAnimation(.snappy) { activePeruOrder = ord }
+                            withAnimation(.snappy) {
+                                peruPaidJustNow = nil
+                                activePeruOrder = ord
+                            }
                         }
                     } label: {
                         HStack {
@@ -1615,6 +1741,7 @@ struct ReceiveView: View {
                         .padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
+                    .disabled(!ord.status.isPending)
                 }
             }
         }
@@ -1635,7 +1762,7 @@ struct ReceiveView: View {
         do {
             peruQuote = try await app.api.peruQuote(amountPenMinor: parsedPeruMinor)
         } catch {
-            // Silencioso mientras edita
+            peruQuote = nil
         }
     }
 
@@ -1664,7 +1791,9 @@ struct ReceiveView: View {
                 await store.refreshAfterMovement()
             }
         } catch {
-            if !peruOrdersLoaded { errorMessage = error.userMessage }
+            let wasFirstLoad = !peruOrdersLoaded
+            peruOrdersLoaded = true
+            if wasFirstLoad && selectedTab == .pen { errorMessage = error.userMessage }
         }
     }
 
@@ -1674,7 +1803,7 @@ struct ReceiveView: View {
         errorMessage = nil
         defer { isCreatingPeruOrder = false }
         do {
-            let desc = peruDescriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let desc = String(peruDescriptionText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
             let created = try await app.api.createPeruOrder(
                 amountPenMinor: parsedPeruMinor,
                 description: desc.isEmpty ? nil : desc,
@@ -1727,9 +1856,13 @@ struct ReceiveView: View {
                 peruOrders[idx] = updated
             }
             withAnimation(.snappy) {
-                activePeruOrder = nil
                 if updated.status == .completed {
                     peruPaidJustNow = updated
+                    activePeruOrder = nil
+                } else if updated.status == .processing {
+                    activePeruOrder = updated
+                } else {
+                    activePeruOrder = nil
                 }
             }
             if updated.status == .completed {
@@ -1865,7 +1998,7 @@ private struct ChangeBrebKeySheet: View {
                 )
 
                 if !normalized.isEmpty {
-                    Text(verbatim: "Tu nueva llave incluirá @XT + \(normalized)")
+                    Text(verbatim: "Tu nueva llave quedará así: @XT\(normalized)")
                         .font(.caption)
                         .foregroundStyle(Theme.spruce)
                         .padding(.horizontal, 4)

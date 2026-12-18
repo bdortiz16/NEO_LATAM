@@ -26,6 +26,23 @@ import type { LedgerService } from './ledger.js';
 
 const sha256Hex = (s: string) => createHash('sha256').update(s).digest('hex');
 
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('business_mono_timeout')), ms);
+    timer.unref?.();
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 const ALLOWED_DOC_MIMES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -356,6 +373,32 @@ export class BusinessService {
     return this.presentKey(k);
   }
 
+  private async ensurePrimaryMonoQr(k: BrebKey): Promise<void> {
+    if ((k.purpose ?? 'primary') !== 'primary' || k.provider !== 'mono' || k.status !== 'active' || !k.providerKeyId) return;
+    if (!this.d.mono?.listCollectionQrs || !this.d.mono?.createCollectionQr) return;
+    try {
+      const existing = await withTimeout(this.d.mono.listCollectionQrs(k.providerKeyId), 3_000);
+      if (existing.length > 0) {
+        const firstImg = existing.find((q) => Boolean(q.imageDataUrl))?.imageDataUrl ?? null;
+        if (firstImg && !k.qrPayload) {
+          k.qrPayload = firstImg;
+          await this.d.repos.brebKeys.update(k).catch(() => undefined);
+        }
+        return;
+      }
+      const created = await withTimeout(
+        this.d.mono.createCollectionQr(k.providerKeyId, { usageMode: 'multiple_use' }),
+        3_000,
+      );
+      if (created.imageDataUrl && !k.qrPayload) {
+        k.qrPayload = created.imageDataUrl;
+        await this.d.repos.brebKeys.update(k).catch(() => undefined);
+      }
+    } catch {
+      // Mejor esfuerzo: si Mono tarda, se reintenta en listQrs o el siguiente refresh.
+    }
+  }
+
   private async refreshKey(k: BrebKey): Promise<void> {
     if (!this.d.mono?.getCollection) return;
     const col = await this.d.mono.getCollection(k.providerKeyId);
@@ -384,6 +427,9 @@ export class BusinessService {
       dirty = true;
     }
     if (dirty) await this.d.repos.brebKeys.update(k);
+    if (k.status === 'active' && (k.purpose ?? 'primary') === 'primary' && !k.qrPayload) {
+      await this.ensurePrimaryMonoQr(k);
+    }
   }
 
   async createKey(user: User, input: { kind: BusinessKeyKind; value: string }): Promise<BusinessKeyView> {
@@ -424,6 +470,9 @@ export class BusinessService {
       createdAt: now,
     };
     await this.d.repos.brebKeys.create(key);
+    if (key.status === 'active') {
+      await this.ensurePrimaryMonoQr(key);
+    }
     this.d.logger.info({ userId: user.id, collectionId: col.collectionId, suffix, state: col.state }, 'business breb key created');
     return this.presentKey(key);
   }
@@ -476,10 +525,13 @@ export class BusinessService {
       this.d.logger.warn({ collectionId: evt.collectionId, eventName: evt.eventName }, 'collection webhook for unknown key');
       return;
     }
-    if (key.status === 'pending' || evt.eventName.endsWith('.paid') || evt.eventName.endsWith('.ready')) {
+    const eventLower = evt.eventName.toLowerCase();
+    if (key.status === 'pending' || eventLower.endsWith('.paid') || eventLower.endsWith('.ready')) {
       await this.refreshKey(key).catch(() => undefined);
     }
-    if (evt.eventName.includes('attempt') || evt.eventName.endsWith('.paid') || evt.eventName.endsWith('.updated')) {
+    const isIgnoredLifecycle =
+      !eventLower.includes('attempt') && (eventLower.endsWith('.created') || eventLower.endsWith('.deleted'));
+    if (!isIgnoredLifecycle) {
       const r = await this.deposits.syncMonoCollection(evt.collectionId);
       if (r.credited > 0) this.d.logger.info({ collectionId: evt.collectionId, ...r }, 'collection payments credited');
     }
@@ -994,7 +1046,23 @@ export class BusinessService {
     this.requireBusiness(user);
     const k = await this.monoKeyRecord(user.id);
     if (!k || !this.d.mono?.listCollectionQrs) return [];
-    const list = await this.d.mono.listCollectionQrs(k.providerKeyId);
+    if (k.status === 'pending') await this.refreshKey(k).catch(() => undefined);
+    let list = await this.d.mono.listCollectionQrs(k.providerKeyId);
+    if (list.length === 0 && k.status === 'active' && this.d.mono.createCollectionQr) {
+      try {
+        const created = await withTimeout(
+          this.d.mono.createCollectionQr(k.providerKeyId, { usageMode: 'multiple_use' }),
+          3_000,
+        );
+        if (created.imageDataUrl && !k.qrPayload) {
+          k.qrPayload = created.imageDataUrl;
+          await this.d.repos.brebKeys.update(k).catch(() => undefined);
+        }
+        list = [created];
+      } catch (err) {
+        this.d.logger.warn({ err, collectionId: k.providerKeyId }, 'auto createCollectionQr failed in listQrs');
+      }
+    }
     return list.map((q) => ({
       id: q.id,
       state: q.state,
@@ -1419,13 +1487,13 @@ export class BusinessService {
       }
     }
 
-    const otp = await this.auth.consumeEmailCode(input.otpId, input.code, 'login_step_up');
-    if (otp.userId !== user.id) throw new AppError('OTP_INVALID', 'Código de autorización inválido.');
-
     const wallet = await this.ledger.wallet(user.id, 'COP');
     if (wallet.availableMinor < totalDebit) {
       throw new AppError('INSUFFICIENT_FUNDS', 'Saldo disponible insuficiente en COP.');
     }
+
+    const otp = await this.auth.consumeEmailCode(input.otpId, input.code, 'login_step_up');
+    if (otp.userId !== user.id) throw new AppError('OTP_INVALID', 'Código de autorización inválido.');
 
     const now = this.d.clock.now();
     const txn: Transaction = {
@@ -1446,6 +1514,7 @@ export class BusinessService {
       beneficiaryId: null,
       quoteId: null,
       providerRef: null,
+      sourceAccountId: sourceAccount?.id ?? null,
       flagged: false,
       failureReason: null,
       createdAt: now,
@@ -1476,6 +1545,14 @@ export class BusinessService {
           provider: 'mono',
           code: res.rejectionCode ?? null,
         });
+      }
+      if (res.state === 'failed' || res.state === 'canceled') {
+        await this.ledger.releaseHold(user.id, 'COP', totalDebit, txn.id);
+        txn.status = 'failed';
+        txn.failureReason = res.rejectionReason ?? `mono_${res.state}`;
+        txn.updatedAt = this.d.clock.now();
+        await this.d.repos.transactions.update(txn);
+        return this.presentPayment(txn);
       }
       if (res.state === 'successful') {
         await this.ledger.settleHold(user.id, 'COP', input.amountMinor, feeMinor, txn.id);

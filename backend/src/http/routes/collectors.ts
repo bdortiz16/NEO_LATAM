@@ -205,7 +205,7 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
   app.post('/collectors/collections/pix', collectorOnly, async (req) => {
     const body = parse(
       z.object({
-        amountBrlMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+        amountBrlMinor: z.number().int().positive().max(100_000_000),
         idempotencyKey: z.string().trim().min(6).max(128).optional(),
       }),
       req.body,
@@ -220,6 +220,11 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
   app.get('/collectors/collections/:id', collectorOnly, async (req) => {
     const { id } = parse(IdParam, req.params);
     return services.collectors.getCollectorCollection(await h.currentUser(req), id);
+  });
+
+  app.delete('/collectors/collections/:id', collectorOnly, async (req) => {
+    const { id } = parse(IdParam, req.params);
+    return services.collectors.cancelCollectorCollection(await h.currentUser(req), id);
   });
 
   // ── Gestión de Código de Empresa y Recaudadores (exclusivo Empresa) ──
@@ -277,7 +282,7 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
       z.object({
         collectorId: z.string().trim().min(1).max(64).optional(),
         country: z.enum(['BR', 'PE', 'CL', 'MX']).optional(),
-        status: z.enum(['pending', 'paid', 'expired', 'returned', 'pending_settlement']).optional(),
+        status: z.enum(['pending', 'paid', 'expired', 'returned', 'pending_settlement', 'canceled']).optional(),
         from: z.string().trim().optional(),
         to: z.string().trim().optional(),
       }),
@@ -296,7 +301,7 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
       z.object({
         collectorId: z.string().trim().min(1).max(64).optional(),
         country: z.enum(['BR', 'PE', 'CL', 'MX']).optional(),
-        status: z.enum(['pending', 'paid', 'expired', 'returned', 'pending_settlement']).optional(),
+        status: z.enum(['pending', 'paid', 'expired', 'returned', 'pending_settlement', 'canceled']).optional(),
         from: z.string().trim().optional(),
         to: z.string().trim().optional(),
       }),
@@ -316,7 +321,7 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
   app.post('/business/dispersions', businessOnly, async (req) => {
     const body = parse(
       z.object({
-        destinationAccount: z.string().trim().min(4).max(120),
+        destinationAccount: z.string().trim().min(3).max(120),
         destinationHolderName: z.string().trim().min(2).max(120),
         amountCopMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
         reference: z.string().trim().max(140).optional(),
@@ -324,7 +329,10 @@ export function registerCollectorRoutes(app: FastifyInstance, { services }: Cont
         rail: z.enum(['breb', 'ach']).optional(),
         destinationBank: z.string().trim().max(80).optional(),
         destinationAccountType: z.enum(['savings', 'checking']).optional(),
-        destinationDocumentType: z.enum(['CC', 'CE', 'NIT', 'PA']).optional(),
+        destinationDocumentType: z.preprocess(
+          (v) => (typeof v === 'string' && v.trim() ? v.trim().toUpperCase() : undefined),
+          z.enum(['CC', 'CE', 'NIT', 'PA', 'TI', 'PPT']).optional(),
+        ),
         destinationDocumentNumber: z.string().trim().max(30).optional(),
       }),
       req.body,

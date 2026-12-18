@@ -161,17 +161,21 @@ export class KycService {
     let changed = false;
     // `nameChanged` = cambio material (no solo mayúsculas/tildes): obliga a re-crear el cardholder.
     let nameChanged = false;
-    const first = toTitleCaseName(profile.firstName);
-    const last = toTitleCaseName(profile.lastName);
-    if (first && first !== user.firstName) {
-      changed = true;
-      nameChanged = nameChanged || !sameName(first, user.firstName);
-      user.firstName = first;
-    }
-    if (last && last !== user.lastName) {
-      changed = true;
-      nameChanged = nameChanged || !sameName(last, user.lastName);
-      user.lastName = last;
+    const isCorporate =
+      user.accountType === 'business' || Boolean(user.business) || user.collector?.entityType === 'company';
+    if (!isCorporate) {
+      const first = toTitleCaseName(profile.firstName);
+      const last = toTitleCaseName(profile.lastName);
+      if (first && first !== user.firstName) {
+        changed = true;
+        nameChanged = nameChanged || !sameName(first, user.firstName);
+        user.firstName = first;
+      }
+      if (last && last !== user.lastName) {
+        changed = true;
+        nameChanged = nameChanged || !sameName(last, user.lastName);
+        user.lastName = last;
+      }
     }
     return {
       changed,

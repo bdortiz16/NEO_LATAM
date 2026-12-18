@@ -321,6 +321,7 @@ export class TransferService {
       if (txn.status === 'completed') {
         await this.ledger.reverseTransaction(txn.id);
         await this.limits.voidFor(txn.id);
+        await this.refundSourceAccountSpent(txn);
         txn.status = 'reversed';
         txn.failureReason = reason ?? 'mono_reversed';
         txn.updatedAt = now;
@@ -345,6 +346,7 @@ export class TransferService {
         await this.ledger.hold(txn.userId, txn.currency, total, txn.id);
         await this.ledger.settleHold(txn.userId, txn.currency, txn.amountMinor, txn.feeMinor, txn.id);
         await this.limits.record(txn.userId, 'transfer_out', txn.amountMinor, txn.id);
+        await this.chargeSourceAccountSpent(txn);
 
         txn.status = 'completed';
         txn.failureReason = reason ? `reapplied:${reason}` : null;
@@ -513,9 +515,29 @@ export class TransferService {
     return { ok: true, kind: 'outgoing_transfer', matched: true };
   }
 
+  private async refundSourceAccountSpent(txn: Transaction): Promise<void> {
+    if (!txn.sourceAccountId) return;
+    const sourceAccount = await this.d.repos.brebKeys.byId(txn.sourceAccountId);
+    if (!sourceAccount) return;
+    const total = txn.amountMinor + txn.feeMinor;
+    const prev = sourceAccount.spentMinor ?? 0n;
+    sourceAccount.spentMinor = prev > total ? prev - total : 0n;
+    await this.d.repos.brebKeys.update(sourceAccount);
+  }
+
+  private async chargeSourceAccountSpent(txn: Transaction): Promise<void> {
+    if (!txn.sourceAccountId) return;
+    const sourceAccount = await this.d.repos.brebKeys.byId(txn.sourceAccountId);
+    if (!sourceAccount) return;
+    const total = txn.amountMinor + txn.feeMinor;
+    sourceAccount.spentMinor = (sourceAccount.spentMinor ?? 0n) + total;
+    await this.d.repos.brebKeys.update(sourceAccount);
+  }
+
   private async fail(txn: Transaction, reason: string): Promise<void> {
     await this.ledger.releaseHold(txn.userId, txn.currency, txn.amountMinor + txn.feeMinor, txn.id);
     await this.limits.voidFor(txn.id);
+    await this.refundSourceAccountSpent(txn);
     txn.status = 'failed';
     txn.failureReason = reason;
     txn.updatedAt = this.d.clock.now();

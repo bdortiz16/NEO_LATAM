@@ -462,10 +462,10 @@ export class PixService {
   /**
    * Conciliación en segundo plano: consulta a Ia2Pay las órdenes pendientes aunque el cliente haya cerrado la app
    * (y aunque el webhook no llegue). Al acreditar se publica `transaction.created` → push al dispositivo.
-   * Prioriza órdenes abiertas/en proceso sobre canceladas y usa round-robin por menos recientemente revisada
-   * para evitar inanición cuando existen múltiples órdenes en la última hora.
+   * Si recibe `prefetched` (lote de `listOrders`), concilia TODAS las órdenes presentes sin llamadas extra y
+   * solo hace fallback individual (`getOrder`) para hasta 2 órdenes/ciclo fuera de la ventana de las últimas 50.
    */
-  async reconcilePendingOrders(maxChecks = 6): Promise<number> {
+  async reconcilePendingOrders(maxChecks = 6, prefetched?: Map<string, Ia2PayOrder>): Promise<number> {
     if (!this.d.ia2pay) return 0;
     const nowMs = this.d.clock.now().getTime();
     const all = await this.d.repos.pixOrders.listAll();
@@ -477,10 +477,27 @@ export class PixService {
         if (pa !== pb) return pa - pb;
         return (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0);
       });
+    const lookupPrefetched = (o: PixOrder): Ia2PayOrder | undefined =>
+      prefetched?.get(o.providerOrderId) ?? (o.idempotencyKey ? prefetched?.get(o.idempotencyKey) : undefined);
+
+    const networkLimit = prefetched ? Math.min(maxChecks, 2) : maxChecks;
     let credited = 0;
     let checks = 0;
     for (const o of pending) {
-      if (checks >= maxChecks) break;
+      const remote = lookupPrefetched(o);
+      if (remote) {
+        this.lastBackgroundCheck.set(o.id, nowMs);
+        try {
+          const prevStatus = o.status;
+          const synced = await this.syncIa2PayOrder(o, remote);
+          if (synced.status === 'completed' && prevStatus !== 'completed') credited += 1;
+        } catch (err) {
+          this.d.logger.warn({ pixOrderId: o.id, err: (err as Error).message }, 'ia2pay background reconcile (batch) failed');
+        }
+        continue;
+      }
+
+      if (checks >= networkLimit) continue;
       const ageMs = nowMs - o.createdAt.getTime();
       const minGap =
         o.status === 'canceled'
@@ -494,14 +511,15 @@ export class PixService {
       this.lastBackgroundCheck.set(o.id, nowMs);
       checks += 1;
       try {
+        const prevStatus = o.status;
         const synced = await this.syncIa2PayOrder(o);
-        if (synced.status === 'completed' && o.status !== 'completed') credited += 1;
+        if (synced.status === 'completed' && prevStatus !== 'completed') credited += 1;
       } catch (err) {
         this.d.logger.warn({ pixOrderId: o.id, err: (err as Error).message }, 'ia2pay background reconcile failed');
       }
     }
 
-    // Backfill en segundo plano de payers[] / transaction_hash para órdenes recién completadas (máx. 2 por ciclo, nunca reacredita).
+    // Backfill en segundo plano de payers[] / transaction_hash para órdenes recién completadas (máx. 2 llamadas de red por ciclo, nunca reacredita).
     let backfillChecks = 0;
     const needsMeta = all
       .filter(
@@ -514,7 +532,13 @@ export class PixService {
       )
       .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
     for (const o of needsMeta) {
-      if (backfillChecks >= 2 || checks >= maxChecks + 2) break;
+      const remote = lookupPrefetched(o);
+      if (remote) {
+        this.lastBackgroundCheck.set(o.id, nowMs);
+        await this.syncIa2PayOrder(o, remote).catch(() => undefined);
+        continue;
+      }
+      if (backfillChecks >= 2 || checks >= networkLimit + 2) continue;
       if (nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) < 30_000) continue;
       this.lastBackgroundCheck.set(o.id, nowMs);
       backfillChecks += 1;
@@ -601,9 +625,9 @@ export class PixService {
   }
 
   /** Consulta Ia2Pay como fuente de verdad y acredita COP al usuario si la orden ya fue pagada. */
-  async syncIa2PayOrder(order: PixOrder): Promise<PixOrder> {
-    if (!this.d.ia2pay) return order;
-    const remote = await this.d.ia2pay.getOrder(order.providerOrderId);
+  async syncIa2PayOrder(order: PixOrder, prefetchedRemote?: Ia2PayOrder | null): Promise<PixOrder> {
+    if (!this.d.ia2pay && !prefetchedRemote) return order;
+    const remote = prefetchedRemote ?? (await this.d.ia2pay!.getOrder(order.providerOrderId));
     if (!remote) return order;
     const nextStatus = normalizeIa2PayOrderStatus(remote.status);
     if (nextStatus !== order.status) {

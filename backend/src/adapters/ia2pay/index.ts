@@ -44,6 +44,7 @@ export interface Ia2PayGateway {
     coin?: 'USDT';
   }): Promise<Ia2PayOrder>;
   getOrder(orderId: string): Promise<Ia2PayOrder | null>;
+  listOrders?(page?: number, limit?: number): Promise<Ia2PayOrder[]>;
   cancelOrder(orderId: string): Promise<Ia2PayOrder | null>;
 }
 
@@ -294,6 +295,28 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
     return LiveIa2PayGateway.toOrder(data as Record<string, unknown>);
   }
 
+  async listOrders(page = 1, limit = 50): Promise<Ia2PayOrder[]> {
+    const query = new URLSearchParams({
+      page: String(Math.max(1, Math.floor(page))),
+      limit: String(Math.min(100, Math.max(1, Math.floor(limit)))),
+    }).toString();
+    const { data } = await this.request('GET', '/orders', { query });
+    const root = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+    const inner = (root.data && typeof root.data === 'object' ? root.data : root) as Record<string, unknown>;
+    const rawList = Array.isArray(inner.orders)
+      ? inner.orders
+      : Array.isArray(root.orders)
+        ? root.orders
+        : Array.isArray(root.data)
+          ? root.data
+          : Array.isArray(data)
+            ? data
+            : [];
+    return rawList
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => LiveIa2PayGateway.toOrder(item));
+  }
+
   async cancelOrder(orderId: string): Promise<Ia2PayOrder | null> {
     const { status, data } = await this.request('DELETE', `/orders/${encodeURIComponent(orderId)}`, { allowNotFound: true });
     if (status === 404 || !data || typeof data !== 'object') return null;
@@ -349,6 +372,15 @@ export class MockIa2PayGateway implements Ia2PayGateway {
   async getOrder(orderId: string): Promise<Ia2PayOrder | null> {
     const o = this.orders.get(orderId);
     return o ? { ...o, payers: [...o.payers] } : null;
+  }
+
+  async listOrders(page = 1, limit = 50): Promise<Ia2PayOrder[]> {
+    const p = Math.max(1, Math.floor(page));
+    const l = Math.max(1, Math.floor(limit));
+    return [...this.orders.values()]
+      .reverse()
+      .slice((p - 1) * l, p * l)
+      .map((o) => ({ ...o, payers: [...o.payers] }));
   }
 
   async cancelOrder(orderId: string): Promise<Ia2PayOrder | null> {

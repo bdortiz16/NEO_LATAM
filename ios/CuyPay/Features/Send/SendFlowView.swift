@@ -164,27 +164,35 @@ private struct BeneficiaryPickerView: View {
                     }
                     .listRowBackground(Color.clear)
 
-                    Section("Tus beneficiarios") {
-                        ForEach(filtered) { beneficiary in
-                            Button {
-                                model.select(beneficiary)
-                            } label: {
-                                BeneficiaryRow(beneficiary: beneficiary)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(beneficiary.status != .active)
-                            .opacity(beneficiary.status == .active ? 1 : 0.55)
+                    if store.beneficiaries.isEmpty && !model.isResolvingRecipient {
+                        Section {
+                            ContentUnavailableView(
+                                "Aún no tienes beneficiarios",
+                                systemImage: "person.2",
+                                description: Text("Escanea el QR de un cliente o comercio, escribe su llave arriba o inscribe un contacto.")
+                            )
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
                         }
+                        .listRowBackground(Color.clear)
+                    } else {
+                        Section("Tus beneficiarios") {
+                            ForEach(filtered) { beneficiary in
+                                Button {
+                                    model.select(beneficiary)
+                                } label: {
+                                    BeneficiaryRow(beneficiary: beneficiary)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(beneficiary.status != .active)
+                                .opacity(beneficiary.status == .active ? 1 : 0.55)
+                            }
+                        }
+                        .listRowBackground(Rectangle().fill(.thinMaterial))
                     }
-                    .listRowBackground(Rectangle().fill(.thinMaterial))
                 }
                 .scrollContentBackground(.hidden)
                 .searchable(text: $query, prompt: Text("Buscar beneficiario"))
-                .overlay {
-                    if store.beneficiaries.isEmpty && !model.isResolvingRecipient {
-                        ContentUnavailableView("Aún no tienes beneficiarios", systemImage: "person.2", description: Text("Escanea el QR de un cliente o comercio, escribe su llave arriba o inscribe un contacto."))
-                    }
-                }
             }
 
             if model.isResolvingRecipient {
@@ -411,6 +419,11 @@ private struct SendReviewView: View {
                         }
 
                         TextField(model.recipientIsMerchant ? "Referencia o factura (opcional)" : "Descripción (opcional)", text: $model.note)
+                            .onChange(of: model.note) { _, newValue in
+                                if newValue.count > 140 {
+                                    model.note = String(newValue.prefix(140))
+                                }
+                            }
                             .formFieldStyle()
 
                         if let error = model.errorMessage {

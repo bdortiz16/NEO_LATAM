@@ -886,6 +886,9 @@ struct WalletTransaction: Codable, Hashable, Sendable, Identifiable {
     var subtitle: String?
     var conversion: ConversionDetail?
     var createdAt: Date
+    var description: String? = nil
+    var failureReason: String? = nil
+    var providerRef: String? = nil
 
     var amount: Money { Money(minorUnits: amountMinor, currency: currency) }
     var fee: Money { Money(minorUnits: feeMinor, currency: currency) }
@@ -1479,6 +1482,11 @@ struct CollectorMeResponse: Codable, Hashable, Sendable {
     var isUsPerson: Bool?
     var beneficialOwnersCount: Int?
     var permissions: CollectorPermissions
+    var providers: CollectorProvidersInfo? = nil
+}
+
+struct CollectorProvidersInfo: Codable, Hashable, Sendable {
+    var brlCollectionProvider: String? = nil
 }
 
 struct RegisterCollectorRequest: Encodable, Sendable {
@@ -1726,12 +1734,74 @@ struct BusinessBalanceDTO: Codable, Hashable, Sendable {
     var heldInt64: Int64 { Int64(heldMinor) ?? 0 }
 }
 
+struct BusinessTransferFeeRule: Codable, Hashable, Sendable {
+    var mode: String
+    var fixedMinor: Int64
+    var percentBps: Int
+    var minFeeMinor: Int64
+    var maxFeeMinor: Int64?
+
+    func fee(for amountMinor: Int64) -> Int64 {
+        guard amountMinor > 0, mode != "none" else { return 0 }
+        if mode == "fixed" {
+            return max(0, fixedMinor)
+        }
+        if mode == "percent" {
+            let bps = Int64(max(0, percentBps))
+            let (hi, lo) = amountMinor.multipliedFullWidth(by: bps)
+            let (sumLo, carry) = lo.addingReportingOverflow(5_000)
+            let (sumHi, hiOverflow) = hi.addingReportingOverflow(carry ? 1 : 0)
+            var calculated: Int64
+            if !hiOverflow && sumHi >= 0 && sumHi < 5_000 {
+                calculated = Int64(10_000).dividingFullWidth((high: sumHi, low: sumLo)).quotient
+            } else {
+                let fallback = (Double(amountMinor) * Double(bps) / 10_000.0).rounded()
+                calculated = fallback >= Double(Int64.max) ? Int64.max : Int64(max(0, fallback))
+            }
+            let minFee = max(0, minFeeMinor)
+            if calculated < minFee { calculated = minFee }
+            if let maxFeeMinor {
+                let maxFee = max(0, maxFeeMinor)
+                if calculated > maxFee { calculated = maxFee }
+            }
+            return calculated
+        }
+        return 0
+    }
+
+    func maxSendable(from availableMinor: Int64) -> Int64 {
+        guard availableMinor > 0 else { return 0 }
+        if mode == "none" { return availableMinor }
+        if mode == "fixed" {
+            return max(0, availableMinor - max(0, fixedMinor))
+        }
+        if mode == "percent" {
+            var lo: Int64 = 0
+            var hi: Int64 = availableMinor
+            while lo < hi {
+                let diff = hi - lo
+                let mid = lo + (diff >> 1) + (diff & 1)
+                let f = fee(for: mid)
+                let (total, overflow) = mid.addingReportingOverflow(f)
+                if !overflow && total <= availableMinor {
+                    lo = mid
+                } else {
+                    hi = mid - 1
+                }
+            }
+            return lo
+        }
+        return availableMinor
+    }
+}
+
 struct BusinessOverviewResponse: Codable, Hashable, Sendable {
     var business: BusinessProfileDTO
     var balance: BusinessBalanceDTO
     var recaudoBalance: BusinessBalanceDTO?
     /// Llave Bre-B principal de la empresa (nil si aún no la creó).
     var key: BusinessKeyDTO?
+    var transferFeeRule: BusinessTransferFeeRule? = nil
 }
 
 struct BusinessKeyDTO: Codable, Hashable, Sendable {
@@ -1749,10 +1819,63 @@ struct BusinessQrDTO: Codable, Hashable, Sendable, Identifiable {
     var imageDataUrl: String?
     var expiresAt: String?
     var label: String?
+
+    init(
+        id: String,
+        state: String = "active",
+        usageMode: String = "multiple_use",
+        amountMinor: String? = nil,
+        imageDataUrl: String? = nil,
+        expiresAt: String? = nil,
+        label: String? = nil
+    ) {
+        self.id = id
+        self.state = state
+        self.usageMode = usageMode
+        self.amountMinor = amountMinor
+        self.imageDataUrl = imageDataUrl
+        self.expiresAt = expiresAt
+        self.label = label
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, state, usageMode, amountMinor, imageDataUrl, expiresAt, label
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "active"
+        usageMode = try c.decodeIfPresent(String.self, forKey: .usageMode) ?? "multiple_use"
+        amountMinor = try c.decodeIfPresent(String.self, forKey: .amountMinor)
+        imageDataUrl = try c.decodeIfPresent(String.self, forKey: .imageDataUrl)
+        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+    }
 }
 
 struct BusinessQrsResponse: Codable, Hashable, Sendable {
     var items: [BusinessQrDTO]
+}
+
+struct BusinessPaymentItem: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var type: String?
+    var direction: String?
+    var payerName: String
+    var subtitle: String?
+    var amountMinor: String
+    var currency: String
+    var status: String
+    var flagged: Bool?
+    var providerRef: String?
+    var createdAt: Date
+
+    var amountInt64: Int64 { Int64(amountMinor) ?? 0 }
+}
+
+struct BusinessPaymentsResponse: Codable, Hashable, Sendable {
+    var items: [BusinessPaymentItem]
 }
 
 struct CreateBusinessKeyRequest: Encodable, Sendable {
@@ -1801,6 +1924,25 @@ struct BusinessCollectorsResponse: Codable, Hashable, Sendable {
 struct BusinessCollectorLimitsRequest: Encodable, Sendable {
     var limitPerCollectionMinor: Int64?
     var limitDailyMinor: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case limitPerCollectionMinor
+        case limitDailyMinor
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if let limitPerCollectionMinor {
+            try c.encode(limitPerCollectionMinor, forKey: .limitPerCollectionMinor)
+        } else {
+            try c.encodeNil(forKey: .limitPerCollectionMinor)
+        }
+        if let limitDailyMinor {
+            try c.encode(limitDailyMinor, forKey: .limitDailyMinor)
+        } else {
+            try c.encodeNil(forKey: .limitDailyMinor)
+        }
+    }
 }
 
 struct BusinessCollectorBlockRequest: Encodable, Sendable {
@@ -1890,6 +2032,52 @@ struct BusinessAccountItem: Codable, Hashable, Sendable, Identifiable {
     var status: String
     var balanceMinor: String?
     var usageMode: String?
+
+    init(
+        id: String,
+        label: String? = nil,
+        alias: String? = nil,
+        key: String? = nil,
+        status: String = "active",
+        balanceMinor: String? = nil,
+        usageMode: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.alias = alias
+        self.key = key
+        self.status = status
+        self.balanceMinor = balanceMinor
+        self.usageMode = usageMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, alias, key, status, state, balanceMinor, usageMode
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        alias = try c.decodeIfPresent(String.self, forKey: .alias)
+        key = try c.decodeIfPresent(String.self, forKey: .key)
+        status = try c.decodeIfPresent(String.self, forKey: .state)
+            ?? c.decodeIfPresent(String.self, forKey: .status)
+            ?? "active"
+        balanceMinor = try c.decodeIfPresent(String.self, forKey: .balanceMinor)
+        usageMode = try c.decodeIfPresent(String.self, forKey: .usageMode)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(label, forKey: .label)
+        try c.encodeIfPresent(alias, forKey: .alias)
+        try c.encodeIfPresent(key, forKey: .key)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(balanceMinor, forKey: .balanceMinor)
+        try c.encodeIfPresent(usageMode, forKey: .usageMode)
+    }
 }
 
 struct BusinessAccountsResponse: Codable, Hashable, Sendable {
@@ -1909,6 +2097,51 @@ struct BusinessCardItem: Codable, Hashable, Sendable, Identifiable {
     var lastFour: String?
     var status: String
     var balanceMinor: String?
+
+    init(
+        id: String,
+        label: String? = nil,
+        recipientName: String? = nil,
+        holderName: String? = nil,
+        lastFour: String? = nil,
+        status: String = "active",
+        balanceMinor: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.recipientName = recipientName
+        self.holderName = holderName
+        self.lastFour = lastFour
+        self.status = status
+        self.balanceMinor = balanceMinor
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, recipientName, holderName, lastFour, status, balanceMinor, allocatedMinor
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        recipientName = try c.decodeIfPresent(String.self, forKey: .recipientName)
+        holderName = try c.decodeIfPresent(String.self, forKey: .holderName)
+        lastFour = try c.decodeIfPresent(String.self, forKey: .lastFour)
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "active"
+        balanceMinor = try c.decodeIfPresent(String.self, forKey: .balanceMinor)
+            ?? c.decodeIfPresent(String.self, forKey: .allocatedMinor)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(label, forKey: .label)
+        try c.encodeIfPresent(recipientName, forKey: .recipientName)
+        try c.encodeIfPresent(holderName, forKey: .holderName)
+        try c.encodeIfPresent(lastFour, forKey: .lastFour)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(balanceMinor, forKey: .balanceMinor)
+    }
 }
 
 struct BusinessCardsResponse: Codable, Hashable, Sendable {

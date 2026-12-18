@@ -13,6 +13,7 @@ struct BusinessSendWizardView: View {
     let principalAvailableMinor: Int64
     let dispersorAvailableMinor: Int64
     var initialAccount: Account? = nil
+    var transferFeeRule: BusinessTransferFeeRule? = nil
     let onFinished: () -> Void
     let onClose: () -> Void
 
@@ -98,19 +99,37 @@ struct BusinessSendWizardView: View {
         Int64(amountText.filter(\.isNumber)) ?? 0
     }
 
-    private var amountMinor: Int64 { amountCop * 100 }
+    private var amountMinor: Int64 {
+        let (result, overflow) = amountCop.multipliedReportingOverflow(by: 100)
+        return overflow ? Int64.max : result
+    }
+
+    private var feeMinor: Int64 {
+        guard amountCop > 0, amountMinor < Int64.max else { return 0 }
+        return max(0, transferFeeRule?.fee(for: amountMinor) ?? 0)
+    }
+
+    private var totalDebitMinor: Int64 {
+        let (sum, overflow) = amountMinor.addingReportingOverflow(feeMinor)
+        return overflow ? Int64.max : sum
+    }
 
     private var minCop: Int64 { account == .dispersor ? 5_000 : 100 }
 
     private var amountError: String? {
         guard amountCop > 0 else { return nil }
         if amountCop < minCop { return "El monto mínimo es \(Self.cop(minCop * 100))." }
-        if amountMinor > availableMinor { return "Saldo insuficiente. Disponible: \(Self.cop(availableMinor))." }
+        if totalDebitMinor > availableMinor {
+            if feeMinor > 0 && amountMinor <= availableMinor {
+                return "Saldo insuficiente con la comisión (\(Self.cop(feeMinor))). Total a debitar: \(Self.cop(totalDebitMinor)) · Disponible: \(Self.cop(availableMinor))."
+            }
+            return "Saldo insuficiente. Disponible: \(Self.cop(availableMinor))."
+        }
         return nil
     }
 
     private var canContinueAmount: Bool {
-        amountCop >= minCop && amountMinor <= availableMinor
+        amountCop >= minCop && totalDebitMinor <= availableMinor
     }
 
     private var holderNameValue: String {
@@ -127,6 +146,11 @@ struct BusinessSendWizardView: View {
     private var destinationBankValue: String {
         if effectiveChannel == .ach { return achBank.trimmingCharacters(in: .whitespacesAndNewlines) }
         return resolved?.bankName ?? "Bre-B"
+    }
+
+    /// Huella del envío: cualquier cambio de monto o destino regenera la llave de idempotencia.
+    private var transferFingerprint: String {
+        "\(account?.rawValue ?? "")|\(effectiveChannel?.rawValue ?? "")|\(destinationValue)|\(holderNameValue)|\(achDocType)|\(achDocNumber)|\(achBank)|\(achAccountType)|\(amountText)|\(reference)"
     }
 
     private var canContinueDestination: Bool {
@@ -166,6 +190,9 @@ struct BusinessSendWizardView: View {
             }
         }
         .interactiveDismissDisabled(isWorking || step == .otp)
+        .onChange(of: transferFingerprint) { _, _ in
+            idemKey = UUID().uuidString
+        }
         .task {
             if let initialAccount, account == nil {
                 account = initialAccount
@@ -581,7 +608,12 @@ struct BusinessSendWizardView: View {
                         .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .shadow(color: Theme.inkDeepSolid.opacity(0.06), radius: 8, y: 3)
                     }
-                    inputField(icon: "number", placeholder: "Número de documento", text: $achDocNumber, keyboard: .numberPad)
+                    inputField(
+                        icon: "number",
+                        placeholder: "Número de documento",
+                        text: $achDocNumber,
+                        keyboard: achDocType == "PA" ? .asciiCapable : .numberPad
+                    )
                 }
                 inputField(icon: "building.columns", placeholder: "Banco", text: $achBank, capitalization: .words)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -647,7 +679,7 @@ struct BusinessSendWizardView: View {
             keyInput = b.accountNumberOrKey
         } else {
             achName = b.holderName
-            achDocType = b.documentType
+            achDocType = Self.normalizeDocumentType(b.documentType) ?? "CC"
             achDocNumber = b.documentNumber
             achBank = b.bankName
             achAccountType = b.accountType == "checking" ? "checking" : "savings"
@@ -703,11 +735,48 @@ struct BusinessSendWizardView: View {
                         .padding(.horizontal, 6)
                         .transition(.opacity)
                 }
+
+                if amountCop > 0 {
+                    VStack(spacing: 8) {
+                        HStack {
+                            Text("Comisión estimada")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(feeMinor == 0 ? "$ 0 COP" : Self.cop(feeMinor))
+                                .font(.footnote.weight(.bold))
+                                .foregroundStyle(feeMinor == 0 ? Theme.spruce : Theme.ink)
+                                .monospacedDigit()
+                        }
+                        Divider()
+                        HStack {
+                            Text("Total a debitar")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Theme.ink)
+                            Spacer()
+                            Text(Self.cop(totalDebitMinor))
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(totalDebitMinor > availableMinor ? Theme.negative : Theme.blueSolid)
+                                .monospacedDigit()
+                        }
+                    }
+                    .padding(14)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .shadow(color: Theme.inkDeepSolid.opacity(0.05), radius: 8, y: 3)
+                    .transition(.opacity)
+                }
             }
             .modifier(NeoStaggerIn(index: 0))
 
             Button {
-                amountText = Self.formatDigits(String(availableMinor / 100))
+                let maxMinor = transferFeeRule?.maxSendable(from: availableMinor) ?? availableMinor
+                var maxCop = max(0, maxMinor / 100)
+                if let rule = transferFeeRule {
+                    while maxCop > 0 && (maxCop * 100 + rule.fee(for: maxCop * 100)) > availableMinor {
+                        maxCop -= 1
+                    }
+                }
+                amountText = maxCop > 0 ? Self.formatDigits(String(maxCop)) : ""
             } label: {
                 Label("Usar todo el saldo", systemImage: "arrow.up.to.line")
                     .font(.footnote.weight(.bold))
@@ -764,6 +833,9 @@ struct BusinessSendWizardView: View {
                     if !reference.trimmingCharacters(in: .whitespaces).isEmpty {
                         summaryRow("Concepto", reference.trimmingCharacters(in: .whitespacesAndNewlines))
                     }
+                    Divider()
+                    summaryRow("Comisión", feeMinor == 0 ? "$ 0 COP" : Self.cop(feeMinor))
+                    summaryRow("Total a debitar", Self.cop(totalDebitMinor), emphasized: true)
                 }
                 .padding(20)
             }
@@ -782,16 +854,17 @@ struct BusinessSendWizardView: View {
         }
     }
 
-    private func summaryRow(_ label: String, _ value: String) -> some View {
+    private func summaryRow(_ label: String, _ value: String, emphasized: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(label)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .font(emphasized ? .subheadline.weight(.bold) : .subheadline)
+                .foregroundStyle(emphasized ? Theme.ink : .secondary)
             Spacer(minLength: 16)
             Text(value)
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(emphasized ? Theme.blueSolid : Theme.ink)
                 .multilineTextAlignment(.trailing)
+                .monospacedDigit()
         }
     }
 
@@ -809,10 +882,14 @@ struct BusinessSendWizardView: View {
                     onCodeCompleted: { code in otpCompleted(code) },
                     onResend: { Task { await startOtp() } }
                 )
-                Text("Enviando \(Self.cop(amountMinor)) a \(holderNameValue)")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                Text(
+                    feeMinor > 0
+                        ? "Enviando \(Self.cop(amountMinor)) (Total a debitar: \(Self.cop(totalDebitMinor))) a \(holderNameValue)"
+                        : "Enviando \(Self.cop(amountMinor)) a \(holderNameValue)"
+                )
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             }
             .padding(.horizontal, 22)
             .padding(.top, 20)
@@ -855,7 +932,7 @@ struct BusinessSendWizardView: View {
             VStack(spacing: 10) {
                 if isFailure {
                     PrimaryButton(title: "Intentar de nuevo", systemImage: "arrow.clockwise") {
-                        idemKey = nil
+                        idemKey = UUID().uuidString
                         outcome = nil
                         errorMessage = nil
                         otpCode = ""
@@ -915,6 +992,7 @@ struct BusinessSendWizardView: View {
 
     private func goBack() {
         errorMessage = nil
+        idemKey = UUID().uuidString
         if step == .otp {
             forward = false
             change(to: .confirm)
@@ -942,6 +1020,7 @@ struct BusinessSendWizardView: View {
         achDocNumber = ""
         achBank = ""
         achAccountNumber = ""
+        idemKey = UUID().uuidString
     }
 
     // MARK: Acciones
@@ -970,6 +1049,7 @@ struct BusinessSendWizardView: View {
             }
         } catch {
             if error.isCancelledRequest || Task.isCancelled { return }
+            if Self.isSessionExpired(error) { onClose(); app.handleSessionExpired(); return }
             withAnimation {
                 resolveError = error.userMessage
                 isResolving = false
@@ -1013,6 +1093,7 @@ struct BusinessSendWizardView: View {
                 change(to: .otp)
             }
         } catch {
+            if Self.isSessionExpired(error) { onClose(); app.handleSessionExpired(); return }
             if navigate {
                 errorMessage = error.userMessage
             } else {
@@ -1045,6 +1126,7 @@ struct BusinessSendWizardView: View {
                        : .pending("Tu envío por Bre-B está siendo procesado. Lo verás en Movimientos."))
             } catch {
                 if error.isCancelledRequest { otpPhase = .typing; return }
+                if Self.isSessionExpired(error) { onClose(); app.handleSessionExpired(); return }
                 if case .server(_, let errCode, _, _)? = error as? APIError, errCode == .otpInvalid {
                     otpPhase = .error(error.userMessage)
                     otpCode = ""
@@ -1061,6 +1143,7 @@ struct BusinessSendWizardView: View {
         defer { isWorking = false }
         let key = ensureIdemKey()
         let isAch = effectiveChannel == .ach
+        let rawDocType = isAch ? achDocType : resolved?.documentType
         let request = BusinessDispersionRequest(
             destinationAccount: destinationValue,
             destinationHolderName: holderNameValue,
@@ -1070,7 +1153,7 @@ struct BusinessSendWizardView: View {
             rail: (effectiveChannel ?? .breb).rawValue,
             destinationBank: destinationBankValue,
             destinationAccountType: isAch ? achAccountType : nil,
-            destinationDocumentType: isAch ? achDocType : resolved?.documentType,
+            destinationDocumentType: Self.normalizeDocumentType(rawDocType),
             destinationDocumentNumber: isAch
                 ? achDocNumber.trimmingCharacters(in: .whitespacesAndNewlines)
                 : resolved?.documentNumber
@@ -1086,20 +1169,21 @@ struct BusinessSendWizardView: View {
                 finish(.pending("Tu envío por \(isAch ? "ACH" : "Bre-B") está siendo procesado. Lo verás en Movimientos."))
             }
         } catch {
+            if Self.isSessionExpired(error) { onClose(); app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
     private func finish(_ result: Outcome) {
         outcome = result
-        if case .failure = result { idemKey = nil } else { onFinished() }
+        if case .failure = result { idemKey = UUID().uuidString } else { onFinished() }
         forward = true
         change(to: .result)
     }
 
     private func ensureIdemKey() -> String {
         if let idemKey { return idemKey }
-        let k = "ios_send_\(UUID().uuidString)"
+        let k = UUID().uuidString
         idemKey = k
         return k
     }
@@ -1110,6 +1194,41 @@ struct BusinessSendWizardView: View {
     }
 
     // MARK: Utilidades
+
+    private static func normalizeDocumentType(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let clean = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: .diacriticInsensitive, locale: .current)
+            .uppercased()
+            .replacingOccurrences(of: ".", with: "")
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+        switch clean {
+        case "CC", "NATIONAL_ID", "CEDULA", "CEDULA_CIUDADANIA", "CEDULA_DE_CIUDADANIA", "CITIZEN_ID", "ID":
+            return "CC"
+        case "CE", "FOREIGN_ID", "CEDULA_EXTRANJERIA", "CEDULA_DE_EXTRANJERIA":
+            return "CE"
+        case "NIT", "TAX_ID", "RUT", "COMPANY_ID":
+            return "NIT"
+        case "PA", "PP", "PASSPORT", "PASAPORTE":
+            return "PA"
+        default:
+            return nil
+        }
+    }
+
+    private static func isSessionExpired(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        switch apiError {
+        case .notAuthenticated:
+            return true
+        case .server(let status, let code, _, _):
+            return status == 401 || code == .unauthorized
+        default:
+            return false
+        }
+    }
 
     static func cop(_ minor: Int64) -> String {
         let value = Double(minor) / 100.0

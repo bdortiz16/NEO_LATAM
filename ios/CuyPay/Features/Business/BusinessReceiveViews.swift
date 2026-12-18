@@ -9,6 +9,7 @@ struct BusinessMainBrebReceiveView: View {
     @State private var key: BusinessKeyDTO?
     @State private var qrImage: UIImage?
     @State private var isLoading = true
+    @State private var isLoadingQr = false
     @State private var errorMessage: String?
     @State private var copied = false
     @State private var confirmDelete = false
@@ -139,6 +140,42 @@ struct BusinessMainBrebReceiveView: View {
                         RoundedRectangle(cornerRadius: 24, style: .continuous)
                             .strokeBorder(Theme.inkDeepSolid.opacity(0.08), lineWidth: 1)
                     )
+            } else {
+                VStack(spacing: 12) {
+                    if isLoadingQr {
+                        ProgressView()
+                        Text("Cargando QR oficial Bre-B…")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    } else {
+                        Image(systemName: "qrcode")
+                            .font(.system(size: 36, weight: .semibold))
+                            .foregroundStyle(Theme.blueSolid.opacity(0.7))
+                        Text("El QR oficial Bre-B todavía no está listo.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            Task { await generateOfficialQr() }
+                        } label: {
+                            Label("Generar QR oficial", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(Theme.blueSolid, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(20)
+                .frame(width: 230, height: 230)
+                .background(Theme.inkDeepSolid.opacity(0.04), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .strokeBorder(Theme.inkDeepSolid.opacity(0.08), lineWidth: 1)
+                )
             }
 
             VStack(spacing: 4) {
@@ -271,6 +308,7 @@ struct BusinessMainBrebReceiveView: View {
             await loadQr()
         } catch {
             if error.isCancelledRequest { return }
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
@@ -282,19 +320,59 @@ struct BusinessMainBrebReceiveView: View {
         if keyText != nil { await loadQr() }
     }
 
-    /// Prefiere el QR principal (multiuso) de Mono; si no hay, lo dibuja a partir de la llave.
+    /// Carga únicamente el QR EMVCo oficial de Mono (nunca genera un QR de texto plano @XT como fallback).
+    /// Si `GET /business/qrs` devuelve lista vacía (o sin QR válido) y la llave principal está activa,
+    /// invoca automáticamente `POST /business/qrs` para crearlo.
     private func loadQr() async {
-        guard let text = keyText else { qrImage = nil; return }
-        if let res = try? await app.api.businessQrs(),
-           let qr = res.items.first(where: { $0.usageMode == "multiple_use" && $0.imageDataUrl != nil }) ?? res.items.first(where: { $0.imageDataUrl != nil }),
-           let img = Self.image(fromDataURL: qr.imageDataUrl) {
-            qrImage = img
-            return
+        guard keyText != nil else { qrImage = nil; return }
+        isLoadingQr = true
+        defer { isLoadingQr = false }
+
+        if let res = try? await app.api.businessQrs() {
+            let existing = res.items.first(where: { $0.usageMode == "multiple_use" && $0.imageDataUrl != nil })
+                ?? res.items.first(where: { $0.imageDataUrl != nil })
+            if let img = Self.image(fromDataURL: existing?.imageDataUrl) {
+                qrImage = img
+                return
+            }
+            if (res.items.isEmpty || existing == nil), key?.status == "active" {
+                if let created = try? await app.api.createBusinessQr(),
+                   let img = Self.image(fromDataURL: created.imageDataUrl) {
+                    qrImage = img
+                    return
+                }
+            }
         }
-        qrImage = QRCodeGenerator.image(for: text)
+    }
+
+    private func generateOfficialQr() async {
+        guard !isLoadingQr else { return }
+        isLoadingQr = true
+        errorMessage = nil
+        defer { isLoadingQr = false }
+        do {
+            let created = try await app.api.createBusinessQr()
+            if let img = Self.image(fromDataURL: created.imageDataUrl) {
+                qrImage = img
+                return
+            }
+            if let res = try? await app.api.businessQrs(),
+               let existing = res.items.first(where: { $0.usageMode == "multiple_use" && $0.imageDataUrl != nil })
+                ?? res.items.first(where: { $0.imageDataUrl != nil }),
+               let img = Self.image(fromDataURL: existing.imageDataUrl) {
+                qrImage = img
+                return
+            }
+            errorMessage = "El QR oficial aún se está generando en Bre-B. Intenta de nuevo en unos segundos."
+        } catch {
+            if error.isCancelledRequest { return }
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
+            errorMessage = error.userMessage
+        }
     }
 
     private func createKey() async {
+        guard !isCreating else { return }
         isCreating = true
         errorMessage = nil
         defer { isCreating = false }
@@ -304,11 +382,13 @@ struct BusinessMainBrebReceiveView: View {
             )
             await load()
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
     private func deleteKey() async {
+        guard !isDeleting else { return }
         isDeleting = true
         errorMessage = nil
         defer { isDeleting = false }
@@ -318,13 +398,31 @@ struct BusinessMainBrebReceiveView: View {
             qrImage = nil
             await load()
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
+    private static func isSessionExpired(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        switch apiError {
+        case .notAuthenticated:
+            return true
+        case .server(let status, let code, _, _):
+            return status == 401 || code == .unauthorized
+        default:
+            return false
+        }
+    }
+
     private static func image(fromDataURL url: String?) -> UIImage? {
-        guard let url, let comma = url.firstIndex(of: ",") else { return nil }
-        let b64 = String(url[url.index(after: comma)...])
+        guard let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let b64: String
+        if let comma = raw.firstIndex(of: ",") {
+            b64 = String(raw[raw.index(after: comma)...])
+        } else {
+            b64 = raw
+        }
         guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else { return nil }
         return UIImage(data: data)
     }

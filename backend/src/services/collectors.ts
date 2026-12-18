@@ -27,8 +27,9 @@ import type { AdminContext, AuditService } from './admin/audit.js';
 import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { LedgerService } from './ledger.js';
 import type { PushNotificationService } from './push.js';
+import type { CollectorStateSnapshot } from '../repositories/types.js';
 import { assertNotFrozen, computeTransferFeeMinor, getFxSettings, getPixRouting, getTransferFeesSettings, resolvePixProvider, type PixProviderId } from './runtime-config.js';
-import { isIa2PayRemoteOrderPaid, normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
+import { isIa2PayRemoteOrderPaid, normalizeIa2PayOrderStatus, type Ia2PayOrder } from '../adapters/ia2pay/index.js';
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -227,6 +228,7 @@ export class CollectorService {
   /** Almacén de dispersiones COP de Empresas (vía CopDispersorProvider, nunca Mono). */
   private readonly dispersions = new Map<string, BusinessDispersionView>();
   private readonly dispersionByIdempotency = new Map<string, string>();
+  private readonly dispersionIdemKeyById = new Map<string, string>();
   /** Caché en memoria (15 min) de fotos selfie de Sumsub por collectorUserId. */
   private readonly photoCache = new Map<
     string,
@@ -244,6 +246,160 @@ export class CollectorService {
     private readonly push: PushNotificationService,
     private readonly mutex: KeyedMutex,
   ) {}
+
+  /** Hidrata el estado de cobros, dispersiones y webhooks de forma síncrona al arrancar cuando el repo soporta `loadSync`. */
+  hydrateFromStoreSync(): void {
+    const repo = this.d.repos.collectorState;
+    if (!repo) return;
+    if (repo.loadSync) {
+      this.hydrateFromSnapshot(repo.loadSync());
+    } else {
+      void this.hydrateFromStore().catch((err) => {
+        this.d.logger.warn({ err: (err as Error).message }, 'async collector state hydration failed');
+      });
+    }
+  }
+
+  /** Hidrata cobros, dispersiones, índices de idempotencia y webhooks procesados desde el store persistente. */
+  async hydrateFromStore(): Promise<void> {
+    const repo = this.d.repos.collectorState;
+    if (!repo) return;
+    const snap = await repo.load();
+    this.hydrateFromSnapshot(snap);
+  }
+
+  private hydrateFromSnapshot(snap: CollectorStateSnapshot | null): void {
+    this.collections.clear();
+    this.collectionByIdempotency.clear();
+    this.collectionByProviderReq.clear();
+    this.dispersions.clear();
+    this.dispersionByIdempotency.clear();
+    this.dispersionIdemKeyById.clear();
+    this.processedWebhookEvents.clear();
+    if (!snap) return;
+
+    const toDate = (v: unknown, fallback: Date): Date => {
+      if (v instanceof Date && !Number.isNaN(v.getTime())) return v;
+      if (typeof v === 'string' || typeof v === 'number') {
+        const d = new Date(v);
+        if (!Number.isNaN(d.getTime())) return d;
+      }
+      return fallback;
+    };
+    const toBigInt = (v: unknown, fallback = 0n): bigint => {
+      if (typeof v === 'bigint') return v;
+      if (typeof v === 'number' && Number.isFinite(v)) return BigInt(Math.trunc(v));
+      if (typeof v === 'string') {
+        const clean = v.endsWith('n') ? v.slice(0, -1) : v;
+        if (/^-?\d+$/.test(clean)) return BigInt(clean);
+      }
+      return fallback;
+    };
+    const toIso = (v: unknown): string => {
+      if (v instanceof Date && !Number.isNaN(v.getTime())) return v.toISOString();
+      if (typeof v === 'string') return v;
+      return this.d.clock.now().toISOString();
+    };
+
+    if (Array.isArray(snap.collections)) {
+      for (const raw of snap.collections) {
+        if (!raw || typeof raw !== 'object') continue;
+        const c = raw as Record<string, unknown>;
+        const id = typeof c.id === 'string' ? c.id : '';
+        if (!id) continue;
+        const nowFallback = this.d.clock.now();
+        const createdAt = toDate(c.createdAt, nowFallback);
+        const col: CollectorCollection = {
+          ...(c as unknown as CollectorCollection),
+          id,
+          originalAmountMinor: toBigInt(c.originalAmountMinor),
+          appliedRateScaled: toBigInt(c.appliedRateScaled),
+          copAmountMinor: toBigInt(c.copAmountMinor),
+          feeMinor: toBigInt(c.feeMinor),
+          expiresAt: toDate(c.expiresAt, new Date(createdAt.getTime() + 60 * 60_000)),
+          paidAt: c.paidAt != null ? toDate(c.paidAt, createdAt) : null,
+          createdAt,
+          updatedAt: toDate(c.updatedAt, createdAt),
+          legs: Array.isArray(c.legs)
+            ? c.legs.map((l) => {
+                const leg = (l && typeof l === 'object' ? l : {}) as Record<string, unknown>;
+                return {
+                  ...(leg as unknown as OperationLegTrace),
+                  updatedAt: toDate(leg.updatedAt, createdAt),
+                };
+              })
+            : [],
+        };
+        this.collections.set(col.id, col);
+        if (col.collectorUserId && col.idempotencyKey) {
+          this.collectionByIdempotency.set(`${col.collectorUserId}:${col.idempotencyKey}`, col.id);
+        }
+        if (col.providerRequestId) {
+          this.collectionByProviderReq.set(col.providerRequestId, col.id);
+        }
+      }
+    }
+
+    if (Array.isArray(snap.dispersions)) {
+      for (const raw of snap.dispersions) {
+        if (!raw || typeof raw !== 'object') continue;
+        const d = { ...(raw as Record<string, unknown>) };
+        const id = typeof d.id === 'string' ? d.id : '';
+        if (!id) continue;
+        const idemComposite =
+          typeof d._idemComposite === 'string'
+            ? d._idemComposite
+            : typeof d.idempotencyKey === 'string' && typeof d.companyUserId === 'string'
+              ? `${d.companyUserId}:${d.idempotencyKey}`
+              : null;
+        delete d._idemComposite;
+        delete d.idempotencyKey;
+        const view: BusinessDispersionView = {
+          ...(d as unknown as BusinessDispersionView),
+          id,
+          createdAt: toIso(d.createdAt),
+          updatedAt: toIso(d.updatedAt),
+        };
+        this.dispersions.set(view.id, view);
+        if (idemComposite) {
+          this.dispersionByIdempotency.set(idemComposite, view.id);
+          this.dispersionIdemKeyById.set(view.id, idemComposite);
+        }
+      }
+    }
+
+    if (Array.isArray(snap.processedWebhookEvents)) {
+      for (const evtId of snap.processedWebhookEvents) {
+        if (typeof evtId === 'string' && evtId) this.processedWebhookEvents.add(evtId);
+      }
+    }
+  }
+
+  private async persistState(): Promise<void> {
+    const repo = this.d.repos.collectorState;
+    if (!repo) return;
+    try {
+      await repo.save({
+        collections: Array.from(this.collections.values()),
+        dispersions: Array.from(this.dispersions.values()).map((d) => {
+          const idem = this.dispersionIdemKeyById.get(d.id);
+          return idem ? { ...d, _idemComposite: idem } : { ...d };
+        }),
+        processedWebhookEvents: Array.from(this.processedWebhookEvents),
+      });
+    } catch (err) {
+      this.d.logger.error({ err: (err as Error).message }, 'failed to persist collector state');
+    }
+  }
+
+  /** Invalida o actualiza al instante la caché del proveedor PIX (invocado al cambiar ruteo en admin). */
+  invalidateProviderCache(provider?: PixProviderId): void {
+    if (provider) {
+      this.collectorProviderCache = { provider, at: Date.now() };
+    } else {
+      this.collectorProviderCache = { provider: this.collectorProviderCache.provider, at: 0 };
+    }
+  }
 
   /** Lee (con caché de 5 s) qué proveedor atiende hoy los cobros PIX de Recaudadores. */
   private async activeCollectorProvider(force = false): Promise<PixProviderId> {
@@ -473,6 +629,7 @@ export class CollectorService {
         ? await this.auth.issueDeviceSession(user, input.deviceName, input.devicePublicKey)
         : await this.auth.issueWebSession(user);
 
+    await this.activeCollectorProvider().catch(() => undefined);
     return {
       session,
       collector: this.presentCollectorMe(user),
@@ -595,6 +752,7 @@ export class CollectorService {
       input.deviceName && input.devicePublicKey
         ? await this.auth.issueDeviceSession(user, input.deviceName, input.devicePublicKey)
         : await this.auth.issueWebSession(user);
+    await this.activeCollectorProvider().catch(() => undefined);
     return { session, collector: this.presentCollectorMe(user) };
   }
 
@@ -622,6 +780,7 @@ export class CollectorService {
         'Tu correo aún no está verificado. Toca «Crear cuenta» con el mismo correo para recibir un nuevo código.',
       );
     }
+    await assertNotFrozen(this.d, user.id);
     const session =
       input.deviceName && input.devicePublicKey
         ? await this.auth.issueDeviceSession(user, input.deviceName, input.devicePublicKey)
@@ -848,7 +1007,9 @@ export class CollectorService {
   /** Crea el sub-member de Foxbit una vez Sumsub aprobó la identidad y se conoce el CPF/CNPJ. */
   async ensureFoxbitSubMember(user: User): Promise<void> {
     this.requireCollector(user);
+    await this.activeCollectorProvider().catch(() => undefined);
     const c = user.collector;
+    if (this.usesIa2PayCollection(c)) return;
     const cfg = getCollectorCountryConfig(c.country);
     if (cfg?.collectionProvider !== 'foxbit' || c.foxbitSubMemberSn) return;
     if (c.sumsubStatus !== 'approved' || !c.taxIdNumber || !c.birthDate) return;
@@ -1003,13 +1164,15 @@ export class CollectorService {
         foxbitSyncedAt: user.collector.foxbitSyncedAt?.toISOString() ?? null,
       },
     );
+    await this.activeCollectorProvider().catch(() => undefined);
     return this.presentCollectorMe(user);
   }
 
   /** Genera token del SDK de Sumsub para verificación KYB de Empresas Colombianas. */
   async getBusinessSumsubToken(businessUser: User): Promise<{ token: string; levelName: string; applicantId: string | null }> {
     this.requireBusiness(businessUser);
-    const levelName = this.d.config.SUMSUB_LEVEL_NAME;
+    const levelName = this.d.config.SUMSUB_KYB_LEVEL_NAME || this.d.config.SUMSUB_LEVEL_NAME;
+    const applicantType = this.d.config.SUMSUB_KYB_LEVEL_NAME ? 'company' : 'individual';
     if (!businessUser.business.sumsubApplicantId) {
       const appRes = await this.d.kyc.createApplicant({
         externalUserId: businessUser.id,
@@ -1019,6 +1182,7 @@ export class CollectorService {
         firstName: businessUser.business.legalName,
         lastName: businessUser.business.nit,
         country: 'CO',
+        applicantType,
       });
       businessUser.business.sumsubApplicantId = appRes.applicantId;
       businessUser.updatedAt = this.d.clock.now();
@@ -1137,6 +1301,7 @@ export class CollectorService {
     }
     user.updatedAt = this.d.clock.now();
     await this.d.repos.users.update(user);
+    await this.activeCollectorProvider().catch(() => undefined);
     return this.presentCollectorMe(user);
   }
 
@@ -1145,6 +1310,7 @@ export class CollectorService {
     user.collector.language = language;
     user.updatedAt = this.d.clock.now();
     await this.d.repos.users.update(user);
+    await this.activeCollectorProvider().catch(() => undefined);
     return this.presentCollectorMe(user);
   }
 
@@ -1179,6 +1345,9 @@ export class CollectorService {
   async linkToCompany(user: User, rawCode: string): Promise<CollectorMeView> {
     this.requireCollector(user);
     const c = user.collector;
+    if (c.linkStatus === 'blocked') {
+      throw new AppError('FORBIDDEN', 'Tu cuenta de recaudador está bloqueada. Contacta a tu empresa o soporte.');
+    }
     if (c.companyId && (c.linkStatus === 'approved' || c.linkStatus === 'pending_approval')) {
       throw new AppError(
         'CONFLICT',
@@ -1220,6 +1389,7 @@ export class CollectorService {
       )
       .catch((err) => this.d.logger.warn({ err, collectorId: user.id }, 'push link request failed'));
 
+    await this.activeCollectorProvider().catch(() => undefined);
     return this.presentCollectorMe(user);
   }
 
@@ -1271,6 +1441,7 @@ export class CollectorService {
 
   async listCompanyCollectors(businessUser: User): Promise<CollectorMeView[]> {
     this.requireBusiness(businessUser);
+    await this.activeCollectorProvider().catch(() => undefined);
     const users = await this.d.repos.users.listAll();
     return users
       .filter((u) => u.accountType === 'collector' && u.collector?.companyId === businessUser.id)
@@ -1381,6 +1552,7 @@ export class CollectorService {
       )
       .catch((err) => this.d.logger.warn({ err, collectorId: collectorUser.id }, 'push approve failed'));
 
+    await this.activeCollectorProvider().catch(() => undefined);
     return this.presentCollectorMe(collectorUser);
   }
 
@@ -1425,6 +1597,7 @@ export class CollectorService {
       )
       .catch((err) => this.d.logger.warn({ err, collectorId: collectorUser.id }, 'push block failed'));
 
+    await this.activeCollectorProvider().catch(() => undefined);
     return this.presentCollectorMe(collectorUser);
   }
 
@@ -1432,6 +1605,7 @@ export class CollectorService {
 
   /** Lista todos los recaudadores de la plataforma con su empresa, estado y totales cobrados. */
   async adminListCollectors() {
+    await this.activeCollectorProvider().catch(() => undefined);
     const users = (await this.d.repos.users.listAll()).filter((u) => u.accountType === 'collector' && u.collector);
     const totals = new Map<string, { paidCount: number; paidCopMinor: bigint; pendingCount: number; lastAt: Date | null }>();
     for (const col of this.collections.values()) {
@@ -1476,6 +1650,7 @@ export class CollectorService {
 
   /** Ficha completa de un recaudador para el back-office: perfil, KYC, empresa, límites, cobros, dispositivos y auditoría. */
   async adminGetCollector(collectorUserId: string) {
+    await this.activeCollectorProvider().catch(() => undefined);
     const u = await this.d.repos.users.byId(collectorUserId);
     if (!u || u.accountType !== 'collector' || !u.collector) throw new AppError('NOT_FOUND', 'Recaudador no encontrado');
     const me = this.presentCollectorMe(u);
@@ -1644,6 +1819,7 @@ export class CollectorService {
       },
     );
 
+    await this.activeCollectorProvider().catch(() => undefined);
     return this.presentCollectorMe(collectorUser);
   }
 
@@ -1730,14 +1906,15 @@ export class CollectorService {
   }
 
   /**
-   * Genera un cobro PIX por monto fijo (1 hora) vía Foxbit `deposit_requests` para un Recaudador.
-   * Exige KYC aprobado en Foxbit + empresa vinculada y aprobada + límites configurados.
+   * Genera un cobro PIX por monto fijo (1 hora) vía Foxbit `deposit_requests` o Ia2Pay para un Recaudador.
+   * Exige KYC aprobado + cuenta no congelada + empresa vinculada activa y no congelada + límites configurados.
    */
   async createPixCollection(
     user: User,
     input: { amountBrlMinor: number; idempotencyKey?: string },
   ): Promise<CollectorCollectionView> {
     this.requireCollector(user);
+    await assertNotFrozen(this.d, user.id);
     const c = user.collector;
 
     if (c.country !== 'BR') {
@@ -1756,6 +1933,11 @@ export class CollectorService {
     if (!c.companyId || c.linkStatus !== 'approved') {
       throw new AppError('FORBIDDEN', 'Tu empresa debe aprobar tu vinculación antes de generar cobros PIX');
     }
+    const companyUser = await this.d.repos.users.byId(c.companyId);
+    if (!companyUser?.business || companyUser.business.status !== 'approved') {
+      throw new AppError('FORBIDDEN', 'La empresa vinculada no se encuentra activa para recibir cobros');
+    }
+    await assertNotFrozen(this.d, companyUser.id);
     if (provider === 'foxbit' && !c.foxbitSubMemberSn) {
       throw new AppError('VALIDATION_ERROR', 'No encontramos tu sub-cuenta de Foxbit');
     }
@@ -1769,139 +1951,154 @@ export class CollectorService {
       throw new AppError('VALIDATION_ERROR', provider === 'ia2pay' ? 'El monto mínimo de cobro PIX es R$ 5,00' : 'El monto mínimo de cobro PIX es R$ 1,00');
     }
 
-    const now = this.d.clock.now();
-    const idemKey = input.idempotencyKey?.trim() || `pix_${user.id}_${now.getTime()}_${randomBytes(4).toString('hex')}`;
-    const compositeIdem = `${user.id}:${idemKey}`;
-    const existingId = this.collectionByIdempotency.get(compositeIdem);
-    if (existingId) {
-      const existing = this.collections.get(existingId);
-      if (existing) return this.presentCollection(existing);
-    }
-
-    // Validar límites configurados por la empresa (por cobro y diario).
-    if (c.limitPerCollectionMinor != null && amountBrlMinor > c.limitPerCollectionMinor) {
-      throw new AppError('LIMIT_EXCEEDED', 'El monto supera el límite máximo por cobro configurado por tu empresa', {
-        limitPerCollectionMinor: Number(c.limitPerCollectionMinor),
-      });
-    }
-    if (c.limitDailyMinor != null) {
-      let todayUsed = 0n;
-      for (const col of this.collections.values()) {
-        if (col.collectorUserId !== user.id) continue;
-        if (!this.isSameUtcDay(col.createdAt, now)) continue;
-        if (col.status === 'pending' && now >= col.expiresAt) {
-          col.status = 'expired';
-          col.updatedAt = now;
-          continue;
-        }
-        if (col.status === 'paid' || col.status === 'pending_settlement' || col.status === 'pending') {
-          todayUsed += col.originalAmountMinor;
-        }
+    return this.mutex.run(user.id, async () => {
+      const now = this.d.clock.now();
+      const idemKey = input.idempotencyKey?.trim() || `pix_${user.id}_${now.getTime()}_${randomBytes(4).toString('hex')}`;
+      const compositeIdem = `${user.id}:${idemKey}`;
+      const existingId = this.collectionByIdempotency.get(compositeIdem);
+      if (existingId) {
+        const existing = this.collections.get(existingId);
+        if (existing) return this.presentCollection(existing);
       }
-      if (todayUsed + amountBrlMinor > c.limitDailyMinor) {
-        throw new AppError('LIMIT_EXCEEDED', 'Superaste el límite diario de cobros configurado por tu empresa', {
-          limitDailyMinor: Number(c.limitDailyMinor),
-          todayUsedMinor: Number(todayUsed),
+
+      // Validar límites configurados por la empresa (por cobro y diario).
+      if (c.limitPerCollectionMinor != null && amountBrlMinor > c.limitPerCollectionMinor) {
+        throw new AppError('LIMIT_EXCEEDED', 'El monto supera el límite máximo por cobro configurado por tu empresa', {
+          limitPerCollectionMinor: Number(c.limitPerCollectionMinor),
         });
       }
-    }
+      if (c.limitDailyMinor != null) {
+        let todayUsed = 0n;
+        let expiredAny = false;
+        for (const col of this.collections.values()) {
+          if (col.collectorUserId !== user.id) continue;
+          if (!this.isSameUtcDay(col.createdAt, now)) continue;
+          if (
+            col.status === 'pending' &&
+            (col.provider === 'ia2pay'
+              ? now.getTime() > col.expiresAt.getTime() + 10 * 60_000
+              : now >= col.expiresAt)
+          ) {
+            col.status = 'expired';
+            col.updatedAt = now;
+            expiredAny = true;
+            continue;
+          }
+          if (col.status === 'paid' || col.status === 'pending_settlement' || col.status === 'pending') {
+            todayUsed += col.originalAmountMinor;
+          }
+        }
+        if (expiredAny) await this.persistState();
+        if (todayUsed + amountBrlMinor > c.limitDailyMinor) {
+          throw new AppError('LIMIT_EXCEEDED', 'Superaste el límite diario de cobros configurado por tu empresa', {
+            limitDailyMinor: Number(c.limitDailyMinor),
+            todayUsedMinor: Number(todayUsed),
+          });
+        }
+      }
 
-    const amountBrlStr = (Number(amountBrlMinor) / 100).toFixed(2);
-    // Solicitud PIX en el proveedor activo, normalizada a la misma forma para ambos.
-    let foxbitReq: { id: string; qrCode: string | null; copyPaste: string | null; expiresAt: string | Date | null };
-    if (provider === 'ia2pay') {
-      const order = await this.d.ia2pay!.createReceivePixOrder({
-        idempotencyKey: `col_${user.id}_${idemKey}`.slice(0, 120),
-        fiatAmountBrl: Number(amountBrlMinor) / 100,
-        coin: 'USDT',
-      });
-      foxbitReq = { id: order.orderId, qrCode: order.pixCode, copyPaste: order.pixCode, expiresAt: null };
-    } else {
-      const fb = await this.d.foxbit.createPixDepositRequest({
-        subMemberSn: c.foxbitSubMemberSn!,
-        amountBrl: amountBrlStr,
+      const amountBrlStr = (Number(amountBrlMinor) / 100).toFixed(2);
+      // Solicitud PIX en el proveedor activo, normalizada a la misma forma para ambos.
+      let foxbitReq: { id: string; qrCode: string | null; copyPaste: string | null; expiresAt: string | Date | null };
+      if (provider === 'ia2pay') {
+        const order = await this.d.ia2pay!.createReceivePixOrder({
+          idempotencyKey: `col_${user.id}_${idemKey}`.slice(0, 120),
+          fiatAmountBrl: Number(amountBrlMinor) / 100,
+          coin: 'USDT',
+        });
+        foxbitReq = { id: order.orderId, qrCode: order.pixCode, copyPaste: order.pixCode, expiresAt: null };
+      } else {
+        const fb = await this.d.foxbit.createPixDepositRequest({
+          subMemberSn: c.foxbitSubMemberSn!,
+          amountBrl: amountBrlStr,
+          idempotencyKey: idemKey,
+        });
+        foxbitReq = { id: fb.id, qrCode: fb.qrCode ?? null, copyPaste: fb.copyPaste ?? null, expiresAt: fb.expiresAt ?? null };
+      }
+
+      const quote = await this.quoteBrlToCop(amountBrlMinor);
+      const parsedExpiresAt = foxbitReq.expiresAt ? new Date(foxbitReq.expiresAt) : null;
+      const expiresAt =
+        parsedExpiresAt && !Number.isNaN(parsedExpiresAt.getTime())
+          ? parsedExpiresAt
+          : new Date(now.getTime() + 60 * 60 * 1000);
+      const id = newId('col', now);
+      const collectorName = `${user.firstName} ${user.lastName}`.trim() || user.email;
+
+      const collection: CollectorCollection = {
+        id,
         idempotencyKey: idemKey,
-      });
-      foxbitReq = { id: fb.id, qrCode: fb.qrCode ?? null, copyPaste: fb.copyPaste ?? null, expiresAt: fb.expiresAt ?? null };
-    }
-
-    const quote = await this.quoteBrlToCop(amountBrlMinor);
-    const expiresAt = foxbitReq.expiresAt ? new Date(foxbitReq.expiresAt) : new Date(now.getTime() + 60 * 60 * 1000);
-    const id = newId('col', now);
-    const collectorName = `${user.firstName} ${user.lastName}`.trim() || user.email;
-
-    const collection: CollectorCollection = {
-      id,
-      idempotencyKey: idemKey,
-      collectorUserId: user.id,
-      collectorName,
-      companyId: c.companyId,
-      companyName: c.companyName ?? 'Empresa',
-      country: 'BR',
-      originalCurrency: 'BRL',
-      originalAmountMinor: amountBrlMinor,
-      appliedRate: quote.appliedRate,
-      appliedRateScaled: quote.rateScaled,
-      copAmountMinor: quote.copMinor,
-      feeMinor: 0n,
-      status: 'pending',
-      provider,
-      providerRequestId: foxbitReq.id,
-      qrCode: foxbitReq.qrCode ?? foxbitReq.copyPaste ?? '',
-      copyPaste: foxbitReq.copyPaste ?? foxbitReq.qrCode ?? '',
-      expiresAt,
-      paidAt: null,
-      depositSn: null,
-      endToEndId: null,
-      sweepTransferId: null,
-      companyTransactionId: null,
-      rejectionReason: null,
-      failedLeg: null,
-      failureReason: null,
-      legs: [
-        { leg: 'collection', provider, providerReference: foxbitReq.id, status: 'pending', updatedAt: now },
-        { leg: 'internal_sweep', provider, providerReference: null, status: 'pending', updatedAt: now },
-        { leg: 'swap', provider, providerReference: null, status: 'pending', updatedAt: now },
-        {
-          leg: 'cop_dispersion',
-          provider: this.d.copDispersor.providerId,
-          providerReference: null,
-          status: 'pending',
-          updatedAt: now,
-        },
-      ],
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    this.collections.set(id, collection);
-    this.collectionByIdempotency.set(compositeIdem, id);
-    this.collectionByProviderReq.set(foxbitReq.id, id);
-
-    await this.recordUserAudit(
-      user,
-      'collector.collection_created',
-      'collector_collection',
-      id,
-      `Cobro PIX BRL ${amountBrlStr} para ${collection.companyName}`,
-      null,
-      {
-        providerRequestId: foxbitReq.id,
-        provider,
-        originalAmountMinor: Number(amountBrlMinor),
-        estimatedCopMinor: Number(quote.copMinor),
+        collectorUserId: user.id,
+        collectorName,
+        companyId: c.companyId!,
+        companyName: c.companyName ?? 'Empresa',
+        country: 'BR',
+        originalCurrency: 'BRL',
+        originalAmountMinor: amountBrlMinor,
         appliedRate: quote.appliedRate,
-      },
-    );
+        appliedRateScaled: quote.rateScaled,
+        copAmountMinor: quote.copMinor,
+        feeMinor: 0n,
+        status: 'pending',
+        provider,
+        providerRequestId: foxbitReq.id,
+        qrCode: foxbitReq.qrCode ?? foxbitReq.copyPaste ?? '',
+        copyPaste: foxbitReq.copyPaste ?? foxbitReq.qrCode ?? '',
+        expiresAt,
+        paidAt: null,
+        depositSn: null,
+        endToEndId: null,
+        sweepTransferId: null,
+        companyTransactionId: null,
+        rejectionReason: null,
+        failedLeg: null,
+        failureReason: null,
+        legs: [
+          { leg: 'collection', provider, providerReference: foxbitReq.id, status: 'pending', updatedAt: now },
+          { leg: 'internal_sweep', provider, providerReference: null, status: 'pending', updatedAt: now },
+          { leg: 'swap', provider, providerReference: null, status: 'pending', updatedAt: now },
+          {
+            leg: 'cop_dispersion',
+            provider: this.d.copDispersor.providerId,
+            providerReference: null,
+            status: 'pending',
+            updatedAt: now,
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
 
-    return this.presentCollection(collection);
+      this.collections.set(id, collection);
+      this.collectionByIdempotency.set(compositeIdem, id);
+      this.collectionByProviderReq.set(foxbitReq.id, id);
+      await this.persistState();
+
+      await this.recordUserAudit(
+        user,
+        'collector.collection_created',
+        'collector_collection',
+        id,
+        `Cobro PIX BRL ${amountBrlStr} para ${collection.companyName}`,
+        null,
+        {
+          providerRequestId: foxbitReq.id,
+          provider,
+          originalAmountMinor: Number(amountBrlMinor),
+          estimatedCopMinor: Number(quote.copMinor),
+          appliedRate: quote.appliedRate,
+        },
+      );
+
+      return this.presentCollection(collection);
+    });
   }
 
   /**
    * Liquida automáticamente un cobro PIX confirmado:
    * 1) Barre el BRL desde la sub-cuenta del recaudador a la cuenta de la empresa/root (nunca queda saldo al recaudador).
    * 2) Calcula el swap BRL → COP con la tasa configurada.
-   * 3) Acredita COP de forma idempotente en la billetera de la Empresa y envía Push APNs.
+   * 3) Acredita COP de forma idempotente en la billetera de la Empresa y publica `transaction.created` (Push + Cumplimiento + SSE).
    * Si algún tramo falla, marca `pending_settlement` con motivo sin perder ni duplicar dinero.
    */
   private static buildCollectionDescription(col: CollectorCollection, prov: string): string {
@@ -1958,6 +2155,7 @@ export class CollectorService {
               await this.d.repos.transactions.update(txn);
             }
           }
+          await this.persistState();
         }
         return col;
       }
@@ -1999,6 +2197,7 @@ export class CollectorService {
             failureReason: col.failureReason,
             updatedAt: now,
           });
+          await this.persistState();
           return col;
         }
 
@@ -2039,6 +2238,7 @@ export class CollectorService {
             failureReason: reason,
             updatedAt: now,
           });
+          await this.persistState();
           if (collectorUser) {
             await this.recordUserAudit(
               collectorUser,
@@ -2113,17 +2313,16 @@ export class CollectorService {
         await this.ledger.credit(`${col.companyId}:recaudo`, 'COP', col.copAmountMinor, txn.id, 'fx_clearing');
         col.companyTransactionId = txn.id;
 
-        // Notificación Push APNs a la Empresa (best-effort)
-        void this.push.notifyIncomingDeposit(txn).catch((err) => {
-          this.d.logger.warn({ companyId: col.companyId, txnId: txn.id, err }, 'push notify collector deposit failed');
-        });
+        // Publica evento de dominio: PushNotificationService envía 1 push a la Empresa, ComplianceService evalúa reglas y Admin SSE recibe el evento.
+        await this.d.events.publish({ type: 'transaction.created', txn });
+
         // Notificación Push APNs al Recaudador (best-effort) para que vea el cobro confirmado al instante incluso con la app cerrada.
         const isPt = collectorUser?.collector?.language === 'pt';
-        const payerSuffix = col.payerName ? (isPt ? ` de ${col.payerName}` : ` de ${col.payerName}`) : '';
+        const payerSuffix = col.payerName ? ` de ${col.payerName}` : '';
         void this.push
           .notifyUser(
             col.collectorUserId,
-            isPt ? `¡Pix recebido: ${brlText}!` : `¡PIX recibido: ${brlText}!`,
+            isPt ? `Pix recebido: ${brlText}!` : `¡PIX recibido: ${brlText}!`,
             isPt
               ? `Sua cobrança Pix de ${brlText}${payerSuffix} foi confirmada e creditada à ${col.companyName}.`
               : `Tu cobro PIX de ${brlText}${payerSuffix} fue confirmado y acreditado a ${col.companyName}.`,
@@ -2149,6 +2348,7 @@ export class CollectorService {
       col.failedLeg = null;
       col.failureReason = null;
       col.updatedAt = now;
+      await this.persistState();
 
       if (collectorUser) {
         await this.recordUserAudit(
@@ -2178,11 +2378,14 @@ export class CollectorService {
   }
 
   /** Consulta Ia2Pay (fuente de verdad) y liquida el cobro si el PIX ya fue pagado. */
-  private async pollIa2PayCollection(col: CollectorCollection): Promise<CollectorCollection> {
-    if (!this.d.ia2pay || col.provider !== 'ia2pay') return col;
+  private async pollIa2PayCollection(
+    col: CollectorCollection,
+    prefetchedRemote?: Ia2PayOrder | null,
+  ): Promise<CollectorCollection> {
+    if ((!this.d.ia2pay && !prefetchedRemote) || col.provider !== 'ia2pay') return col;
     const now = this.d.clock.now();
     try {
-      const remote = await this.d.ia2pay.getOrder(col.providerRequestId);
+      const remote = prefetchedRemote ?? (await this.d.ia2pay!.getOrder(col.providerRequestId));
       if (remote) {
         const st = normalizeIa2PayOrderStatus(remote.status);
         if (isIa2PayRemoteOrderPaid(remote)) {
@@ -2197,13 +2400,21 @@ export class CollectorService {
             transactionHash: remote.transactionHash ?? null,
             payers: remote.payers,
           });
-        } else if (st === 'failed') {
-          col.status = 'returned';
-          col.rejectionReason = 'Pago rechazado por el proveedor';
-          col.updatedAt = now;
-        } else if (st === 'expired' || st === 'canceled' || now >= col.expiresAt) {
-          col.status = 'expired';
-          col.updatedAt = now;
+        } else if (col.status === 'pending') {
+          if (st === 'failed') {
+            col.status = 'returned';
+            col.rejectionReason = 'Pago rechazado por el proveedor';
+            col.updatedAt = now;
+            await this.persistState();
+          } else if (
+            st === 'expired' ||
+            st === 'canceled' ||
+            (st !== 'processing' && now.getTime() > col.expiresAt.getTime() + 10 * 60_000)
+          ) {
+            col.status = 'expired';
+            col.updatedAt = now;
+            await this.persistState();
+          }
         }
       }
     } catch (err) {
@@ -2215,26 +2426,75 @@ export class CollectorService {
   private readonly lastBackgroundCheck = new Map<string, number>();
   private readonly lastListSync = new Map<string, number>();
 
-  /** Conciliación en segundo plano de cobros PIX (Ia2Pay) pendientes (round-robin sin inanición), aunque el recaudador cierre la app. */
-  async reconcilePendingIa2PayCollections(maxChecks = 5): Promise<number> {
+  private shouldSyncIa2PayCollection(col: CollectorCollection, nowMs: number): boolean {
+    if (col.provider !== 'ia2pay') return false;
+    if (nowMs - col.createdAt.getTime() > 24 * 60 * 60_000) return false;
+    if (col.status === 'pending') return true;
+    // Aunque haya expirado o se haya cancelado localmente, conciliamos durante 24 h por si el pagador igual pagó el QR en Brasil.
+    if ((col.status === 'expired' || col.status === 'canceled') && !col.companyTransactionId) return true;
+    return false;
+  }
+
+  private lookupPrefetchedIa2Pay(
+    col: CollectorCollection,
+    prefetched?: Map<string, Ia2PayOrder>,
+  ): Ia2PayOrder | undefined {
+    if (!prefetched) return undefined;
+    const providerIdem = `col_${col.collectorUserId}_${col.idempotencyKey}`.slice(0, 120);
+    return (
+      prefetched.get(col.providerRequestId) ??
+      prefetched.get(providerIdem) ??
+      prefetched.get(col.idempotencyKey)
+    );
+  }
+
+  /** Conciliación en segundo plano de cobros PIX (Ia2Pay) pendientes y cancelados/expirados (<24h), compartiendo lote `prefetched`. */
+  async reconcilePendingIa2PayCollections(
+    maxChecks = 5,
+    prefetched?: Map<string, Ia2PayOrder>,
+  ): Promise<number> {
     if (!this.d.ia2pay) return 0;
     const now = this.d.clock.now();
     const nowMs = now.getTime();
     let settled = 0;
     let checks = 0;
-    const pending = [...this.collections.values()]
-      .filter((col) => col.provider === 'ia2pay' && col.status === 'pending' && nowMs - col.createdAt.getTime() <= 24 * 60 * 60_000)
-      .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
+    const candidates = [...this.collections.values()]
+      .filter((col) => this.shouldSyncIa2PayCollection(col, nowMs))
+      .sort((a, b) => {
+        const pa = a.status === 'pending' ? 0 : 1;
+        const pb = b.status === 'pending' ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        return (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0);
+      });
 
-    for (const col of pending) {
-      if (checks >= maxChecks) break;
+    const networkLimit = prefetched ? Math.min(maxChecks, 2) : maxChecks;
+
+    for (const col of candidates) {
+      const remote = this.lookupPrefetchedIa2Pay(col, prefetched);
+      if (remote) {
+        this.lastBackgroundCheck.set(col.id, nowMs);
+        const wasPaid = col.status === 'paid';
+        await this.pollIa2PayCollection(col, remote);
+        if (!wasPaid && (col.status as string) === 'paid') settled += 1;
+        continue;
+      }
+
+      if (checks >= networkLimit) continue;
       const ageMs = nowMs - col.createdAt.getTime();
-      const minGap = ageMs < 20 * 60_000 ? 5_000 : ageMs < 60 * 60_000 ? 15_000 : 60_000;
+      const minGap =
+        col.status !== 'pending'
+          ? 120_000
+          : ageMs < 20 * 60_000
+            ? 5_000
+            : ageMs < 60 * 60_000
+              ? 15_000
+              : 60_000;
       if (nowMs - (this.lastBackgroundCheck.get(col.id) ?? 0) < minGap) continue;
       this.lastBackgroundCheck.set(col.id, nowMs);
       checks += 1;
+      const wasPaid = col.status === 'paid';
       await this.pollIa2PayCollection(col);
-      if ((col.status as string) === 'paid') settled += 1;
+      if (!wasPaid && (col.status as string) === 'paid') settled += 1;
     }
 
     // Backfill en segundo plano de payers[] / transaction_hash para cobros recién pagados (nunca reacredita).
@@ -2251,7 +2511,13 @@ export class CollectorService {
       )
       .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
     for (const col of needsMeta) {
-      if (backfillChecks >= 2) break;
+      const remote = this.lookupPrefetchedIa2Pay(col, prefetched);
+      if (remote) {
+        this.lastBackgroundCheck.set(col.id, nowMs);
+        await this.pollIa2PayCollection(col, remote);
+        continue;
+      }
+      if (backfillChecks >= 2) continue;
       if (nowMs - (this.lastBackgroundCheck.get(col.id) ?? 0) < 30_000) continue;
       this.lastBackgroundCheck.set(col.id, nowMs);
       backfillChecks += 1;
@@ -2282,16 +2548,114 @@ export class CollectorService {
     ]);
   }
 
-  /** Webhook de Ia2Pay para cobros de Recaudadores: verifica contra la API antes de acreditar. */
+  /** Webhook de Ia2Pay para cobros de Recaudadores: verifica contra la API antes de acreditar o enriquecer metadatos. */
   async handleIa2PayCollectionWebhook(payload: unknown): Promise<{ matched: boolean; collectionId: string | null }> {
     const obj = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
     const nested = (obj.data && typeof obj.data === 'object' ? obj.data : {}) as Record<string, unknown>;
     const orderId = String(obj.order_id ?? nested.order_id ?? obj.id ?? nested.id ?? '').trim();
-    const colId = orderId ? this.collectionByProviderReq.get(orderId) : undefined;
-    const col = colId ? this.collections.get(colId) : undefined;
+    const idemKey = String(obj.idempotency_key ?? nested.idempotency_key ?? '').trim();
+
+    let col: CollectorCollection | undefined;
+    if (orderId) {
+      const colId = this.collectionByProviderReq.get(orderId);
+      if (colId) col = this.collections.get(colId);
+    }
+    if (!col && idemKey) {
+      for (const candidate of this.collections.values()) {
+        if (candidate.provider !== 'ia2pay') continue;
+        const providerIdem = `col_${candidate.collectorUserId}_${candidate.idempotencyKey}`.slice(0, 120);
+        if (candidate.idempotencyKey === idemKey || providerIdem === idemKey) {
+          col = candidate;
+          break;
+        }
+      }
+    }
     if (!col || col.provider !== 'ia2pay') return { matched: false, collectionId: null };
-    if (col.status === 'pending') await this.pollIa2PayCollection(col);
+
+    const nowMs = this.d.clock.now().getTime();
+    const needsMetaBackfill =
+      col.status === 'paid' &&
+      (!col.payerName || !col.endToEndId || !col.transactionHash || !col.payers?.length);
+    if (this.shouldSyncIa2PayCollection(col, nowMs) || needsMetaBackfill) {
+      await this.pollIa2PayCollection(col);
+    }
     return { matched: true, collectionId: col.id };
+  }
+
+  /**
+   * Cancela un cobro PIX pendiente del Recaudador (`DELETE /collectors/collections/:id`).
+   * Primero consulta al proveedor: si ya está pagado, liquida y devuelve `'paid'`;
+   * si sigue pendiente, cancela en el proveedor (best-effort), marca `'canceled'` (libera el límite diario) y persiste.
+   */
+  async cancelCollectorCollection(collectorUser: User, collectionId: string): Promise<CollectorCollectionView> {
+    this.requireCollector(collectorUser);
+    const col = this.collections.get(collectionId);
+    if (!col || col.collectorUserId !== collectorUser.id) {
+      throw new AppError('NOT_FOUND', 'Cobro no encontrado');
+    }
+    if (col.status === 'paid') {
+      return this.presentCollection(col);
+    }
+    if (col.status !== 'pending') {
+      throw new AppError('CONFLICT', 'Solo se pueden cancelar cobros pendientes', { status: col.status });
+    }
+
+    if (col.provider === 'ia2pay' && this.d.ia2pay) {
+      await this.pollIa2PayCollection(col);
+      if ((col.status as CollectorCollectionStatus) === 'paid') {
+        return this.presentCollection(col);
+      }
+      if ((col.status as CollectorCollectionStatus) === 'pending') {
+        await this.d.ia2pay.cancelOrder(col.providerRequestId).catch((err) => {
+          this.d.logger.warn(
+            { collectionId: col.id, providerRequestId: col.providerRequestId, err: (err as Error).message },
+            'ia2pay cancelOrder refused; marking collector collection canceled locally',
+          );
+        });
+      }
+    } else if (col.provider === 'foxbit' && collectorUser.collector.foxbitSubMemberSn) {
+      try {
+        const remote = await this.d.foxbit.getPixDepositRequest(
+          collectorUser.collector.foxbitSubMemberSn,
+          col.providerRequestId,
+        );
+        if (remote) {
+          const st = remote.status.toUpperCase();
+          if (st === 'COMPLETED' || st === 'ACCEPTED' || st === 'PAID') {
+            await this.settlePaidCollection(col, {
+              depositSn: remote.depositSn,
+              endToEndId: remote.endToEndId,
+            });
+            return this.presentCollection(col);
+          }
+        }
+      } catch (err) {
+        this.d.logger.warn({ collectionId: col.id, err }, 'foxbit check before cancel failed');
+      }
+    }
+
+    await this.mutex.run(`col:${col.id}`, async () => {
+      if ((col.status as CollectorCollectionStatus) === 'paid') return;
+      if ((col.status as CollectorCollectionStatus) === 'pending') {
+        col.status = 'canceled';
+        col.updatedAt = this.d.clock.now();
+        await this.persistState();
+      }
+    });
+
+    if ((col.status as CollectorCollectionStatus) === 'canceled') {
+      await this.recordUserAudit(
+        collectorUser,
+        'collector.collection_canceled',
+        'collector_collection',
+        col.id,
+        'Cobro PIX cancelado por el recaudador',
+        null,
+        { provider: col.provider, providerRequestId: col.providerRequestId, status: col.status },
+      );
+    }
+
+    return this.presentCollection(col);
   }
 
   async getCollectorCollection(user: User, collectionId: string): Promise<CollectorCollectionView> {
@@ -2301,13 +2665,14 @@ export class CollectorService {
       throw new AppError('NOT_FOUND', 'Cobro no encontrado');
     }
     const now = this.d.clock.now();
+    const nowMs = now.getTime();
     const needsIa2PayMetadata =
       col.status === 'paid' &&
       col.provider === 'ia2pay' &&
       !col.payerName &&
       !col.endToEndId &&
-      now.getTime() - col.createdAt.getTime() < 24 * 60 * 60 * 1000;
-    if ((col.status === 'pending' || needsIa2PayMetadata) && col.provider === 'ia2pay') {
+      nowMs - col.createdAt.getTime() < 24 * 60 * 60 * 1000;
+    if ((this.shouldSyncIa2PayCollection(col, nowMs) || needsIa2PayMetadata) && col.provider === 'ia2pay') {
       await this.pollIa2PayCollection(col);
     } else if (col.status === 'pending') {
       const sn = user.collector.foxbitSubMemberSn;
@@ -2325,9 +2690,11 @@ export class CollectorService {
               col.status = 'returned';
               col.rejectionReason = remote.rejectionReason ?? 'Pago devuelto por Foxbit (titular o monto distinto)';
               col.updatedAt = now;
+              await this.persistState();
             } else if (st === 'EXPIRED' || now >= col.expiresAt) {
               col.status = 'expired';
               col.updatedAt = now;
+              await this.persistState();
             }
           }
         } catch (err) {
@@ -2336,6 +2703,7 @@ export class CollectorService {
       } else if (now >= col.expiresAt) {
         col.status = 'expired';
         col.updatedAt = now;
+        await this.persistState();
       }
     }
     return this.presentCollection(col);
@@ -2359,12 +2727,19 @@ export class CollectorService {
     let todayPaidMinor = 0n;
     let totalPaidCount = 0;
     let totalPaidMinor = 0n;
+    let expiredAny = false;
 
     for (const col of this.collections.values()) {
       if (col.collectorUserId !== user.id) continue;
-      if (col.status === 'pending' && now >= col.expiresAt) {
+      if (
+        col.status === 'pending' &&
+        (col.provider === 'ia2pay'
+          ? now.getTime() > col.expiresAt.getTime() + 10 * 60_000
+          : now >= col.expiresAt)
+      ) {
         col.status = 'expired';
         col.updatedAt = now;
+        expiredAny = true;
       }
       if (col.status === 'paid') {
         totalPaidCount += 1;
@@ -2376,6 +2751,7 @@ export class CollectorService {
       }
       list.push(col);
     }
+    if (expiredAny) await this.persistState();
 
     list.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     const countryCfg = getCollectorCountryConfig(user.collector.country);
@@ -2649,6 +3025,8 @@ export class CollectorService {
           };
           this.dispersions.set(id, ambiguousView);
           this.dispersionByIdempotency.set(composite, id);
+          this.dispersionIdemKeyById.set(id, composite);
+          await this.persistState();
           this.d.logger.error(
             { dispersionId: id, txnId, companyUserId: businessUser.id, provider: this.d.copDispersor.providerId, err: errMsg },
             'cop dispersion outcome AMBIGUOUS: hold kept, registered as pending + flagged for manual reconciliation',
@@ -2688,6 +3066,8 @@ export class CollectorService {
         };
         this.dispersions.set(id, failedView);
         this.dispersionByIdempotency.set(composite, id);
+        this.dispersionIdemKeyById.set(id, composite);
+        await this.persistState();
         await this.recordUserAudit(
           businessUser,
           'business.cop_dispersion_failed',
@@ -2744,6 +3124,8 @@ export class CollectorService {
       };
       this.dispersions.set(id, view);
       this.dispersionByIdempotency.set(composite, id);
+      this.dispersionIdemKeyById.set(id, composite);
+      await this.persistState();
 
       await this.recordUserAudit(
         businessUser,
@@ -2795,7 +3177,10 @@ export class CollectorService {
         await this.d.repos.users.update(target);
         this.d.logger.info({ userId: target.id, sn, kycLevel, mapped }, 'foxbit sub_member kyc updated');
       }
-      if (eventId) this.processedWebhookEvents.add(eventId);
+      if (eventId) {
+        this.processedWebhookEvents.add(eventId);
+        await this.persistState();
+      }
       return { ok: true, processed: 'SUB_MEMBER_KYC' };
     }
 
@@ -2833,11 +3218,17 @@ export class CollectorService {
         await this.settlePaidCollection(matched, { depositSn, endToEndId });
       }
 
-      if (eventId) this.processedWebhookEvents.add(eventId);
+      if (eventId) {
+        this.processedWebhookEvents.add(eventId);
+        await this.persistState();
+      }
       return { ok: true, processed: 'SUB_MEMBER_DEPOSIT', collectionId: matched?.id ?? null };
     }
 
-    if (eventId) this.processedWebhookEvents.add(eventId);
+    if (eventId) {
+      this.processedWebhookEvents.add(eventId);
+      await this.persistState();
+    }
     return { ok: true, processed: webhookType || 'IGNORED' };
   }
 

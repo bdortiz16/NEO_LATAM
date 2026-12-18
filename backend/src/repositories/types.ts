@@ -334,6 +334,18 @@ export interface CulqiOrderRepo {
   listAll(): Promise<CulqiOrder[]>;
 }
 
+export interface CollectorStateSnapshot {
+  collections: unknown[];
+  dispersions: unknown[];
+  processedWebhookEvents: string[];
+}
+
+export interface CollectorStateRepo {
+  load(): Promise<CollectorStateSnapshot | null>;
+  loadSync?(): CollectorStateSnapshot | null;
+  save(snapshot: CollectorStateSnapshot): Promise<void>;
+}
+
 export interface Repositories {
   users: UserRepo;
   devices: DeviceRepo;
@@ -372,6 +384,8 @@ export interface Repositories {
   securityTickets: SecurityTicketRepo;
   businessInvites: BusinessInviteRepo;
   businessDevices: BusinessDeviceRepo;
+  collectorState?: CollectorStateRepo;
 }
+
 
 

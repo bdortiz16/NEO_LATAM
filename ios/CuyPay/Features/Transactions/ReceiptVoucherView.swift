@@ -34,6 +34,24 @@ struct CuyPayVoucherCard: View {
         return transaction.amount
     }
 
+    private var isSavingsSettlement: Bool {
+        if transaction.type == .savings { return true }
+        if let ref = transaction.providerRef, ref.hasPrefix("sbk_") { return true }
+        let lowerTitle = transaction.title.lowercased()
+        return transaction.type == .deposit
+            && transaction.direction == .in
+            && (lowerTitle.contains("ahorro") || lowerTitle.contains("bolsillo de ahorro"))
+    }
+
+    private var isLoanDisbursement: Bool {
+        if transaction.type == .loan { return true }
+        if let ref = transaction.providerRef, ref.hasPrefix("loan_") { return true }
+        let lowerTitle = transaction.title.lowercased()
+        return transaction.type == .deposit
+            && transaction.direction == .in
+            && (lowerTitle.contains("crédito") || lowerTitle.contains("credito") || lowerTitle.contains("desembolso"))
+    }
+
     private var statusPalette: (color: Color, icon: String, headline: String, subheadline: String?) {
         let electricBlue = Theme.blueSolid
         let neoOrange = Theme.orangeSolid
@@ -43,6 +61,12 @@ struct CuyPayVoucherCard: View {
         case .completed:
             switch transaction.type {
             case .deposit:
+                if isSavingsSettlement {
+                    return (electricBlue, "lock.rotation", "Reintegro de ahorro exitoso", "Ahorro Neo · Capital e intereses")
+                }
+                if isLoanDisbursement {
+                    return (electricBlue, "banknote.fill", "Crédito desembolsado", "Crédito Neo · Disponible en tu cuenta")
+                }
                 return (electricBlue, "arrow.down.left.circle.fill", "Depósito recibido", "Acreditado en tu cuenta Neo")
             case .transfer:
                 return (
@@ -74,7 +98,7 @@ struct CuyPayVoucherCard: View {
                     electricBlue,
                     "banknote.fill",
                     isIncoming ? "Crédito desembolsado" : "Pago de crédito aplicado",
-                    "Créditos Neo"
+                    "Crédito Neo"
                 )
             case .unknown:
                 return (electricBlue, "checkmark", "Operación exitosa", nil)
@@ -104,6 +128,8 @@ struct CuyPayVoucherCard: View {
         case .transfer:
             return isIncoming ? "Enviado por" : "Destinatario"
         case .deposit:
+            if isSavingsSettlement { return "Bolsillo" }
+            if isLoanDisbursement { return "Concepto" }
             return "Origen"
         case .conversion:
             return "Conversión"
@@ -123,22 +149,32 @@ struct CuyPayVoucherCard: View {
         case .cardPocket: return "Neo · Bolsillo Tarjeta"
         case .cardPurchase: return "Red Visa · Tarjeta Neo"
         case .conversion: return "Neo · Conversión FX"
-        case .savings: return "Neo · Bolsillo de Ahorro"
-        case .loan: return "Neo · Créditos"
-        default:
+        case .savings: return "Ahorro Neo"
+        case .loan: return "Crédito Neo"
+        case .transfer:
+            return "Bre-B"
+        case .deposit, .unknown:
+            if isSavingsSettlement { return "Ahorro Neo" }
+            if isLoanDisbursement { return "Crédito Neo" }
             let sub = transaction.subtitle ?? ""
-            if transaction.conversion?.fromCurrency == .brl
-                || transaction.title.localizedCaseInsensitiveContains("pix")
-                || sub.localizedCaseInsensitiveContains("pix") {
+            if transaction.type == .deposit,
+               (transaction.conversion?.fromCurrency == .brl
+                   || transaction.providerRef?.hasPrefix("pix_") == true
+                   || transaction.providerRef?.hasPrefix("pxo_") == true
+                   || transaction.providerRef?.hasPrefix("ia2") == true
+                   || transaction.title.localizedCaseInsensitiveContains("pix")
+                   || sub.localizedCaseInsensitiveContains("pix")) {
                 return "PIX · Brasil"
             }
-            if transaction.title.localizedCaseInsensitiveContains("culqi")
-                || transaction.title.localizedCaseInsensitiveContains("perú")
-                || sub.localizedCaseInsensitiveContains("culqi")
-                || sub.localizedCaseInsensitiveContains("yape")
-                || sub.localizedCaseInsensitiveContains("plin")
-                || sub.localizedCaseInsensitiveContains("perú")
-                || sub.localizedCaseInsensitiveContains("s/") {
+            if transaction.type == .deposit,
+               (transaction.providerRef?.hasPrefix("culqi:") == true
+                   || transaction.title.localizedCaseInsensitiveContains("culqi")
+                   || transaction.title.localizedCaseInsensitiveContains("perú")
+                   || sub.localizedCaseInsensitiveContains("culqi")
+                   || sub.localizedCaseInsensitiveContains("yape")
+                   || sub.localizedCaseInsensitiveContains("plin")
+                   || sub.localizedCaseInsensitiveContains("perú")
+                   || sub.localizedCaseInsensitiveContains("s/")) {
                 return "Perú · Culqi"
             }
             return "Bre-B"
@@ -259,6 +295,28 @@ struct CuyPayVoucherCard: View {
                     primary: transaction.title,
                     secondary: transaction.subtitle
                 )
+
+                if let note = transaction.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !note.isEmpty,
+                   note != transaction.subtitle {
+                    subtleLine
+                    voucherRow(
+                        label: "Concepto",
+                        primary: note,
+                        secondary: nil
+                    )
+                }
+
+                if (transaction.status == .failed || transaction.status == .reversed),
+                   let reason = transaction.failureReason?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !reason.isEmpty {
+                    subtleLine
+                    voucherRow(
+                        label: "Motivo",
+                        primary: reason,
+                        secondary: nil
+                    )
+                }
 
                 if let sender = cleanSenderName, !isIncoming && transaction.type == .transfer {
                     subtleLine

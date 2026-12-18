@@ -1,4 +1,56 @@
+import type { Ia2PayOrder } from '../adapters/ia2pay/index.js';
 import type { Container } from '../container.js';
+
+/**
+ * Ejecuta un ciclo de conciliación Ia2Pay (Personas + Recaudadores compartiendo 1 sola llamada `listOrders(1, 50)`)
+ * y Culqi (Perú). Exportada para permitir pruebas determinísticas sin esperar el intervalo de 6 s.
+ */
+export async function runReconcileCycle(
+  container: Container,
+): Promise<{ pix: number; collectors: number; culqi: number }> {
+  const { deps, services } = container;
+  let prefetched: Map<string, Ia2PayOrder> | undefined;
+  if (deps.ia2pay?.listOrders) {
+    try {
+      const orders = await deps.ia2pay.listOrders(1, 50);
+      prefetched = new Map<string, Ia2PayOrder>();
+      for (const ord of orders) {
+        if (ord.orderId) prefetched.set(ord.orderId, ord);
+        if (ord.idempotencyKey) prefetched.set(ord.idempotencyKey, ord);
+      }
+    } catch (err) {
+      deps.logger.warn(
+        { err: (err as Error).message },
+        'ia2pay batch listOrders failed; falling back to per-order reconcile',
+      );
+    }
+  }
+
+  let pix = 0;
+  let collectors = 0;
+  let culqi = 0;
+
+  try {
+    pix = await services.pix.reconcilePendingOrders(6, prefetched);
+    if (pix) deps.logger.info({ credited: pix }, 'ia2pay pix orders credited in background');
+  } catch (err) {
+    deps.logger.error({ err: (err as Error).message }, 'ia2pay pix reconcile failed');
+  }
+  try {
+    collectors = await services.collectors.reconcilePendingIa2PayCollections(5, prefetched);
+    if (collectors) deps.logger.info({ settled: collectors }, 'ia2pay collector collections settled in background');
+  } catch (err) {
+    deps.logger.error({ err: (err as Error).message }, 'ia2pay collector reconcile failed');
+  }
+  try {
+    culqi = await services.culqi.reconcilePendingOrders();
+    if (culqi) deps.logger.info({ credited: culqi }, 'culqi orders credited in background');
+  } catch (err) {
+    deps.logger.error({ err: (err as Error).message }, 'culqi reconcile failed');
+  }
+
+  return { pix, collectors, culqi };
+}
 
 /**
  * Job de sondeo: depósitos Bre-B entrantes + estado de envíos pendientes en Coinsenda.
@@ -62,24 +114,7 @@ export function startPoller(container: Container): () => void {
     if (reconciling) return;
     reconciling = true;
     try {
-      try {
-        const pix = await services.pix.reconcilePendingOrders();
-        if (pix) deps.logger.info({ credited: pix }, 'ia2pay pix orders credited in background');
-      } catch (err) {
-        deps.logger.error({ err: (err as Error).message }, 'ia2pay pix reconcile failed');
-      }
-      try {
-        const cols = await services.collectors.reconcilePendingIa2PayCollections();
-        if (cols) deps.logger.info({ settled: cols }, 'ia2pay collector collections settled in background');
-      } catch (err) {
-        deps.logger.error({ err: (err as Error).message }, 'ia2pay collector reconcile failed');
-      }
-      try {
-        const culqi = await services.culqi.reconcilePendingOrders();
-        if (culqi) deps.logger.info({ credited: culqi }, 'culqi orders credited in background');
-      } catch (err) {
-        deps.logger.error({ err: (err as Error).message }, 'culqi reconcile failed');
-      }
+      await runReconcileCycle(container);
     } finally {
       reconciling = false;
     }

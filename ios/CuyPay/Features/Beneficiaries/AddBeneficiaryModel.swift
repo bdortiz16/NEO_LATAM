@@ -117,6 +117,7 @@ final class AddBeneficiaryModel {
     var alias = ""
     var nickname = ""
     var pendingQRPayload: String?
+    var pendingQRAlias: String?
     var errorMessage: String?
 
     init(api: any CuyPayAPI) {
@@ -128,6 +129,7 @@ final class AddBeneficiaryModel {
     func applyScannedQR(_ parsed: ParsedBrebQR) {
         alias = parsed.primaryKey
         pendingQRPayload = parsed.isEmvCo ? parsed.rawPayload : nil
+        pendingQRAlias = parsed.isEmvCo ? parsed.primaryKey : nil
         errorMessage = nil
     }
 
@@ -144,6 +146,7 @@ final class AddBeneficiaryModel {
                 alias = parsed.primaryKey
                 effectiveQRPayload = parsed.rawPayload
                 pendingQRPayload = parsed.rawPayload
+                pendingQRAlias = parsed.primaryKey
             }
         }
 
@@ -195,6 +198,7 @@ final class AddBeneficiaryModel {
         alias = ""
         nickname = ""
         pendingQRPayload = nil
+        pendingQRAlias = nil
         errorMessage = nil
         phase = .enterKey
     }

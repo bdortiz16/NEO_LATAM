@@ -195,8 +195,8 @@ export function registerAccountRoutes(app: FastifyInstance, { deps, services }: 
   app.post('/me/password', authRl, async (req) => {
     const body = parse(
       z.object({
-        currentPassword: z.string().min(1).max(200).optional(),
-        newPassword: z.string().min(4, 'La nueva contraseña debe tener al menos 4 caracteres').max(200),
+        currentPassword: z.string().min(1).max(128).optional(),
+        newPassword: z.string().min(4, 'La nueva contraseña debe tener al menos 4 caracteres').max(128),
         faceProof: z.string().min(10).max(200).optional(),
       }),
       req.body,

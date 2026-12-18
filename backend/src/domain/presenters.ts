@@ -127,6 +127,8 @@ export const presentTransaction = (t: Transaction) => ({
   status: t.status,
   title: rebrand(t.title),
   subtitle: rebrand(t.subtitle),
+  description: t.description ?? null,
+  failureReason: t.failureReason ?? null,
   ...(t.conversion
     ? {
         conversion: {

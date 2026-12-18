@@ -32,6 +32,7 @@ final class WalletStore {
     var hasLoadedOnce = false
     var errorMessage: String?
     var unreadNotificationsCount = 0
+    var isRemotePushRegistered = false
     var onSessionExpired: (@MainActor () -> Void)?
 
     private var activeUserId: String?
@@ -97,6 +98,14 @@ final class WalletStore {
     }
 
     func refreshAll() async {
+        await performRefreshAll()
+        if needsAnotherLiveRefresh && !Task.isCancelled {
+            needsAnotherLiveRefresh = false
+            await refreshLiveState(allowHaptic: false)
+        }
+    }
+
+    private func performRefreshAll() async {
         isLoading = true
         defer {
             isLoading = false
@@ -118,7 +127,7 @@ final class WalletStore {
             wallets = try await walletsTask
             errorMessage = nil
         } catch let apiErr as APIError {
-            if case .server(let status, _, _, _) = apiErr, status == 401 || status == 403 {
+            if case .server(let status, _, _, _) = apiErr, status == 401 {
                 onSessionExpired?()
             } else if case .notAuthenticated = apiErr {
                 onSessionExpired?()
@@ -141,8 +150,6 @@ final class WalletStore {
         } catch {
             // Se reintenta al abrir "Recibir".
         }
-        cards = []
-        cardsLoaded = true
         if let savCfg = try? await savingsCfgTask { savingsConfig = savCfg }
         if let sav = try? await userSavingsTask { userSavings = sav }
         savingsLoaded = true
@@ -154,11 +161,10 @@ final class WalletStore {
     /// Sincronización silenciosa en vivo (sin parpadeo ni esqueletos de carga):
     /// actualiza saldo disponible, movimientos entrantes, ahorros y créditos automáticamente.
     func refreshLiveState(allowHaptic: Bool = true) async {
-        if isLiveRefreshing {
+        if isLiveRefreshing || isLoading {
             needsAnotherLiveRefresh = true
             return
         }
-        guard !isLoading else { return }
         isLiveRefreshing = true
         repeat {
             needsAnotherLiveRefresh = false
@@ -183,7 +189,7 @@ final class WalletStore {
             }
             errorMessage = nil
         } catch let apiErr as APIError {
-            if case .server(let status, _, _, _) = apiErr, status == 401 || status == 403 {
+            if case .server(let status, _, _, _) = apiErr, status == 401 {
                 onSessionExpired?()
             } else if case .notAuthenticated = apiErr {
                 onSessionExpired?()
@@ -330,36 +336,35 @@ final class WalletStore {
 
     // MARK: - Detección de nuevos depósitos y centro de notificaciones
 
-    private var userScopeKey: String {
-        activeUserId ?? "default"
-    }
-
-    private var seenDepositsStorageKey: String {
-        "cuypay.seenDepositIds.\(userScopeKey)"
-    }
-
-    private var lastReadNotificationsKey: String {
-        "cuypay.notificationsLastRead.\(userScopeKey)"
-    }
-
     func markNotificationsRead() {
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastReadNotificationsKey)
+        guard let uid = activeUserId, !uid.isEmpty else {
+            unreadNotificationsCount = 0
+            return
+        }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "cuypay.notificationsLastRead.\(uid)")
         unreadNotificationsCount = 0
     }
 
     private func recalculateUnreadNotifications(from items: [WalletTransaction]) {
-        let defaults = UserDefaults.standard
-        if defaults.object(forKey: lastReadNotificationsKey) == nil {
-            let baseline = items.first?.createdAt.timeIntervalSince1970 ?? Date().timeIntervalSince1970
-            defaults.set(baseline, forKey: lastReadNotificationsKey)
+        guard let uid = activeUserId, !uid.isEmpty else {
             unreadNotificationsCount = 0
             return
         }
-        let lastRead = defaults.double(forKey: lastReadNotificationsKey)
+        let key = "cuypay.notificationsLastRead.\(uid)"
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: key) == nil {
+            let baseline = items.first?.createdAt.timeIntervalSince1970 ?? Date().timeIntervalSince1970
+            defaults.set(baseline, forKey: key)
+            unreadNotificationsCount = 0
+            return
+        }
+        let lastRead = defaults.double(forKey: key)
         unreadNotificationsCount = items.filter { $0.createdAt.timeIntervalSince1970 > lastRead + 0.5 }.count
     }
 
     private func processIncomingDeposits(_ items: [WalletTransaction], allowHaptic: Bool) {
+        guard let uid = activeUserId, !uid.isEmpty else { return }
+        let seenKey = "cuypay.seenDepositIds.\(uid)"
         let defaults = UserDefaults.standard
         let deposits = items.filter {
             ($0.type == .deposit || $0.type == .loan || $0.type == .savings) &&
@@ -369,29 +374,39 @@ final class WalletStore {
 
         // Primera sincronización en este dispositivo para este usuario: sembramos los IDs actuales
         // sin disparar notificaciones retroactivas del historial pasado.
-        guard let stored = defaults.stringArray(forKey: seenDepositsStorageKey) else {
+        guard let stored = defaults.stringArray(forKey: seenKey) else {
             let seeded = ["__initialized__"] + deposits.map(\.id)
-            defaults.set(Array(seeded.prefix(400)), forKey: seenDepositsStorageKey)
+            defaults.set(Array(seeded.prefix(400)), forKey: seenKey)
             recalculateUnreadNotifications(from: items)
             return
         }
 
         var seenSet = Set(stored)
-        let unseenDeposits = deposits.filter { !seenSet.contains($0.id) }
+        let newlySeen = deposits.filter { !seenSet.contains($0.id) }
 
-        if !unseenDeposits.isEmpty {
+        if !newlySeen.isEmpty {
             var updatedList = stored
-            for dep in unseenDeposits {
+            for dep in newlySeen {
                 seenSet.insert(dep.id)
                 updatedList.insert(dep.id, at: min(1, updatedList.count))
             }
-            defaults.set(Array(updatedList.prefix(400)), forKey: seenDepositsStorageKey)
+            defaults.set(Array(updatedList.prefix(400)), forKey: seenKey)
 
-            if allowHaptic {
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let unseenByRemotePush = newlySeen.filter {
+                !DepositNotificationManager.shared.wasDeliveredByRemotePush($0.id)
             }
-            for dep in unseenDeposits.reversed() {
-                DepositNotificationManager.shared.notifyIncomingDeposit(dep)
+
+            if !unseenByRemotePush.isEmpty {
+                if allowHaptic {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
+                // Respaldo local SOLO cuando APNs remoto no está registrado (ej. simulador).
+                // Con APNs registrado, el backend ya entrega el push nativo (cero duplicados).
+                if !isRemotePushRegistered {
+                    for dep in unseenByRemotePush.reversed() {
+                        DepositNotificationManager.shared.notifyIncomingDeposit(dep)
+                    }
+                }
             }
         }
 
@@ -419,6 +434,7 @@ final class WalletStore {
         hasLoadedOnce = false
         errorMessage = nil
         unreadNotificationsCount = 0
+        isRemotePushRegistered = false
         activeUserId = nil
         needsAnotherLiveRefresh = false
     }

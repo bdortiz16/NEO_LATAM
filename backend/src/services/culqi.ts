@@ -7,7 +7,7 @@ import { applySpread, convertMinor, parseRate, rateToNumber } from '../lib/money
 import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { LedgerService } from './ledger.js';
 import type { LimitsService } from './limits.js';
-import { assertNotFrozen, getFxSettings } from './runtime-config.js';
+import { assertNotFrozen, getCustomerControl, getFxSettings } from './runtime-config.js';
 
 const MIN_PEN_MINOR = 600; // S/ 6.00 (mínimo de billeteras móviles Yape/Plin en Culqi)
 const MAX_PEN_MINOR = 500_000; // S/ 5.000,00
@@ -543,6 +543,14 @@ export class CulqiService {
         await this.d.repos.transactions.create(txn);
         await this.ledger.credit(user.id, 'COP', copMinor, txn.id, 'fx_clearing');
         await this.limits.record(user.id, 'deposit_in', copMinor, txn.id);
+        const control = await getCustomerControl(this.d, user.id);
+        if (control.status === 'frozen') {
+          await this.ledger.hold(user.id, 'COP', copMinor, txn.id);
+          control.heldDepositTxnIds.push(txn.id);
+          control.updatedAt = now;
+          await this.d.repos.customerControls.upsert(control);
+          this.d.logger.warn({ userId: user.id, txnId: txn.id }, 'culqi deposit to frozen account held');
+        }
         await this.d.events.publish({ type: 'transaction.created', txn });
         freshOrder.transactionId = txnId;
       }

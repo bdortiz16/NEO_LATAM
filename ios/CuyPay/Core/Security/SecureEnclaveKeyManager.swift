@@ -59,8 +59,6 @@ final class SecureEnclaveKeyManager: DeviceSigning {
     }
 
     func createKey() async throws -> String {
-        try deleteKey()
-
         if SecureEnclave.isAvailable {
             var error: Unmanaged<CFError>?
             guard let access = SecAccessControlCreateWithFlags(

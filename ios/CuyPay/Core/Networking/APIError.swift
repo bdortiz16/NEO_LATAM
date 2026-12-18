@@ -96,6 +96,9 @@ enum APIError: Error, Hashable, Sendable, LocalizedError {
     var userMessage: String {
         switch self {
         case .server(let status, let code, let message, let limit):
+            if code == .limitExceeded, let limit {
+                return Self.message(for: code, limit: limit)
+            }
             if let message, !message.trimmingCharacters(in: .whitespaces).isEmpty {
                 return message
             }

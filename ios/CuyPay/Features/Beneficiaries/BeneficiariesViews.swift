@@ -10,6 +10,7 @@ struct BeneficiariesView: View {
     @State private var pendingDelete: Beneficiary?
     @State private var deletingId: String?
     @State private var errorMessage: String?
+    @State private var deleteErrorMessage: String?
 
     var body: some View {
         ZStack {
@@ -30,6 +31,7 @@ struct BeneficiariesView: View {
                         .buttonStyle(.plain)
 
                         Button(role: .destructive) {
+                            deleteErrorMessage = nil
                             pendingDelete = beneficiary
                         } label: {
                             Group {
@@ -51,6 +53,7 @@ struct BeneficiariesView: View {
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) {
+                            deleteErrorMessage = nil
                             pendingDelete = beneficiary
                         } label: {
                             Label("Eliminar", systemImage: "trash")
@@ -65,6 +68,7 @@ struct BeneficiariesView: View {
                             }
                         }
                         Button(role: .destructive) {
+                            deleteErrorMessage = nil
                             pendingDelete = beneficiary
                         } label: {
                             Label("Eliminar", systemImage: "trash")
@@ -80,10 +84,13 @@ struct BeneficiariesView: View {
                     ContentUnavailableView {
                         Label("Sin beneficiarios", systemImage: "person.2")
                     } description: {
-                        Text("Inscribe la llave Bre-B de las personas a las que les envías dinero.")
+                        Text(app.isKYCApproved
+                             ? "Inscribe la llave Bre-B de las personas a las que les envías dinero."
+                             : "Verifica tu identidad para inscribir beneficiarios y enviar dinero.")
                     } actions: {
                         Button("Agregar beneficiario") { showAdd = true }
                             .buttonStyle(.glassProminent)
+                            .disabled(!app.isKYCApproved)
                     }
                 }
             }
@@ -109,15 +116,22 @@ struct BeneficiariesView: View {
             DeleteBeneficiarySheet(
                 beneficiary: beneficiary,
                 isDeleting: deletingId == beneficiary.id,
+                errorMessage: deleteErrorMessage,
                 onConfirm: {
                     Task {
                         let deleted = await delete(beneficiary)
-                        if deleted { pendingDelete = nil }
+                        if deleted {
+                            deleteErrorMessage = nil
+                            pendingDelete = nil
+                        }
                     }
                 },
-                onCancel: { pendingDelete = nil }
+                onCancel: {
+                    deleteErrorMessage = nil
+                    pendingDelete = nil
+                }
             )
-            .presentationDetents([.height(340)])
+            .presentationDetents([.height(deleteErrorMessage == nil ? 340 : 420), .medium])
             .presentationDragIndicator(.visible)
         }
         .task { await store.refreshBeneficiaries() }
@@ -126,6 +140,7 @@ struct BeneficiariesView: View {
     @discardableResult
     private func delete(_ beneficiary: Beneficiary) async -> Bool {
         deletingId = beneficiary.id
+        deleteErrorMessage = nil
         errorMessage = nil
         defer { deletingId = nil }
         do {
@@ -138,7 +153,7 @@ struct BeneficiariesView: View {
         } catch APIError.biometricCancelled {
             return false
         } catch {
-            errorMessage = error.userMessage
+            deleteErrorMessage = error.userMessage
             return false
         }
     }
@@ -147,6 +162,7 @@ struct BeneficiariesView: View {
 private struct DeleteBeneficiarySheet: View {
     let beneficiary: Beneficiary
     let isDeleting: Bool
+    let errorMessage: String?
     let onConfirm: () -> Void
     let onCancel: () -> Void
 
@@ -188,6 +204,10 @@ private struct DeleteBeneficiarySheet: View {
                         }
                         Spacer()
                     }
+                }
+
+                if let errorMessage {
+                    ErrorBanner(message: errorMessage)
                 }
 
                 VStack(spacing: 10) {
@@ -349,7 +369,7 @@ private struct AddBeneficiaryContent: View {
                                 keyFocused = false
                                 Task { await model.resolve() }
                             }
-                            .onChange(of: model.alias) { _, newValue in
+                            .onChange(of: model.alias) { oldValue, newValue in
                                 let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                                 if trimmed.hasPrefix("0002") && trimmed.count > 30,
                                    case .valid(let parsed) = BrebQRParser.parse(trimmed),
@@ -357,8 +377,11 @@ private struct AddBeneficiaryContent: View {
                                     keyFocused = false
                                     model.applyScannedQR(parsed)
                                     Task { await model.resolve(qrPayload: parsed.rawPayload) }
-                                } else if model.pendingQRPayload != nil && trimmed != model.alias {
+                                } else if oldValue != newValue,
+                                          model.pendingQRPayload != nil,
+                                          newValue != model.pendingQRAlias {
                                     model.pendingQRPayload = nil
+                                    model.pendingQRAlias = nil
                                 }
                             }
                             .formFieldStyle()

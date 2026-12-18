@@ -232,11 +232,14 @@ export const DEFAULT_MAINTENANCE_MESSAGE =
 
 export async function getPixRouting(d: ServiceDeps): Promise<Versioned<PixRouting> & { maintenanceActive: boolean }> {
   const rec = await d.repos.settings.get<PixRouting>(PIX_ROUTING_KEY);
+  const rawUntil = rec?.value.maintenanceUntil as unknown;
+  const maintenanceUntil =
+    rawUntil instanceof Date ? rawUntil.toISOString() : typeof rawUntil === 'string' ? rawUntil : null;
   const value: PixRouting = rec
     ? {
         collectorProvider: rec.value.collectorProvider === 'ia2pay' ? 'ia2pay' : 'foxbit',
         paused: { foxbit: Boolean(rec.value.paused?.foxbit), ia2pay: Boolean(rec.value.paused?.ia2pay) },
-        maintenanceUntil: rec.value.maintenanceUntil ?? null,
+        maintenanceUntil,
         maintenanceMessage: rec.value.maintenanceMessage ?? null,
       }
     : DEFAULT_PIX_ROUTING;

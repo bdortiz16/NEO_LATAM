@@ -19,6 +19,7 @@ final class OnboardingModel {
         case kycStatus
     }
 
+    var startsAtPhone: Bool
     var path: [Step] = []
 
     var phoneDigits = ""
@@ -33,6 +34,10 @@ final class OnboardingModel {
 
     var isLoading = false
     var errorMessage: String?
+
+    init(startsAtPhone: Bool = false) {
+        self.startsAtPhone = startsAtPhone
+    }
 
     // MARK: Saneamiento (se llama desde `.onChange` en las vistas)
 
@@ -144,12 +149,12 @@ final class OnboardingModel {
         path.append(.faceID)
     }
 
-    /// Crea la clave en el Secure Enclave y registra la cuenta + dispositivo.
+    /// Crea la clave en el Secure Enclave (o reutiliza la existente si ya hay cuentas guardadas) y registra la cuenta + dispositivo.
     func enrollAndRegister(app: AppModel) async {
         guard !isLoading, let otpId else { return }
         guard isProfileValid else {
             errorMessage = String(localized: "Completa tu nombre y correo electrónico antes de continuar.")
-            path = [.phone, .otp, .profile]
+            path = startsAtPhone ? [.otp, .profile] : [.phone, .otp, .profile]
             return
         }
         isLoading = true
@@ -162,8 +167,17 @@ final class OnboardingModel {
             return
         }
 
+        let hadExistingKey = app.deviceKeys.hasKey()
+        var didCreateNewKey = false
         do {
-            let publicKey = try await app.deviceKeys.createKey()
+            let publicKey: String
+            if hadExistingKey, !app.savedAccounts.isEmpty,
+               let existingPublicKey = try? app.deviceKeys.publicKeyBase64() {
+                publicKey = existingPublicKey
+            } else {
+                publicKey = try await app.deviceKeys.createKey()
+                didCreateNewKey = !hadExistingKey
+            }
             let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let cleanFirst = firstName.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanLast = lastName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -185,13 +199,17 @@ final class OnboardingModel {
             app.rememberProfileHint(session.user)
             path.append(.kycIntro)
         } catch let error as APIError where error.code == .otpInvalid {
-            try? app.deviceKeys.deleteKey()
+            if didCreateNewKey {
+                try? app.deviceKeys.deleteKey()
+            }
             errorMessage = error.userMessage
-            path = [.phone, .otp]
+            path = startsAtPhone ? [.otp] : [.phone, .otp]
         } catch is DeviceKeyError {
             errorMessage = String(localized: "No pudimos crear la llave segura en este dispositivo.")
         } catch {
-            try? app.deviceKeys.deleteKey()
+            if didCreateNewKey {
+                try? app.deviceKeys.deleteKey()
+            }
             errorMessage = error.userMessage
         }
     }

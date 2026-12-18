@@ -1036,7 +1036,9 @@ private struct PayLoanSheet: View {
         if payFull { return remainingMinor }
         let clean = customAmountText.filter { "0123456789".contains($0) }
         guard let val = Int64(clean), val > 0 else { return 0 }
-        return min(remainingMinor, val * 100)
+        let (minor, overflow) = val.multipliedReportingOverflow(by: 100)
+        if overflow { return remainingMinor }
+        return min(remainingMinor, minor)
     }
 
     private var canPay: Bool {

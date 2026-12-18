@@ -293,19 +293,21 @@ export class BeneficiaryService {
     if (decision === 'reject') {
       b.status = 'rejected';
     } else {
-      const { withdrawAccountId } = await this.d.coinsenda.addWithdrawAccount({
-        holder: {
-          alias: b.alias,
-          firstName: b.holderName.split(' ')[0] ?? b.holderName,
-          lastName: b.holderName.split(' ').slice(1).join(' '),
-          documentType: b.documentType,
-          documentNumber: b.documentNumber,
-          bankName: b.bankName,
-          raw: null,
-        },
-        label: `cuypay:${b.userId}:${b.id}`,
-      });
-      b.providerWithdrawAccountId = withdrawAccountId;
+      if (!this.d.mono) {
+        const { withdrawAccountId } = await this.d.coinsenda.addWithdrawAccount({
+          holder: {
+            alias: b.alias,
+            firstName: b.holderName.split(' ')[0] ?? b.holderName,
+            lastName: b.holderName.split(' ').slice(1).join(' '),
+            documentType: b.documentType,
+            documentNumber: b.documentNumber,
+            bankName: b.bankName,
+            raw: null,
+          },
+          label: `cuypay:${b.userId}:${b.id}`,
+        });
+        b.providerWithdrawAccountId = withdrawAccountId;
+      }
       b.status = 'active';
     }
     await this.d.repos.beneficiaries.update(b);

@@ -2122,6 +2122,7 @@ struct EditContactProfileSheet: View {
             dismiss()
             onSaved?(updated)
         } catch APIError.server(_, .faceRequired, let msg, _) {
+            faceRequired = true
             faceProof = nil
             errorMessage = msg ?? String(localized: "Tu validación facial venció. Vuelve a confirmar tu rostro.")
         } catch {

@@ -68,7 +68,10 @@ export class LimitsService {
   async assertWithin(user: User, operation: LimitOperation, amountMinor: bigint): Promise<void> {
     const ex = await this.firstExceeded(user, operation, amountMinor);
     if (ex) {
-      throw new AppError('LIMIT_EXCEEDED', `Supera el límite ${ex.period} de ${operation}`, {
+      const periodLabel = ex.period === 'daily' ? 'diario' : ex.period === 'monthly' ? 'mensual' : 'anual';
+      const opLabel =
+        ex.operation === 'transfer_out' ? 'envíos' : ex.operation === 'deposit_in' ? 'depósitos' : 'conversiones';
+      throw new AppError('LIMIT_EXCEEDED', `Supera el límite ${periodLabel} de ${opLabel}`, {
         operation: ex.operation,
         period: ex.period,
         limitMinor: Number(ex.limitMinor),

@@ -9,6 +9,7 @@ final class CuyPayAppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         Theme.configureAppearance()
         DepositNotificationManager.shared.configure()
+        DepositNotificationManager.shared.registerIfAuthorized()
         AppModel.registerBackgroundRefreshIfNeeded()
         return true
     }
@@ -31,6 +32,7 @@ final class CuyPayAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didReceiveRemoteNotification userInfo: [AnyHashable: Any]
     ) async -> UIBackgroundFetchResult {
+        DepositNotificationManager.shared.recordRemotePush(userInfo: userInfo)
         await AppModel.handleRemotePushRefresh()
         return .newData
     }
@@ -237,7 +239,11 @@ struct LockView: View {
         }
         .sensoryFeedback(.success, trigger: app.isUnlocking) { _, new in new }
         .sheet(isPresented: $showPasswordLogin) {
-            PasswordLoginSheet()
+            if app.user?.isBusiness == true || app.user?.isCollector == true {
+                AccountLoginSelectorSheet()
+            } else {
+                PasswordLoginSheet()
+            }
         }
     }
 }

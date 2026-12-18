@@ -137,7 +137,12 @@ struct BusinessAuthView: View {
                 .padding(.vertical, 10)
                 .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
 
-                field("Número de documento", text: $representativeDocNumber, keyboard: .numberPad, autocap: .never)
+                field(
+                    "Número de documento",
+                    text: $representativeDocNumber,
+                    keyboard: representativeDocType == "PA" ? .asciiCapable : .numberPad,
+                    autocap: .never
+                )
             }
 
             field("Correo electrónico corporativo", text: $email, keyboard: .emailAddress, autocap: .never)
@@ -174,6 +179,10 @@ struct BusinessAuthView: View {
                 }
             )
             .padding(.top, 10)
+
+            if let errorMessage {
+                ErrorBanner(message: errorMessage)
+            }
 
             Button("Volver") {
                 otpChallenge = nil
@@ -269,9 +278,11 @@ struct BusinessHomeView: View {
     @State private var companyCode: String = ""
     @State private var collectors: [CollectorMeResponse] = []
     @State private var collectionsResponse: BusinessCollectionsResponse?
+    @State private var payments: [BusinessPaymentItem] = []
 
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var sheetErrorMessage: String?
     @State private var copiedCode = false
     @State private var showRegenerateAlert = false
 
@@ -287,6 +298,7 @@ struct BusinessHomeView: View {
     @State private var limitPerCollectionInput = ""
     @State private var limitDailyInput = ""
     @State private var blockingCollector: CollectorMeResponse?
+    @State private var isBlockingCollector = false
     @State private var blockReasonInput = ""
 
     // Verificación Empresa (Sumsub KYB + Cuestionario de Origen de Fondos)
@@ -294,6 +306,47 @@ struct BusinessHomeView: View {
     @State private var isLaunchingBusinessSumsub = false
     @State private var businessQuestionnaireDone = false
     @State private var showVerificationSheet = false
+
+    private enum BusinessMovementItem: Identifiable {
+        case collection(CollectorCollectionItem)
+        case payment(BusinessPaymentItem)
+
+        var id: String {
+            switch self {
+            case .collection(let c): "col-\(c.id)"
+            case .payment(let p): "pay-\(p.id)"
+            }
+        }
+
+        var date: Date {
+            switch self {
+            case .collection(let c): c.paidAt ?? c.createdAt
+            case .payment(let p): p.createdAt
+            }
+        }
+    }
+
+    /// Pagos/depósitos/envíos Bre-B deduplicando cualquier recaudo que ya esté en `collectionsResponse`.
+    private var nonCollectionPayments: [BusinessPaymentItem] {
+        let collections = collectionsResponse?.collections ?? []
+        let collectionTxnIds = Set(collections.compactMap(\.companyTransactionId))
+        let collectionIds = Set(collections.map(\.id))
+        return payments.filter { p in
+            if collectionTxnIds.contains(p.id) { return false }
+            if let ref = p.providerRef, ref.contains("_col:") {
+                if let colId = ref.components(separatedBy: "_col:").last, collectionIds.contains(colId) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    private var allMovements: [BusinessMovementItem] {
+        let cols = (collectionsResponse?.collections ?? []).map { BusinessMovementItem.collection($0) }
+        let pays = nonCollectionPayments.map { BusinessMovementItem.payment($0) }
+        return (cols + pays).sorted { $0.date > $1.date }
+    }
 
     /// Origen de fondos enviado (dato del servidor o recién enviado en esta sesión).
     private var questionnaireComplete: Bool {
@@ -367,7 +420,7 @@ struct BusinessHomeView: View {
         .sheet(isPresented: $showNotifications) {
             NeoNotificationsSheet(
                 title: "Notificaciones",
-                emptyText: "Aquí verás solicitudes de recaudadores, cobros y avisos de tu empresa.",
+                emptyText: "Aquí verás solicitudes de recaudadores, cobros, pagos Bre-B y avisos de tu empresa.",
                 items: notificationItems,
                 lastRead: notifSheetBaseline
             ) { showNotifications = false }
@@ -397,7 +450,7 @@ struct BusinessHomeView: View {
             blockSheet(col)
         }
         .sheet(isPresented: $showBusinessQuestionnaire) {
-            SourceOfFundsSheet(isCompany: true, isPt: false) { req in
+            SourceOfFundsSheet(isCompany: true, isPt: false, isBrazil: false) { req in
                 _ = try await app.api.submitBusinessQuestionnaire(req)
                 businessQuestionnaireDone = true
                 await loadAll()
@@ -408,15 +461,23 @@ struct BusinessHomeView: View {
                 ZStack {
                     BrandBackground()
                     ScrollView {
-                        businessVerificationCard
-                            .padding(20)
+                        VStack(spacing: 14) {
+                            if let err = sheetErrorMessage {
+                                ErrorBanner(message: err)
+                            }
+                            businessVerificationCard
+                        }
+                        .padding(20)
                     }
                 }
                 .navigationTitle("Verificación de empresa")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cerrar") { showVerificationSheet = false }
+                        Button("Cerrar") {
+                            sheetErrorMessage = nil
+                            showVerificationSheet = false
+                        }
                     }
                 }
             }
@@ -431,6 +492,7 @@ struct BusinessHomeView: View {
             BusinessSendWizardView(
                 principalAvailableMinor: overview?.balance.availableInt64 ?? 0,
                 dispersorAvailableMinor: overview?.recaudoBalance?.availableInt64 ?? 0,
+                transferFeeRule: overview?.transferFeeRule,
                 onFinished: { Task { await loadAll() } },
                 onClose: { showSendWizard = false }
             )
@@ -457,15 +519,31 @@ struct BusinessHomeView: View {
             ))
         }
         if needsBusinessVerification {
+            let st = overview?.business.status ?? "pending"
+            let reviewNote = overview?.business.reviewNote?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detailText: String = {
+                if let reviewNote, !reviewNote.isEmpty {
+                    return reviewNote
+                }
+                switch st {
+                case "rejected": return "Tu solicitud empresarial fue rechazada. Revisa los detalles en verificación."
+                case "suspended": return "Tu cuenta empresarial está suspendida temporalmente."
+                case "blocked": return "Tu cuenta empresarial se encuentra bloqueada."
+                default: return "Falta terminar el KYB o el origen de fondos para activar tu cuenta."
+                }
+            }()
             out.append(NeoNotificationItem(
                 id: "kyb",
                 systemImage: "exclamationmark.shield.fill",
-                tint: .orange,
-                title: "Completa la verificación de tu empresa",
-                detail: "Falta terminar el KYB o el origen de fondos para activar tu cuenta.",
+                tint: (st == "rejected" || st == "blocked") ? .red : .orange,
+                title: st == "approved" ? "Completa el origen de fondos" : "Estado de verificación: \(businessStatusLabel(st))",
+                detail: detailText,
                 date: nil,
                 actionable: true,
-                action: { showVerificationSheet = true }
+                action: {
+                    sheetErrorMessage = nil
+                    showVerificationSheet = true
+                }
             ))
         }
         for col in (collectionsResponse?.collections ?? []).prefix(12) {
@@ -486,6 +564,40 @@ struct BusinessHomeView: View {
                     title: "Cobro por liquidar",
                     detail: "\(col.collectorName): \(formatCop(col.copAmountMinor)) están pendientes de liquidación.",
                     date: col.createdAt
+                ))
+            }
+        }
+        for pay in nonCollectionPayments.prefix(12) {
+            let isOutgoing = pay.direction == "out"
+            let name = pay.payerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (isOutgoing ? "Envío Bre-B" : "Pago Bre-B")
+                : pay.payerName
+            if pay.flagged == true {
+                out.append(NeoNotificationItem(
+                    id: "pay-flag-\(pay.id)",
+                    systemImage: "exclamationmark.triangle.fill",
+                    tint: .orange,
+                    title: "Movimiento en revisión",
+                    detail: "\(name): \(formatCop(pay.amountInt64)).",
+                    date: pay.createdAt
+                ))
+            } else if isOutgoing {
+                out.append(NeoNotificationItem(
+                    id: "pay-out-\(pay.id)",
+                    systemImage: pay.status == "failed" ? "xmark.circle.fill" : "arrow.up.right.circle.fill",
+                    tint: pay.status == "failed" ? .red : Theme.blueSolid,
+                    title: pay.status == "failed" ? "Envío fallido" : (pay.status == "pending" ? "Envío en proceso" : "Envío realizado"),
+                    detail: "\(name): \(formatCop(pay.amountInt64)).",
+                    date: pay.createdAt
+                ))
+            } else {
+                out.append(NeoNotificationItem(
+                    id: "pay-in-\(pay.id)",
+                    systemImage: "arrow.down.left.circle.fill",
+                    tint: Theme.spruce,
+                    title: "Pago Bre-B recibido",
+                    detail: "\(name): +\(formatCop(pay.amountInt64)).",
+                    date: pay.createdAt
                 ))
             }
         }
@@ -789,18 +901,44 @@ struct BusinessHomeView: View {
         }
     }
 
-    /// Barra naranja sobre las billeteras: avisa que falta completar la verificación de la empresa.
+    /// Barra superior sobre las billeteras: avisa que falta completar la verificación o muestra estado/nota.
     private var verificationBanner: some View {
-        let isApproved = overview?.business.status == "approved"
-        let title = !isApproved ? "Verifica tu empresa" : "Completa el origen de fondos"
-        let detail = !isApproved
-            ? "Completa el KYB y el origen de fondos para activar tu cuenta."
-            : "Falta enviar el cuestionario de origen de fondos."
+        let st = overview?.business.status ?? "pending"
+        let isApproved = st == "approved"
+        let isCritical = st == "rejected" || st == "blocked"
+        let reviewNote = overview?.business.reviewNote?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let title: String = {
+            if isApproved { return "Completa el origen de fondos" }
+            switch st {
+            case "rejected": return "Verificación rechazada"
+            case "suspended": return "Cuenta suspendida"
+            case "blocked": return "Cuenta bloqueada"
+            default: return "Verifica tu empresa"
+            }
+        }()
+
+        let detail: String = {
+            if let reviewNote, !reviewNote.isEmpty {
+                return reviewNote
+            }
+            if isApproved {
+                return "Falta enviar el cuestionario de origen de fondos."
+            }
+            switch st {
+            case "rejected": return "Tu solicitud no fue aprobada. Toca para ver los detalles."
+            case "suspended": return "Tu cuenta empresarial está suspendida. Toca para ver más."
+            case "blocked": return "Tu cuenta empresarial está bloqueada. Toca para ver más."
+            default: return "Completa el KYB y el origen de fondos para activar tu cuenta."
+            }
+        }()
+
         return Button {
+            sheetErrorMessage = nil
             showVerificationSheet = true
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.shield.fill")
+                Image(systemName: isCritical ? "xmark.octagon.fill" : "exclamationmark.shield.fill")
                     .font(.system(size: 18, weight: .bold))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
@@ -820,19 +958,23 @@ struct BusinessHomeView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 LinearGradient(
-                    colors: [Color.orange, Color(red: 0.95, green: 0.45, blue: 0.10)],
+                    colors: isCritical
+                        ? [Color.red, Color(red: 0.78, green: 0.12, blue: 0.22)]
+                        : [Color.orange, Color(red: 0.95, green: 0.45, blue: 0.10)],
                     startPoint: .leading,
                     endPoint: .trailing
                 ),
                 in: .rect(cornerRadius: 14)
             )
-            .shadow(color: Color.orange.opacity(0.28), radius: 8, y: 3)
+            .shadow(color: (isCritical ? Color.red : Color.orange).opacity(0.28), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
     }
 
     private var businessVerificationCard: some View {
-        let isApproved = overview?.business.status == "approved"
+        let st = overview?.business.status ?? "pending"
+        let isApproved = st == "approved"
+        let reviewNote = overview?.business.reviewNote?.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("Verificación Empresa (KYB)", systemImage: "building.2.crop.circle.fill")
@@ -840,9 +982,22 @@ struct BusinessHomeView: View {
                     .foregroundStyle(Theme.ink)
                 Spacer()
                 pill(
-                    text: isApproved ? "Aprobada" : "Pendiente",
-                    color: isApproved ? Theme.spruce : .orange
+                    text: isApproved ? "Aprobada" : businessStatusLabel(st),
+                    color: businessStatusColor(st)
                 )
+            }
+
+            if let reviewNote, !reviewNote.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(businessStatusColor(st))
+                    Text("Nota de revisión: \(reviewNote)")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Theme.ink)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(businessStatusColor(st).opacity(0.10), in: .rect(cornerRadius: 12))
             }
 
             Text("Completa la verificación empresarial en Sumsub y el cuestionario de origen de fondos para activar tu cuenta colombiana.")
@@ -850,7 +1005,7 @@ struct BusinessHomeView: View {
                 .foregroundStyle(.secondary)
 
             VStack(spacing: 10) {
-                if !isApproved {
+                if !isApproved && st != "blocked" {
                     Button {
                         Task { await startBusinessSumsubVerification() }
                     } label: {
@@ -868,7 +1023,14 @@ struct BusinessHomeView: View {
                 }
 
                 Button {
-                    showBusinessQuestionnaire = true
+                    // Cerrar primero showVerificationSheet antes de abrir showBusinessQuestionnaire
+                    // para evitar conflicto de dos `.sheet` hermanos en BusinessHomeView.
+                    sheetErrorMessage = nil
+                    showVerificationSheet = false
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        showBusinessQuestionnaire = true
+                    }
                 } label: {
                     Label(
                         questionnaireComplete ? "Origen de Fondos enviado ✓ (Editar)" : "Completar Origen de Fondos",
@@ -889,6 +1051,7 @@ struct BusinessHomeView: View {
 
     private func startBusinessSumsubVerification() async {
         isLaunchingBusinessSumsub = true
+        sheetErrorMessage = nil
         errorMessage = nil
         defer { isLaunchingBusinessSumsub = false }
         do {
@@ -904,6 +1067,12 @@ struct BusinessHomeView: View {
             )
             await loadAll()
         } catch {
+            if Self.isSessionExpired(error) {
+                showVerificationSheet = false
+                app.handleSessionExpired()
+                return
+            }
+            sheetErrorMessage = error.userMessage
             errorMessage = error.userMessage
         }
     }
@@ -922,8 +1091,8 @@ struct BusinessHomeView: View {
             HStack(spacing: 10) {
                 if let st = overview?.business.status {
                     pill(
-                        text: st == "approved" ? "Activa" : "En revisión",
-                        color: st == "approved" ? Theme.spruce : .orange
+                        text: businessStatusLabel(st),
+                        color: businessStatusColor(st)
                     )
                 }
                 NeoHeaderCircleButton(
@@ -940,7 +1109,7 @@ struct BusinessHomeView: View {
         }
     }
 
-    /// Código de empresa compacto bajo el nombre: una sola cápsula discreta (tocar copia, el icono comparte).
+    /// Código de empresa compacto bajo el nombre: una sola cápsula discreta (tocar copia, comparte o regenera).
     @ViewBuilder
     private var companyCodeChip: some View {
         if !companyCode.isEmpty {
@@ -948,7 +1117,10 @@ struct BusinessHomeView: View {
                 Button {
                     UIPasteboard.general.string = companyCode
                     copiedCode = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copiedCode = false }
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(1600))
+                        copiedCode = false
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: copiedCode ? "checkmark.circle.fill" : "number")
@@ -975,6 +1147,22 @@ struct BusinessHomeView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
                 }
+
+                Rectangle()
+                    .fill(Theme.inkDeepSolid.opacity(0.12))
+                    .frame(width: 1, height: 14)
+
+                Button {
+                    showRegenerateAlert = true
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Regenerar código de empresa")
             }
             .background(Theme.inkDeepSolid.opacity(0.06), in: Capsule())
             .overlay(Capsule().strokeBorder(Theme.inkDeepSolid.opacity(0.08), lineWidth: 1))
@@ -994,16 +1182,16 @@ struct BusinessHomeView: View {
                     .foregroundStyle(Theme.blueSolid)
             }
 
-            let items = collectionsResponse?.collections ?? []
+            let items = allMovements
             if items.isEmpty {
-                Text("Aún no tienes movimientos. Aparecerán aquí cuando tus recaudadores cobren.")
+                Text("Aún no tienes movimientos. Aparecerán aquí tus cobros, pagos Bre-B y envíos.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 8)
             } else {
-                ForEach(Array(items.prefix(5).enumerated()), id: \.element.id) { idx, col in
+                ForEach(Array(items.prefix(5).enumerated()), id: \.element.id) { idx, movement in
                     if idx > 0 { Divider() }
-                    collectionRow(col, framed: false)
+                    movementRow(movement, framed: false)
                 }
             }
         }
@@ -1024,6 +1212,10 @@ struct BusinessHomeView: View {
             BrandBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let errorMessage {
+                        ErrorBanner(message: errorMessage)
+                    }
+
                     Picker("Estado", selection: $collectorStatusFilter) {
                         Text("Todos").tag("all")
                         Text("Pendientes").tag("pending_approval")
@@ -1053,7 +1245,8 @@ struct BusinessHomeView: View {
     }
 
     private func collectorCard(_ col: CollectorMeResponse) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let kyc = effectiveCollectorKyc(col)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 CollectorSelfieAvatarView(
                     collectorId: col.userId,
@@ -1075,9 +1268,9 @@ struct BusinessHomeView: View {
             }
 
             HStack(spacing: 12) {
-                Text("KYC Sumsub: \(col.kycStatus == .approved ? "Verificado" : "Pendiente")")
+                Text("KYC Sumsub: \(collectorKycLabel(kyc))")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(col.kycStatus == .approved ? Theme.spruce : .orange)
+                    .foregroundStyle(collectorKycColor(kyc))
                 if let perCol = col.limitPerCollectionMinor {
                     Text("Máx cobro: \(formatOriginal(perCol, col.countryConfig?.currency ?? "BRL"))")
                         .font(.caption)
@@ -1117,6 +1310,7 @@ struct BusinessHomeView: View {
 
                 if col.linkStatus != "blocked" {
                     Button {
+                        sheetErrorMessage = nil
                         blockReasonInput = ""
                         blockingCollector = col
                     } label: {
@@ -1135,13 +1329,28 @@ struct BusinessHomeView: View {
         .neoSurface(cornerRadius: 20)
     }
 
-    // MARK: Tab 3 — Cobros (con filtros por país y estado + reintento de tramo fallido)
+    // MARK: Tab 3 — Movimientos (cobros de recaudadores + pagos/envíos Bre-B)
 
-    private var filteredCollections: [CollectorCollectionItem] {
-        (collectionsResponse?.collections ?? []).filter { item in
-            let countryOk = countryFilter == "all" || item.country == countryFilter
-            let statusOk = collectionStatusFilter == "all" || item.status == collectionStatusFilter
-            return countryOk && statusOk
+    private var filteredMovements: [BusinessMovementItem] {
+        allMovements.filter { item in
+            switch item {
+            case .collection(let col):
+                let countryOk = countryFilter == "all" || col.country == countryFilter
+                let statusOk = collectionStatusFilter == "all" || col.status == collectionStatusFilter
+                return countryOk && statusOk
+            case .payment(let pay):
+                let countryOk = countryFilter == "all" || countryFilter == "CO"
+                let statusOk: Bool = {
+                    switch collectionStatusFilter {
+                    case "all": return true
+                    case "paid": return pay.status == "completed"
+                    case "pending": return pay.status == "pending"
+                    case "expired": return pay.status == "failed" || pay.status == "reversed"
+                    default: return false
+                    }
+                }()
+                return countryOk && statusOk
+            }
         }
     }
 
@@ -1159,6 +1368,7 @@ struct BusinessHomeView: View {
 
     private var countryFilterLabel: String {
         switch countryFilter {
+        case "CO": return "🇨🇴 Colombia"
         case "BR": return "🇧🇷 Brasil"
         case "PE": return "🇵🇪 Perú"
         case "CL": return "🇨🇱 Chile"
@@ -1177,14 +1387,18 @@ struct BusinessHomeView: View {
                             Text("Movimientos")
                                 .font(Theme.font(30, weight: .extrabold, relativeTo: .largeTitle))
                                 .foregroundStyle(Theme.ink)
-                            Text("Cobros de tus recaudadores acreditados en COP.")
+                            Text("Cobros de recaudadores, pagos Bre-B y envíos en COP.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
 
+                        if let errorMessage {
+                            ErrorBanner(message: errorMessage)
+                        }
+
                         HStack(alignment: .center) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Total acreditado")
+                                Text("Total acreditado (recaudo)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                 Text(formatCop(collectionsResponse?.totalCopMinor ?? 0))
@@ -1195,7 +1409,7 @@ struct BusinessHomeView: View {
                                     .lineLimit(1)
                             }
                             Spacer()
-                            Text("\(filteredCollections.count) movimientos")
+                            Text("\(filteredMovements.count) movimientos")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(Theme.blueSolid)
                                 .padding(.horizontal, 12)
@@ -1212,11 +1426,12 @@ struct BusinessHomeView: View {
                                 filterChip("Pagados", selected: collectionStatusFilter == "paid") { collectionStatusFilter = "paid" }
                                 filterChip("Por liquidar", selected: collectionStatusFilter == "pending_settlement") { collectionStatusFilter = "pending_settlement" }
                                 filterChip("Pendientes", selected: collectionStatusFilter == "pending") { collectionStatusFilter = "pending" }
-                                filterChip("Vencidos", selected: collectionStatusFilter == "expired") { collectionStatusFilter = "expired" }
+                                filterChip("Vencidos / Fallidos", selected: collectionStatusFilter == "expired") { collectionStatusFilter = "expired" }
 
                                 Menu {
                                     Picker("País", selection: $countryFilter) {
                                         Text("Todos los países").tag("all")
+                                        Text("🇨🇴 Colombia").tag("CO")
                                         Text("🇧🇷 Brasil").tag("BR")
                                         Text("🇵🇪 Perú").tag("PE")
                                         Text("🇨🇱 Chile").tag("CL")
@@ -1237,7 +1452,7 @@ struct BusinessHomeView: View {
                             }
                         }
 
-                        if filteredCollections.isEmpty {
+                        if filteredMovements.isEmpty {
                             VStack(spacing: 10) {
                                 Image(systemName: "tray")
                                     .font(.system(size: 30, weight: .semibold))
@@ -1250,8 +1465,8 @@ struct BusinessHomeView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 36)
                         } else {
-                            ForEach(filteredCollections) { col in
-                                collectionRow(col)
+                            ForEach(filteredMovements) { movement in
+                                movementRow(movement, framed: true)
                             }
                         }
                     }
@@ -1263,6 +1478,87 @@ struct BusinessHomeView: View {
                 .refreshable { await loadAll() }
             }
             .navigationBarHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private func movementRow(_ movement: BusinessMovementItem, framed: Bool) -> some View {
+        switch movement {
+        case .collection(let col):
+            collectionRow(col, framed: framed)
+        case .payment(let pay):
+            paymentRow(pay, framed: framed)
+        }
+    }
+
+    @ViewBuilder
+    private func paymentRow(_ pay: BusinessPaymentItem, framed: Bool = true) -> some View {
+        let isOutgoing = pay.direction == "out"
+        let isFailed = pay.status == "failed" || pay.status == "reversed"
+        let iconName = isOutgoing ? "arrow.up.right" : "arrow.down.left"
+        let accent: Color = isFailed ? .red : (isOutgoing ? Theme.ink : Theme.spruce)
+        let title = pay.payerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (isOutgoing ? "Envío Bre-B" : "Pago Bre-B")
+            : pay.payerName
+
+        let content = HStack(alignment: .top, spacing: 12) {
+            Image(systemName: iconName)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(accent)
+                .frame(width: 40, height: 40)
+                .background(accent.opacity(0.12), in: Circle())
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(1)
+                        if let subtitle = pay.subtitle, !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(subtitle)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Text(pay.createdAt.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("\(isOutgoing ? "-" : "+") \(formatCop(pay.amountInt64))")
+                            .font(.subheadline.weight(.heavy))
+                            .foregroundStyle(isFailed ? .red : (isOutgoing ? Theme.ink : Theme.spruce))
+                            .monospacedDigit()
+                        Text(paymentTypeLabel(pay.type, outgoing: isOutgoing))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    pill(text: paymentStatusLabel(pay.status), color: paymentStatusColor(pay.status))
+                    if pay.flagged == true {
+                        pill(text: "En revisión", color: .orange)
+                    }
+                    if let ref = pay.providerRef, !ref.isEmpty {
+                        Text("Ref: \(ref)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        if framed {
+            content
+                .padding(14)
+                .neoSurface(cornerRadius: 22)
+        } else {
+            content.padding(.vertical, 6)
         }
     }
 
@@ -1346,6 +1642,7 @@ struct BusinessHomeView: View {
     // MARK: Sheets (Límites / Aprobación y Bloqueo)
 
     private func openLimitsSheet(_ col: CollectorMeResponse, approving: Bool) {
+        sheetErrorMessage = nil
         isApprovingMode = approving
         limitPerCollectionInput = col.limitPerCollectionMinor.map { String(format: "%.2f", Double($0) / 100.0) } ?? ""
         limitDailyInput = col.limitDailyMinor.map { String(format: "%.2f", Double($0) / 100.0) } ?? ""
@@ -1357,7 +1654,8 @@ struct BusinessHomeView: View {
         let isCompany = col.entityType == "company"
         let fullName = "\(col.firstName) \(col.lastName)".trimmingCharacters(in: .whitespaces)
         let currency = col.countryConfig?.currency ?? "BRL"
-        let kycOk = col.kycStatus == .approved
+        let kyc = effectiveCollectorKyc(col)
+        let kycOk = kyc == .approved
         let countryName = col.country == "BR" ? "Brasil" : (col.country == "PE" ? "Perú" : col.country)
 
         return NavigationStack {
@@ -1365,6 +1663,10 @@ struct BusinessHomeView: View {
                 NeoCleanBackground()
                 ScrollView {
                     VStack(spacing: 16) {
+                        if let sheetErrorMessage {
+                            ErrorBanner(message: sheetErrorMessage)
+                        }
+
                         // Foto + identidad
                         VStack(spacing: 10) {
                             CollectorSelfieAvatarView(
@@ -1381,7 +1683,10 @@ struct BusinessHomeView: View {
                             HStack(spacing: 8) {
                                 pill(text: isCompany ? "Empresa" : "Persona", color: Theme.blueSolid)
                                 pill(text: "\(flag(col.country)) \(countryName)", color: Theme.inkDeepSolid)
-                                pill(text: kycOk ? "Identidad verificada" : "Identidad pendiente", color: kycOk ? Theme.spruce : .orange)
+                                pill(
+                                    text: kycOk ? "Identidad verificada" : "Identidad: \(collectorKycLabel(kyc))",
+                                    color: collectorKycColor(kyc)
+                                )
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -1422,12 +1727,17 @@ struct BusinessHomeView: View {
                         .neoSurface(cornerRadius: Theme.cardRadius)
 
                         if isApprovingMode && !kycOk {
-                            Label("Su verificación de identidad aún no está aprobada en Sumsub.", systemImage: "exclamationmark.triangle.fill")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.orange)
-                                .padding(14)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.orange.opacity(0.10), in: .rect(cornerRadius: 16))
+                            Label(
+                                kyc == .retry
+                                    ? "Su verificación de identidad requiere corrección en Sumsub."
+                                    : "Su verificación de identidad aún no está aprobada en Sumsub.",
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.10), in: .rect(cornerRadius: 16))
                         }
 
                         // Límites (opcionales)
@@ -1451,18 +1761,24 @@ struct BusinessHomeView: View {
                         PrimaryButton(
                             title: isApprovingMode ? "Aprobar recaudador" : "Guardar límites",
                             systemImage: isApprovingMode ? "checkmark.circle.fill" : "checkmark",
-                            isLoading: isSavingCollector
+                            isLoading: isSavingCollector,
+                            isEnabled: !isSavingCollector
                         ) {
                             Task {
+                                guard !isSavingCollector else { return }
                                 isSavingCollector = true
-                                await saveCollectorLimits(col)
+                                sheetErrorMessage = nil
+                                let ok = await saveCollectorLimits(col)
                                 isSavingCollector = false
-                                editingCollector = nil
+                                if ok {
+                                    editingCollector = nil
+                                }
                             }
                         }
 
                         if isApprovingMode {
                             Button(role: .destructive) {
+                                sheetErrorMessage = nil
                                 editingCollector = nil
                                 blockReasonInput = ""
                                 // Espera a que termine de cerrarse esta ficha antes de abrir la de bloqueo.
@@ -1488,7 +1804,10 @@ struct BusinessHomeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") { editingCollector = nil }
+                    Button("Cerrar") {
+                        sheetErrorMessage = nil
+                        editingCollector = nil
+                    }
                 }
             }
         }
@@ -1515,6 +1834,11 @@ struct BusinessHomeView: View {
     private func blockSheet(_ col: CollectorMeResponse) -> some View {
         NavigationStack {
             Form {
+                if let sheetErrorMessage {
+                    Section {
+                        ErrorBanner(message: sheetErrorMessage)
+                    }
+                }
                 Section("Bloquear a \(col.firstName) \(col.lastName)") {
                     TextField("Motivo del bloqueo (opcional)", text: $blockReasonInput)
                 }
@@ -1522,15 +1846,26 @@ struct BusinessHomeView: View {
             .navigationTitle("Bloquear recaudador")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar") { blockingCollector = nil }
+                    Button("Cancelar") {
+                        sheetErrorMessage = nil
+                        blockingCollector = nil
+                    }
+                    .disabled(isBlockingCollector)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Bloquear", role: .destructive) {
                         Task {
-                            await confirmBlock(col)
-                            blockingCollector = nil
+                            guard !isBlockingCollector else { return }
+                            isBlockingCollector = true
+                            sheetErrorMessage = nil
+                            let ok = await confirmBlock(col)
+                            isBlockingCollector = false
+                            if ok {
+                                blockingCollector = nil
+                            }
                         }
                     }
+                    .disabled(isBlockingCollector)
                 }
             }
         }
@@ -1541,29 +1876,48 @@ struct BusinessHomeView: View {
     private func loadAll(silent: Bool = false) async {
         if !silent { isLoading = true }
         defer { if !silent { isLoading = false } }
+
+        // Carga en paralelo: overview es el endpoint principal y los secundarios van desacoplados con try?
+        // para que un fallo en un endpoint secundario nunca bloquee toda la pantalla (Bug #21).
+        let api = app.api
+        async let ccOpt = try? api.businessCompanyCode()
+        async let colsOpt = try? api.businessCollectors()
+        async let histOpt = try? api.businessCollections()
+        async let payOpt = try? api.businessPayments()
+
         do {
-            async let ov = app.api.businessOverview()
-            async let cc = app.api.businessCompanyCode()
-            async let cols = app.api.businessCollectors()
-            async let hist = app.api.businessCollections()
-            overview = try await ov
-            companyCode = try await cc.companyCode
-            collectors = try await cols.collectors
-            collectionsResponse = try await hist
+            let ov = try await api.businessOverview()
+            let (cc, cols, hist, pay) = await (ccOpt, colsOpt, histOpt, payOpt)
+            overview = ov
+            if let cc {
+                companyCode = cc.companyCode
+            } else if let fallbackCode = ov.business.companyCode, !fallbackCode.isEmpty {
+                companyCode = fallbackCode
+            }
+            if let cols { collectors = cols.collectors }
+            if let hist { collectionsResponse = hist }
+            if let pay { payments = pay.items }
             errorMessage = nil
         } catch {
+            _ = await (ccOpt, colsOpt, histOpt, payOpt)
             // Una petición cancelada por SwiftUI (refresh, cambio de pestaña) no es un error real.
             if error.isCancelledRequest { return }
+            if Self.isSessionExpired(error) {
+                app.handleSessionExpired()
+                return
+            }
             if !silent { errorMessage = error.userMessage }
         }
     }
 
     private func regenerateCode() async {
+        errorMessage = nil
         do {
             let res = try await app.api.regenerateBusinessCompanyCode()
             companyCode = res.companyCode
             copiedCode = false
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
@@ -1574,7 +1928,7 @@ struct BusinessHomeView: View {
         return Int64((v * 100.0).rounded())
     }
 
-    private func saveCollectorLimits(_ col: CollectorMeResponse) async {
+    private func saveCollectorLimits(_ col: CollectorMeResponse) async -> Bool {
         let perCol = parseOptionalMinor(limitPerCollectionInput)
         let daily = parseOptionalMinor(limitDailyInput)
         do {
@@ -1583,27 +1937,59 @@ struct BusinessHomeView: View {
             } else {
                 _ = try await app.api.updateBusinessCollectorLimits(id: col.userId, limitPerCollectionMinor: perCol, limitDailyMinor: daily)
             }
+            sheetErrorMessage = nil
             await loadAll()
+            return true
         } catch {
+            if Self.isSessionExpired(error) {
+                editingCollector = nil
+                app.handleSessionExpired()
+                return false
+            }
+            sheetErrorMessage = error.userMessage
             errorMessage = error.userMessage
+            return false
         }
     }
 
-    private func confirmBlock(_ col: CollectorMeResponse) async {
+    private func confirmBlock(_ col: CollectorMeResponse) async -> Bool {
         do {
             _ = try await app.api.blockBusinessCollector(id: col.userId, reason: blockReasonInput.isEmpty ? nil : blockReasonInput)
+            sheetErrorMessage = nil
             await loadAll()
+            return true
         } catch {
+            if Self.isSessionExpired(error) {
+                blockingCollector = nil
+                app.handleSessionExpired()
+                return false
+            }
+            sheetErrorMessage = error.userMessage
             errorMessage = error.userMessage
+            return false
         }
     }
 
     private func retryCollection(_ id: String) async {
+        errorMessage = nil
         do {
             _ = try await app.api.retryBusinessCollection(id: id)
             await loadAll()
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
+        }
+    }
+
+    private static func isSessionExpired(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        switch apiError {
+        case .notAuthenticated:
+            return true
+        case .server(let status, let code, _, _):
+            return status == 401 || code == .unauthorized
+        default:
+            return false
         }
     }
 
@@ -1641,6 +2027,49 @@ struct BusinessHomeView: View {
         return String(format: "%@ %.2f", sym, Double(minor) / 100.0)
     }
 
+    private func businessStatusLabel(_ status: String) -> String {
+        switch status {
+        case "approved": return "Activa"
+        case "rejected": return "Rechazada"
+        case "suspended": return "Suspendida"
+        case "blocked": return "Bloqueada"
+        default: return "En revisión"
+        }
+    }
+
+    private func businessStatusColor(_ status: String) -> Color {
+        switch status {
+        case "approved": return Theme.spruce
+        case "rejected", "blocked": return .red
+        default: return .orange
+        }
+    }
+
+    private func effectiveCollectorKyc(_ col: CollectorMeResponse) -> KYCStatus {
+        if col.kycStatus == .approved { return .approved }
+        if let sumsub = col.sumsubStatus, sumsub != .notStarted { return sumsub }
+        return col.kycStatus
+    }
+
+    private func collectorKycLabel(_ status: KYCStatus) -> String {
+        switch status {
+        case .approved: return "Verificado"
+        case .rejected: return "Rechazado"
+        case .retry: return "Requiere corrección"
+        case .pending: return "En revisión"
+        default: return "Pendiente"
+        }
+    }
+
+    private func collectorKycColor(_ status: KYCStatus) -> Color {
+        switch status {
+        case .approved: return Theme.spruce
+        case .rejected: return .red
+        case .retry, .pending: return .orange
+        default: return .secondary
+        }
+    }
+
     private func linkLabel(_ status: String) -> String {
         switch status {
         case "approved": return "Aprobado"
@@ -1665,6 +2094,7 @@ struct BusinessHomeView: View {
         case "pending_settlement": return "Pend. liquidación"
         case "expired": return "Vencido"
         case "returned": return "Devuelto"
+        case "canceled": return "Cancelado"
         default: return "Pendiente"
         }
     }
@@ -1674,6 +2104,34 @@ struct BusinessHomeView: View {
         case "paid": return Theme.spruce
         case "pending_settlement": return .orange
         case "expired", "returned": return .red
+        default: return .secondary
+        }
+    }
+
+    private func paymentTypeLabel(_ type: String?, outgoing: Bool) -> String {
+        switch type {
+        case "card_pocket": return "Tarjeta"
+        case "deposit": return "Depósito Bre-B"
+        case "transfer": return outgoing ? "Envío" : "Transferencia"
+        default: return outgoing ? "Envío" : "Pago Bre-B"
+        }
+    }
+
+    private func paymentStatusLabel(_ status: String) -> String {
+        switch status {
+        case "completed": return "Completado"
+        case "pending": return "Pendiente"
+        case "failed": return "Fallido"
+        case "reversed": return "Reversado"
+        default: return status.capitalized
+        }
+    }
+
+    private func paymentStatusColor(_ status: String) -> Color {
+        switch status {
+        case "completed": return Theme.spruce
+        case "pending": return .orange
+        case "failed", "reversed": return .red
         default: return .secondary
         }
     }

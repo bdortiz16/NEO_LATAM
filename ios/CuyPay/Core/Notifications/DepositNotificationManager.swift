@@ -8,11 +8,17 @@ import UIKit
 final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelegate {
     static let shared = DepositNotificationManager()
 
+    private static let deliveredPushIdsKey = "neo.deliveredRemotePushIds.v1"
+    private static let maxDeliveredPushIds = 300
+
     private(set) var apnsTokenHex: String?
     private(set) var lastRegistrationError: String?
     var onTokenReceived: (@MainActor (String) -> Void)?
     var onPushReceived: (@MainActor () -> Void)?
     private var isConfigured = false
+    private var deliveredRemotePushIds: [String] = []
+    private var deliveredRemotePushIdSet: Set<String> = []
+    private var didLoadDeliveredPushIds = false
 
     static var apnsEnvironment: String {
         #if DEBUG
@@ -30,6 +36,27 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
         guard !isRunningInPreview, !isConfigured else { return }
         isConfigured = true
         UNUserNotificationCenter.current().delegate = self
+        loadDeliveredPushIdsIfNeeded()
+    }
+
+    nonisolated private static func isAuthorizedForNotifications() async -> Bool {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func registerIfAuthorized() {
+        guard !isRunningInPreview else { return }
+        configure()
+        Task { @MainActor in
+            if await Self.isAuthorizedForNotifications() {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+        }
     }
 
     func requestAuthorizationAndRegister() async {
@@ -50,6 +77,67 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
 
     func handleRegistrationFailure(_ error: any Error) {
         lastRegistrationError = error.localizedDescription
+    }
+
+    private func loadDeliveredPushIdsIfNeeded() {
+        guard !didLoadDeliveredPushIds else { return }
+        didLoadDeliveredPushIds = true
+        let stored = UserDefaults.standard.stringArray(forKey: Self.deliveredPushIdsKey) ?? []
+        deliveredRemotePushIds = Array(stored.prefix(Self.maxDeliveredPushIds))
+        deliveredRemotePushIdSet = Set(deliveredRemotePushIds)
+    }
+
+    private func recordRemotePushIds(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        loadDeliveredPushIdsIfNeeded()
+        var changed = false
+        for raw in ids {
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, !deliveredRemotePushIdSet.contains(id) else { continue }
+            deliveredRemotePushIdSet.insert(id)
+            deliveredRemotePushIds.insert(id, at: 0)
+            changed = true
+        }
+        guard changed else { return }
+        if deliveredRemotePushIds.count > Self.maxDeliveredPushIds {
+            deliveredRemotePushIds = Array(deliveredRemotePushIds.prefix(Self.maxDeliveredPushIds))
+            deliveredRemotePushIdSet = Set(deliveredRemotePushIds)
+        }
+        UserDefaults.standard.set(deliveredRemotePushIds, forKey: Self.deliveredPushIdsKey)
+    }
+
+    nonisolated private static func extractPushIds(from userInfo: [AnyHashable: Any]) -> [String] {
+        var ids: [String] = []
+        for key in ["txnId", "collectionId", "transactionId"] {
+            if let value = userInfo[key] as? String, !value.isEmpty {
+                ids.append(value)
+            }
+        }
+        return ids
+    }
+
+    nonisolated private static func fetchDeliveredPushIds() async -> [String] {
+        let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+        var ids: [String] = []
+        for notification in delivered {
+            ids.append(contentsOf: extractPushIds(from: notification.request.content.userInfo))
+        }
+        return ids
+    }
+
+    func recordRemotePush(userInfo: [AnyHashable: Any]) {
+        recordRemotePushIds(Self.extractPushIds(from: userInfo))
+    }
+
+    func wasDeliveredByRemotePush(_ id: String) -> Bool {
+        loadDeliveredPushIdsIfNeeded()
+        return deliveredRemotePushIdSet.contains(id)
+    }
+
+    func syncDeliveredNotificationIds() async {
+        guard !isRunningInPreview else { return }
+        let ids = await Self.fetchDeliveredPushIds()
+        recordRemotePushIds(ids)
     }
 
     func notifyIncomingDeposit(_ txn: WalletTransaction) {
@@ -95,7 +183,9 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
+        let ids = Self.extractPushIds(from: notification.request.content.userInfo)
         await MainActor.run {
+            DepositNotificationManager.shared.recordRemotePushIds(ids)
             DepositNotificationManager.shared.onPushReceived?()
         }
         return [.banner, .list, .sound]
@@ -105,7 +195,9 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
+        let ids = Self.extractPushIds(from: response.notification.request.content.userInfo)
         await MainActor.run {
+            DepositNotificationManager.shared.recordRemotePushIds(ids)
             DepositNotificationManager.shared.onPushReceived?()
         }
     }

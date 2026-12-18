@@ -14,6 +14,7 @@ actor APIClient: CuyPayAPI {
     private let signer: RequestSigner
     private let decoder = JSONCoding.makeDecoder()
     private var refreshTask: Task<Void, any Error>?
+    private var pendingUnregisterTask: Task<Void, Never>?
 
     init(baseURL: URL, tokens: TokenStore, deviceSigner: any DeviceSigning, session: URLSession? = nil) {
         self.baseURL = baseURL
@@ -158,6 +159,16 @@ actor APIClient: CuyPayAPI {
         try await task.value
     }
 
+    private func cancelPendingUnregisterPush() {
+        pendingUnregisterTask?.cancel()
+        pendingUnregisterTask = nil
+    }
+
+    private func storeSession(_ session: AuthSession) async throws {
+        cancelPendingUnregisterPush()
+        try await tokens.store(session)
+    }
+
     private func performRefresh() async throws {
         guard let refreshToken = await tokens.refreshToken else {
             throw APIError.notAuthenticated
@@ -165,7 +176,7 @@ actor APIClient: CuyPayAPI {
         let endpoint: Endpoint<AuthSession> = try .post("/auth/refresh", body: RefreshRequest(refreshToken: refreshToken), auth: false)
         do {
             let renewed = try await send(endpoint, allowRefresh: false)
-            try await tokens.store(renewed)
+            try await storeSession(renewed)
         } catch let error as APIError {
             if case .server(let status, _, _, _) = error, status == 401 || status == 403 {
                 await tokens.clearSession()
@@ -194,7 +205,7 @@ actor APIClient: CuyPayAPI {
 
     func register(_ request: RegisterRequest) async throws -> AuthSession {
         let session: AuthSession = try await send(.post("/auth/register", body: request, auth: false))
-        try await tokens.store(session)
+        try await storeSession(session)
         return session
     }
 
@@ -205,7 +216,7 @@ actor APIClient: CuyPayAPI {
     func login(challengeId: String, deviceId: String, signature: String) async throws -> AuthSession {
         let body = LoginRequest(challengeId: challengeId, deviceId: deviceId, signature: signature)
         let session: AuthSession = try await send(.post("/auth/login", body: body, auth: false))
-        try await tokens.store(session)
+        try await storeSession(session)
         return session
     }
 
@@ -216,7 +227,7 @@ actor APIClient: CuyPayAPI {
             return .stepUp(stepUp)
         }
         let session = try decodeSession(data.data)
-        try await tokens.store(session)
+        try await storeSession(session)
         return .session(session)
     }
 
@@ -227,7 +238,7 @@ actor APIClient: CuyPayAPI {
             return .face(face)
         }
         let session = try decodeSession(data.data)
-        try await tokens.store(session)
+        try await storeSession(session)
         return .session(session)
     }
 
@@ -243,7 +254,7 @@ actor APIClient: CuyPayAPI {
 
     func completeLoginStepUp(ticketId: String) async throws -> AuthSession {
         let session: AuthSession = try await send(.post("/auth/login/step-up/complete", body: StepUpTicketRequest(ticketId: ticketId), auth: false))
-        try await tokens.store(session)
+        try await storeSession(session)
         return session
     }
 
@@ -298,6 +309,7 @@ actor APIClient: CuyPayAPI {
     }
 
     func registerPushToken(_ token: String, environment: String) async throws {
+        cancelPendingUnregisterPush()
         let body = RegisterPushTokenRequest(token: token, environment: environment)
         let _: RegisterPushTokenResponse = try await send(.post("/me/push-token", body: body))
     }
@@ -309,9 +321,11 @@ actor APIClient: CuyPayAPI {
         mutableRequest.timeoutInterval = 3
         let request = mutableRequest
         let session = self.session
+        pendingUnregisterTask?.cancel()
         // Se envía en segundo plano con el token capturado antes de limpiar la sesión local:
         // así «Salir» es instantáneo y nunca se queda congelado si la red está lenta o sin conexión.
-        Task.detached(priority: .utility) {
+        pendingUnregisterTask = Task.detached(priority: .utility) {
+            guard !Task.isCancelled else { return }
             _ = try? await session.data(for: request)
         }
     }
@@ -628,13 +642,13 @@ actor APIClient: CuyPayAPI {
 
     func registerCollector(_ request: RegisterCollectorRequest) async throws -> RegisterCollectorResponse {
         let response: RegisterCollectorResponse = try await send(try .post("/collectors/register", body: request, auth: false))
-        try await tokens.store(response.authSession)
+        try await storeSession(response.authSession)
         return response
     }
 
     func loginCollector(_ request: LoginCollectorRequest) async throws -> RegisterCollectorResponse {
         let response: RegisterCollectorResponse = try await send(try .post("/collectors/login", body: request, auth: false))
-        try await tokens.store(response.authSession)
+        try await storeSession(response.authSession)
         return response
     }
 
@@ -644,7 +658,7 @@ actor APIClient: CuyPayAPI {
 
     func collectorSignupVerify(_ request: CollectorSignupVerifyRequest) async throws -> RegisterCollectorResponse {
         let response: RegisterCollectorResponse = try await send(try .post("/collectors/signup/verify", body: request, auth: false))
-        try await tokens.store(response.authSession)
+        try await storeSession(response.authSession)
         return response
     }
 
@@ -657,6 +671,7 @@ actor APIClient: CuyPayAPI {
     }
 
     func activateSavedAccount(_ account: SavedAccount) async throws -> User {
+        cancelPendingUnregisterPush()
         try await tokens.activateSavedAccount(account)
         return try await me()
     }
@@ -714,6 +729,10 @@ actor APIClient: CuyPayAPI {
         try await send(.get("/collectors/collections/\(id)"))
     }
 
+    func cancelCollectorCollection(id: String) async throws -> CollectorCollectionItem {
+        try await send(.delete("/collectors/collections/\(id)"))
+    }
+
     // MARK: - Neo Empresas en iOS (Fase 3)
 
     func businessSignup(_ request: BusinessSignupRequest) async throws -> BusinessOtpChallengeResponse {
@@ -722,7 +741,7 @@ actor APIClient: CuyPayAPI {
 
     func businessSignupVerify(otpId: String, code: String) async throws -> AuthSession {
         let session: AuthSession = try await send(try .post("/business/signup/verify", body: BusinessVerifyCodeRequest(otpId: otpId, code: code), auth: false))
-        try await tokens.store(session)
+        try await storeSession(session)
         return session
     }
 
@@ -732,12 +751,16 @@ actor APIClient: CuyPayAPI {
 
     func businessLoginVerify(otpId: String, code: String) async throws -> AuthSession {
         let session: AuthSession = try await send(try .post("/business/login/verify", body: BusinessVerifyCodeRequest(otpId: otpId, code: code), auth: false))
-        try await tokens.store(session)
+        try await storeSession(session)
         return session
     }
 
     func businessOverview() async throws -> BusinessOverviewResponse {
         try await send(.get("/business/me"))
+    }
+
+    func businessPayments() async throws -> BusinessPaymentsResponse {
+        try await send(.get("/business/payments"))
     }
 
     func businessCompanyCode() async throws -> BusinessCompanyCodeResponse {
@@ -752,26 +775,38 @@ actor APIClient: CuyPayAPI {
         try await send(.get("/business/collectors"))
     }
 
-    func businessCollectorPhotoData(id: String) async -> Data? {
-        if await tokens.accessTokenNeedsRefresh() {
-            try? await refreshSession()
-        }
-        guard let accessToken = await tokens.accessToken else { return nil }
-        let cleanId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        let url = baseURL.appendingPathComponent("business/collectors/\(cleanId)/photo")
+    private func fetchCollectorPhotoOnce(url: URL) async -> (Data?, Int?) {
+        guard let accessToken = await tokens.accessToken else { return (nil, nil) }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("image/*", forHTTPHeaderField: "Accept")
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
-                return nil
+            guard let http = response as? HTTPURLResponse else { return (nil, nil) }
+            if (200..<300).contains(http.statusCode), !data.isEmpty {
+                return (data, http.statusCode)
             }
-            return data
+            return (nil, http.statusCode)
         } catch {
-            return nil
+            return (nil, nil)
         }
+    }
+
+    func businessCollectorPhotoData(id: String) async -> Data? {
+        if await tokens.accessTokenNeedsRefresh() {
+            try? await refreshSession()
+        }
+        let cleanId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let url = baseURL.appendingPathComponent("business/collectors/\(cleanId)/photo")
+        let (data, status) = await fetchCollectorPhotoOnce(url: url)
+        if let data { return data }
+        if status == 401 {
+            try? await refreshSession()
+            let (retriedData, _) = await fetchCollectorPhotoOnce(url: url)
+            return retriedData
+        }
+        return nil
     }
 
     func approveBusinessCollector(id: String, limitPerCollectionMinor: Int64?, limitDailyMinor: Int64?) async throws -> CollectorMeResponse {
@@ -819,6 +854,11 @@ actor APIClient: CuyPayAPI {
         try await send(.get("/business/qrs"))
     }
 
+    func createBusinessQr() async throws -> BusinessQrDTO {
+        struct Body: Encodable { let usageMode: String }
+        return try await send(try .post("/business/qrs", body: Body(usageMode: "multiple_use")))
+    }
+
     func createBusinessKey(_ request: CreateBusinessKeyRequest) async throws -> BusinessKeyDTO {
         try await send(try .post("/business/key", body: request))
     }
@@ -839,8 +879,12 @@ actor APIClient: CuyPayAPI {
         try await send(.get("/business/accounts"))
     }
 
-    func createBusinessAccount(label: String, usageMode: String = "reusable") async throws -> BusinessAccountItem {
+    func createBusinessAccount(label: String, usageMode: String = "multiple_use") async throws -> BusinessAccountItem {
         try await send(try .post("/business/accounts", body: CreateBusinessAccountRequest(label: label, usageMode: usageMode)))
+    }
+
+    func businessAccountQr(id: String) async throws -> BusinessQrDTO {
+        try await send(.get("/business/accounts/\(id)/qr"))
     }
 
     func deleteBusinessAccount(id: String) async throws {

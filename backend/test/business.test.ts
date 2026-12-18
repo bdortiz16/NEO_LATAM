@@ -291,7 +291,8 @@ describe('Neo Empresas', () => {
 
     const qrs = await json('GET', '/v1/business/qrs', undefined, token);
     expect(qrs.status).toBe(200);
-    expect(qrs.body.items).toHaveLength(2);
+    // 1 QR multiple_use auto-creado al activar la llave primaria + 2 QRs creados manualmente
+    expect(qrs.body.items).toHaveLength(3);
 
     // Recibir pago de $100.000 COP y enviar $30.000 COP por Bre-B
     mono.simulateCollectionPayment(key.body.collectionId, 10_000_000n, 'Cliente Mayorista');

@@ -21,6 +21,8 @@ export interface PixRoutingPatch {
  * Permite pausar un proveedor y abrir una ventana de mantenimiento (p. ej. 30 min) con un solo botón.
  */
 export class PixRoutingService {
+  onUpdated?: (routing: PixRouting) => void;
+
   constructor(
     private readonly d: ServiceDeps,
     private readonly audit: AuditService,
@@ -68,6 +70,7 @@ export class PixRoutingService {
     }
 
     await setPixRouting(this.d, next, ctx.admin.email);
+    this.onUpdated?.(next);
     await this.audit.record(ctx, {
       action: 'providers.pix_routing_update',
       targetType: 'provider',

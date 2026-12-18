@@ -44,7 +44,7 @@ import type {
   ReconciliationRun,
   SettingRecord,
 } from '../domain/admin.js';
-import type { Repositories } from './types.js';
+import type { CollectorStateSnapshot, Repositories } from './types.js';
 
 /**
  * Implementación en memoria (fase 1 / dev / tests). Persiste en STORE_PATH cuando está activo.
@@ -89,6 +89,7 @@ export function createMemoryRepositories(): Repositories {
   const securityTickets = new Map<string, SecurityTicket>();
   const businessInvites = new Map<string, BusinessInvite>();
   const businessDevices = new Map<string, BusinessDevice>();
+  let collectorState: CollectorStateSnapshot | null = null;
   let savingsConfig: SavingsConfig = {
     rates: [
       { termDays: 30, ratePercent: 3.0, enabled: true },
@@ -160,6 +161,11 @@ export function createMemoryRepositories(): Repositories {
         adminUsers: Array.from(adminUsers.entries()),
         refreshTokens: Array.from(refresh.entries()),
         audit: audit.slice(-1000),
+        alerts: Array.from(alerts.entries()),
+        notes: notes.map(clone),
+        customerControls: Array.from(controls.entries()),
+        limitUsage: usage.map(clone),
+        settings: Array.from(settings.entries()),
         savingsBlocks: Array.from(savingsBlocks.entries()),
         pixKeys: Array.from(pixKeys.entries()),
         savingsConfig,
@@ -172,6 +178,7 @@ export function createMemoryRepositories(): Repositories {
         businessDevices: Array.from(businessDevices.entries()),
         pixOrders: Array.from(pixOrders.entries()),
         culqiOrders: Array.from(culqiOrders.entries()),
+        collectorState,
       };
       const payload = JSON.stringify(data, (_key, val) => (typeof val === 'bigint' ? val.toString() + 'n' : val), 2);
       const tmpPath = `${STORE_PATH}.${process.pid}.tmp`;
@@ -227,6 +234,11 @@ export function createMemoryRepositories(): Repositories {
       if (data.adminUsers) for (const [k, v] of data.adminUsers) adminUsers.set(k, v);
       if (data.refreshTokens) for (const [k, v] of data.refreshTokens) refresh.set(k, v);
       if (data.audit) for (const e of data.audit) audit.push(e);
+      if (data.alerts) for (const [k, v] of data.alerts) alerts.set(k, v);
+      if (data.notes) for (const n of data.notes) notes.push(n);
+      if (data.customerControls) for (const [k, v] of data.customerControls) controls.set(k, v);
+      if (data.limitUsage) for (const u of data.limitUsage) usage.push(u);
+      if (data.settings) for (const [k, v] of data.settings) settings.set(k, v);
       if (data.savingsBlocks) for (const [k, v] of data.savingsBlocks) savingsBlocks.set(k, v);
       if (data.pixKeys) for (const [k, v] of data.pixKeys) pixKeys.set(k, v);
       if (data.savingsConfig) savingsConfig = { ...savingsConfig, ...data.savingsConfig };
@@ -239,6 +251,9 @@ export function createMemoryRepositories(): Repositories {
       if (data.businessDevices) for (const [k, v] of data.businessDevices) businessDevices.set(k, v);
       if (data.pixOrders) for (const [k, v] of data.pixOrders) pixOrders.set(k, v);
       if (data.culqiOrders) for (const [k, v] of data.culqiOrders) culqiOrders.set(k, v);
+      if (data.collectorState && typeof data.collectorState === 'object') {
+        collectorState = data.collectorState as CollectorStateSnapshot;
+      }
     } catch (err) {
       // No descartar en silencio un snapshot corrupto: respaldarlo antes de que un save() posterior lo pise.
       const backupPath = `${STORE_PATH}.corrupt-${Date.now()}`;
@@ -460,9 +475,11 @@ export function createMemoryRepositories(): Repositories {
     beneficiaries: {
       async create(b) {
         beneficiaries.set(b.id, clone(b));
+        save();
       },
       async update(b) {
         beneficiaries.set(b.id, clone(b));
+        save();
       },
       async byId(id) {
         return opt(beneficiaries.get(id));
@@ -582,9 +599,17 @@ export function createMemoryRepositories(): Repositories {
     limitUsage: {
       async add(u) {
         usage.push(clone(u));
+        save();
       },
       async voidByTransaction(transactionId, at) {
-        for (const u of usage) if (u.transactionId === transactionId && !u.voidedAt) u.voidedAt = at;
+        let changed = false;
+        for (const u of usage) {
+          if (u.transactionId === transactionId && !u.voidedAt) {
+            u.voidedAt = at;
+            changed = true;
+          }
+        }
+        if (changed) save();
       },
       async sum(userId: string, operation: LimitOperation, from: Date, to: Date) {
         let total = 0n;
@@ -617,9 +642,11 @@ export function createMemoryRepositories(): Repositories {
     adminUsers: {
       async create(a) {
         adminUsers.set(a.id, clone(a));
+        save();
       },
       async update(a) {
         adminUsers.set(a.id, clone(a));
+        save();
       },
       async byId(id) {
         return opt(adminUsers.get(id));
@@ -659,9 +686,11 @@ export function createMemoryRepositories(): Repositories {
     alerts: {
       async create(a) {
         alerts.set(a.id, clone(a));
+        save();
       },
       async update(a) {
         alerts.set(a.id, clone(a));
+        save();
       },
       async byId(id) {
         return opt(alerts.get(id));
@@ -673,6 +702,7 @@ export function createMemoryRepositories(): Repositories {
     notes: {
       async create(n) {
         notes.push(clone(n));
+        save();
       },
       async listByUser(userId) {
         return notes.filter((n) => n.userId === userId).sort(byCreatedDesc).map(clone);
@@ -685,6 +715,7 @@ export function createMemoryRepositories(): Repositories {
       },
       async upsert(c) {
         controls.set(c.userId, deep(c));
+        save();
       },
     },
     reconciliations: {
@@ -707,6 +738,7 @@ export function createMemoryRepositories(): Repositories {
       },
       async set(rec) {
         settings.set(rec.key, deep(rec));
+        save();
       },
     },
     pixKeys: {
@@ -945,6 +977,18 @@ export function createMemoryRepositories(): Repositories {
       },
       async listAll() {
         return [...culqiOrders.values()].sort(byCreatedDesc).map(clone);
+      },
+    },
+    collectorState: {
+      loadSync() {
+        return collectorState ? deep(collectorState) : null;
+      },
+      async load() {
+        return collectorState ? deep(collectorState) : null;
+      },
+      async save(snapshot) {
+        collectorState = deep(snapshot);
+        save();
       },
     },
   };

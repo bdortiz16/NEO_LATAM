@@ -414,22 +414,26 @@ struct BusinessReportsView: View {
                 country: countryFilter == "all" ? nil : countryFilter,
                 status: statusFilter == "all" ? nil : statusFilter
             )
-            var lines = ["id,fecha,recaudador,pais,moneda_origen,monto_origen,tasa_aplicada,monto_cop,estado,proveedor,referencia"]
+            var lines = ["id,fecha,recaudador,pagador,pais,moneda_origen,monto_origen,tasa_aplicada,monto_cop,estado,proveedor,referencia,end_to_end_id,transaction_hash,motivo_fallo"]
             let iso = ISO8601DateFormatter()
             for c in res.collections {
                 let ref = c.endToEndId ?? c.depositSn ?? c.providerRequestId
                 let row = [
-                    c.id,
+                    Self.csvEscape(c.id),
                     iso.string(from: c.createdAt),
-                    "\"\(c.collectorName.replacingOccurrences(of: "\"", with: "\"\""))\"",
+                    Self.csvEscape(c.collectorName),
+                    Self.csvEscape(c.payerName),
                     c.country,
                     c.originalCurrency,
                     String(format: "%.2f", Double(c.originalAmountMinor) / 100.0),
                     String(format: "%.4f", c.appliedRate),
                     String(format: "%.2f", Double(c.copAmountMinor) / 100.0),
                     c.status,
-                    c.provider,
-                    ref,
+                    Self.csvEscape(c.provider),
+                    Self.csvEscape(ref),
+                    Self.csvEscape(c.endToEndId),
+                    Self.csvEscape(c.transactionHash),
+                    Self.csvEscape(c.failureReason ?? c.rejectionReason),
                 ].joined(separator: ",")
                 lines.append(row)
             }
@@ -439,8 +443,15 @@ struct BusinessReportsView: View {
             exportedCount = res.collections.count
             exportedFileURL = url
         } catch {
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
+    }
+
+    private static func csvEscape(_ raw: String?) -> String {
+        let value = raw ?? ""
+        let escaped = value.replacingOccurrences(of: "\"", with: "\"\"")
+        return "\"\(escaped)\""
     }
 }
 
@@ -451,7 +462,15 @@ struct BusinessAccountsView: View {
     @State private var items: [BusinessAccountItem] = []
     @State private var newLabel = ""
     @State private var isLoading = true
+    @State private var isCreating = false
     @State private var errorMessage: String?
+    @State private var copiedAccountId: String?
+    @State private var pendingDelete: BusinessAccountItem?
+    @State private var showDeleteConfirm = false
+    @State private var qrAccount: BusinessAccountItem?
+    @State private var qrImage: UIImage?
+    @State private var isLoadingQr = false
+    @State private var qrError: String?
 
     var body: some View {
         ZStack {
@@ -464,15 +483,24 @@ struct BusinessAccountsView: View {
                         TextField("Nombre nueva cuenta (ej. Caja Norte)", text: $newLabel)
                             .padding(12)
                             .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 12))
-                        Button("Crear") {
+                        Button {
                             Task { await createAccount() }
+                        } label: {
+                            if isCreating {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                                    .frame(minWidth: 44)
+                            } else {
+                                Text("Crear")
+                                    .font(.subheadline.weight(.bold))
+                            }
                         }
-                        .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                         .background(Theme.blueSolid, in: .rect(cornerRadius: 12))
-                        .disabled(newLabel.trimmingCharacters(in: .whitespaces).count < 2)
+                        .disabled(isCreating || newLabel.trimmingCharacters(in: .whitespaces).count < 2)
                     }
 
                     if isLoading && items.isEmpty {
@@ -483,25 +511,7 @@ struct BusinessAccountsView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(items) { acc in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(acc.label ?? acc.alias ?? acc.id)
-                                        .font(.headline)
-                                        .foregroundStyle(Theme.ink)
-                                    Text(acc.key ?? acc.alias ?? acc.status)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button(role: .destructive) {
-                                    Task { await deleteAccount(acc.id) }
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .foregroundStyle(.red)
-                                }
-                            }
-                            .padding(14)
-                            .neoSurface(cornerRadius: 16)
+                            accountRow(acc)
                         }
                     }
                 }
@@ -511,6 +521,238 @@ struct BusinessAccountsView: View {
         }
         .navigationTitle("Cuentas Bre-B")
         .task { await load() }
+        .neoConfirmDialog(
+            isPresented: $showDeleteConfirm,
+            icon: "trash.fill",
+            tint: Theme.negative,
+            title: "¿Desactivar subcuenta Bre-B?",
+            message: "Los clientes dejarán de poder pagar con la llave y el QR de «\(pendingDelete?.label ?? pendingDelete?.alias ?? "esta cuenta")».",
+            confirmTitle: "Desactivar"
+        ) {
+            if let acc = pendingDelete {
+                pendingDelete = nil
+                Task { await deleteAccount(acc.id) }
+            }
+        }
+        .sheet(item: $qrAccount) { acc in
+            accountQrSheet(acc)
+        }
+    }
+
+    private func accountRow(_ acc: BusinessAccountItem) -> some View {
+        let isDisabled = acc.status == "disabled"
+        let displayKey = acc.key ?? acc.alias
+        let isCopied = copiedAccountId == acc.id
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(acc.label ?? acc.alias ?? acc.id)
+                        .font(.headline)
+                        .foregroundStyle(Theme.ink)
+                    if let displayKey, !displayKey.isEmpty {
+                        Text(displayKey)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    if let balStr = acc.balanceMinor, let minor = Int64(balStr) {
+                        Text("Saldo: \(BusinessParityHelpers.formatCop(minor))")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Theme.spruce)
+                            .monospacedDigit()
+                    }
+                }
+                Spacer()
+                Text(accountStatusLabel(acc.status))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(accountStatusColor(acc.status))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(accountStatusColor(acc.status).opacity(0.12), in: .capsule)
+            }
+
+            HStack(spacing: 8) {
+                if let displayKey, !displayKey.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = displayKey
+                        copiedAccountId = acc.id
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(1600))
+                            if copiedAccountId == acc.id { copiedAccountId = nil }
+                        }
+                    } label: {
+                        Label(isCopied ? "Copiada" : "Copiar llave", systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(isCopied ? Theme.spruce : Theme.blueSolid)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background((isCopied ? Theme.spruce : Theme.blueSolid).opacity(0.10), in: .rect(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !isDisabled {
+                    Button {
+                        qrImage = nil
+                        qrError = nil
+                        qrAccount = acc
+                        Task { await loadAccountQr(acc.id) }
+                    } label: {
+                        Label("Ver QR", systemImage: "qrcode")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Theme.blueSolid)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        pendingDelete = acc
+                        showDeleteConfirm = true
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.red)
+                            .frame(width: 34, height: 34)
+                            .background(Color.red.opacity(0.09), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .neoSurface(cornerRadius: 16)
+    }
+
+    private func accountQrSheet(_ acc: BusinessAccountItem) -> some View {
+        let displayKey = acc.key ?? acc.alias ?? ""
+        return NavigationStack {
+            ZStack {
+                NeoCleanBackground()
+                ScrollView {
+                    VStack(spacing: 18) {
+                        if let qrError {
+                            ErrorBanner(message: qrError)
+                        }
+
+                        VStack(spacing: 16) {
+                            Text(acc.label ?? acc.alias ?? "Subcuenta Bre-B")
+                                .font(Theme.font(20, weight: .extrabold, relativeTo: .title3))
+                                .foregroundStyle(Theme.ink)
+
+                            if let qrImage {
+                                Image(uiImage: qrImage)
+                                    .interpolation(.none)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 230, height: 230)
+                                    .padding(14)
+                                    .background(.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                            .strokeBorder(Theme.inkDeepSolid.opacity(0.08), lineWidth: 1)
+                                    )
+                            } else if isLoadingQr {
+                                VStack(spacing: 10) {
+                                    ProgressView()
+                                    Text("Cargando QR oficial Bre-B…")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(width: 230, height: 230)
+                                .background(Theme.inkDeepSolid.opacity(0.04), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            } else {
+                                VStack(spacing: 10) {
+                                    Image(systemName: "qrcode")
+                                        .font(.system(size: 34, weight: .semibold))
+                                        .foregroundStyle(Theme.blueSolid.opacity(0.6))
+                                    Text("No se pudo cargar el QR oficial.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Button("Reintentar") {
+                                        Task { await loadAccountQr(acc.id) }
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Theme.blueSolid, in: Capsule())
+                                }
+                                .frame(width: 230, height: 230)
+                                .background(Theme.inkDeepSolid.opacity(0.04), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            }
+
+                            if !displayKey.isEmpty {
+                                Text(displayKey)
+                                    .font(Theme.font(16, weight: .bold, relativeTo: .headline))
+                                    .foregroundStyle(Theme.ink)
+                                    .textSelection(.enabled)
+                                HStack(spacing: 10) {
+                                    Button {
+                                        UIPasteboard.general.string = displayKey
+                                        copiedAccountId = acc.id
+                                        Task {
+                                            try? await Task.sleep(for: .milliseconds(1600))
+                                            if copiedAccountId == acc.id { copiedAccountId = nil }
+                                        }
+                                    } label: {
+                                        Label(copiedAccountId == acc.id ? "Copiada" : "Copiar llave", systemImage: copiedAccountId == acc.id ? "checkmark" : "doc.on.doc")
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(Theme.blueSolid)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 12)
+                                            .background(Theme.blueSolid.opacity(0.12), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    ShareLink(item: "Págame por Bre-B con la llave: \(displayKey)") {
+                                        Label("Compartir", systemImage: "square.and.arrow.up")
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 12)
+                                            .background(Theme.blueSolid, in: Capsule())
+                                    }
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity)
+                        .neoSurface(cornerRadius: 26)
+                    }
+                    .padding(20)
+                }
+            }
+            .navigationTitle("QR oficial Bre-B")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cerrar") { qrAccount = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func accountStatusLabel(_ status: String) -> String {
+        switch status {
+        case "active", "enabled": return "Activa"
+        case "pending": return "Activando"
+        case "disabled": return "Desactivada"
+        default: return status.capitalized
+        }
+    }
+
+    private func accountStatusColor(_ status: String) -> Color {
+        switch status {
+        case "active", "enabled": return Theme.spruce
+        case "pending": return .orange
+        case "disabled": return .secondary
+        default: return .secondary
+        }
     }
 
     private func load() async {
@@ -520,25 +762,54 @@ struct BusinessAccountsView: View {
             items = try await app.api.businessAccounts().items
             errorMessage = nil
         } catch {
+            if error.isCancelledRequest { return }
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
-    private func createAccount() async {
+    private func loadAccountQr(_ id: String) async {
+        isLoadingQr = true
+        qrError = nil
+        defer { isLoadingQr = false }
         do {
-            _ = try await app.api.createBusinessAccount(label: newLabel.trimmingCharacters(in: .whitespacesAndNewlines))
+            let dto = try await app.api.businessAccountQr(id: id)
+            if let img = BusinessParityHelpers.image(fromDataURL: dto.imageDataUrl) {
+                qrImage = img
+            } else {
+                qrError = "El QR oficial aún no está disponible. Intenta de nuevo en unos segundos."
+            }
+        } catch {
+            if error.isCancelledRequest { return }
+            if BusinessParityHelpers.isSessionExpired(error) { qrAccount = nil; app.handleSessionExpired(); return }
+            qrError = error.userMessage
+        }
+    }
+
+    private func createAccount() async {
+        guard !isCreating else { return }
+        let clean = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 2 else { return }
+        isCreating = true
+        errorMessage = nil
+        defer { isCreating = false }
+        do {
+            _ = try await app.api.createBusinessAccount(label: clean, usageMode: "multiple_use")
             newLabel = ""
             await load()
         } catch {
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
     private func deleteAccount(_ id: String) async {
+        errorMessage = nil
         do {
             try await app.api.deleteBusinessAccount(id: id)
             await load()
         } catch {
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
@@ -553,7 +824,22 @@ struct BusinessCardsView: View {
     @State private var cardLabel = ""
     @State private var amountInput = ""
     @State private var isLoading = true
+    @State private var isIssuing = false
+    @State private var updatingCardId: String?
     @State private var errorMessage: String?
+
+    private static let minCardAmountMinor: Int64 = 100_000 // $1.000 COP
+
+    private var parsedAmountMinor: Int64 {
+        BusinessParityHelpers.parseDecimalMinor(amountInput)
+    }
+
+    private var canIssue: Bool {
+        recipientName.trimmingCharacters(in: .whitespaces).count >= 2
+            && !cardLabel.trimmingCharacters(in: .whitespaces).isEmpty
+            && cardLabel.trimmingCharacters(in: .whitespaces).count <= 30
+            && parsedAmountMinor >= Self.minCardAmountMinor
+    }
 
     var body: some View {
         ZStack {
@@ -562,21 +848,32 @@ struct BusinessCardsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let errorMessage { ErrorBanner(message: errorMessage) }
 
-                    VStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 10) {
                         TextField("Nombre del colaborador", text: $recipientName)
                             .padding(12)
                             .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 12))
-                        TextField("Etiqueta (ej. Viáticos)", text: $cardLabel)
+                        TextField("Etiqueta (ej. Viáticos · máx. 30)", text: $cardLabel)
                             .padding(12)
                             .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 12))
-                        TextField("Saldo inicial COP (ej. 50000)", text: $amountInput)
+                            .onChange(of: cardLabel) { _, value in
+                                if value.count > 30 {
+                                    cardLabel = String(value.prefix(30))
+                                }
+                            }
+                        TextField("Saldo inicial COP (mín. 1.000)", text: $amountInput)
                             .keyboardType(.decimalPad)
                             .padding(12)
                             .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 12))
+                        if parsedAmountMinor > 0 && parsedAmountMinor < Self.minCardAmountMinor {
+                            Text("El saldo inicial mínimo es $ 1.000 COP.")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.negative)
+                        }
                         PrimaryButton(
                             title: "Emitir tarjeta virtual",
                             systemImage: "creditcard.fill",
-                            isEnabled: !recipientName.isEmpty && !cardLabel.isEmpty && (Double(amountInput) ?? 0) > 0
+                            isLoading: isIssuing,
+                            isEnabled: canIssue && !isIssuing
                         ) {
                             Task { await issueCard() }
                         }
@@ -588,21 +885,35 @@ struct BusinessCardsView: View {
                         ProgressView().frame(maxWidth: .infinity).padding()
                     } else {
                         ForEach(items) { card in
-                            HStack {
+                            HStack(alignment: .center, spacing: 10) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(card.label ?? card.recipientName ?? "Tarjeta")
                                         .font(.headline)
                                         .foregroundStyle(Theme.ink)
-                                    Text("•••• \(card.lastFour ?? "0000") · \(card.status.uppercased())")
+                                    if let recipient = card.recipientName, !recipient.isEmpty, recipient != card.label {
+                                        Text(recipient)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text("•••• \(card.lastFour ?? "0000") · \(cardStatusLabel(card.status))")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                    if let balStr = card.balanceMinor, let minor = Int64(balStr) {
+                                        Text("Saldo asignado: \(BusinessParityHelpers.formatCop(minor))")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(Theme.spruce)
+                                            .monospacedDigit()
+                                    }
                                 }
                                 Spacer()
-                                Button(card.status == "frozen" ? "Activar" : "Congelar") {
-                                    Task { await toggleState(card) }
+                                if card.status != "canceled" {
+                                    Button(card.status == "frozen" ? "Activar" : "Congelar") {
+                                        Task { await toggleState(card) }
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(Theme.blueSolid)
+                                    .disabled(updatingCardId == card.id)
                                 }
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.blueSolid)
                             }
                             .padding(14)
                             .neoSurface(cornerRadius: 16)
@@ -617,6 +928,15 @@ struct BusinessCardsView: View {
         .task { await load() }
     }
 
+    private func cardStatusLabel(_ status: String) -> String {
+        switch status {
+        case "active": return "ACTIVA"
+        case "frozen": return "CONGELADA"
+        case "canceled": return "CANCELADA"
+        default: return status.uppercased()
+        }
+    }
+
     private func load() async {
         isLoading = true
         defer { isLoading = false }
@@ -624,30 +944,44 @@ struct BusinessCardsView: View {
             items = try await app.api.businessCards().items
             errorMessage = nil
         } catch {
+            if error.isCancelledRequest { return }
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
     private func issueCard() async {
-        let minor = Int64(((Double(amountInput) ?? 0) * 100.0).rounded())
-        guard minor > 0 else { return }
+        guard !isIssuing else { return }
+        let minor = parsedAmountMinor
+        let cleanRecipient = recipientName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = String(cardLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30))
+        guard cleanRecipient.count >= 2, !cleanLabel.isEmpty, minor >= Self.minCardAmountMinor else { return }
+        isIssuing = true
+        errorMessage = nil
+        defer { isIssuing = false }
         do {
-            _ = try await app.api.createBusinessCard(recipientName: recipientName, label: cardLabel, amountMinor: minor)
+            _ = try await app.api.createBusinessCard(recipientName: cleanRecipient, label: cleanLabel, amountMinor: minor)
             recipientName = ""
             cardLabel = ""
             amountInput = ""
             await load()
         } catch {
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
     private func toggleState(_ card: BusinessCardItem) async {
+        guard updatingCardId == nil, card.status != "canceled" else { return }
+        updatingCardId = card.id
+        errorMessage = nil
+        defer { updatingCardId = nil }
         let next = card.status == "frozen" ? "active" : "frozen"
         do {
             _ = try await app.api.updateBusinessCardState(id: card.id, state: next)
             await load()
         } catch {
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
@@ -661,8 +995,14 @@ struct BusinessDevicesView: View {
     @State private var serialNumber = ""
     @State private var deviceLabel = ""
     @State private var isLoading = true
+    @State private var isRegistering = false
     @State private var errorMessage: String?
     @State private var toastMessage: String?
+
+    private var canRegister: Bool {
+        serialNumber.trimmingCharacters(in: .whitespaces).count >= 4
+            && deviceLabel.trimmingCharacters(in: .whitespaces).count >= 2
+    }
 
     var body: some View {
         ZStack {
@@ -689,7 +1029,8 @@ struct BusinessDevicesView: View {
                         PrimaryButton(
                             title: "Vincular dispositivo Neo Box",
                             systemImage: "speaker.wave.2.fill",
-                            isEnabled: serialNumber.count >= 4 && !deviceLabel.isEmpty
+                            isLoading: isRegistering,
+                            isEnabled: canRegister && !isRegistering
                         ) {
                             Task { await registerDevice() }
                         }
@@ -711,11 +1052,13 @@ struct BusinessDevicesView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Button("Probar voz") {
-                                    Task { await testVoice(dev.id) }
+                                if dev.status != "blocked" {
+                                    Button("Probar voz") {
+                                        Task { await testVoice(dev.id) }
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(Theme.blueSolid)
                                 }
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(Theme.blueSolid)
                             }
                             .padding(14)
                             .neoSurface(cornerRadius: 16)
@@ -737,28 +1080,164 @@ struct BusinessDevicesView: View {
             items = try await app.api.businessDevices().items
             errorMessage = nil
         } catch {
+            if error.isCancelledRequest { return }
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
     private func registerDevice() async {
+        guard !isRegistering else { return }
+        let cleanSerial = serialNumber.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanLabel = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanSerial.count >= 4, cleanLabel.count >= 2 else { return }
+        isRegistering = true
+        errorMessage = nil
+        toastMessage = nil
+        defer { isRegistering = false }
         do {
-            _ = try await app.api.registerBusinessDevice(serialNumber: serialNumber.uppercased(), label: deviceLabel)
+            _ = try await app.api.registerBusinessDevice(serialNumber: cleanSerial, label: cleanLabel)
             serialNumber = ""
             deviceLabel = ""
+            errorMessage = nil
+            toastMessage = "Dispositivo vinculado correctamente."
             await load()
         } catch {
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
     private func testVoice(_ id: String) async {
+        errorMessage = nil
         do {
             try await app.api.testBusinessDeviceVoice(id: id)
+            errorMessage = nil
             toastMessage = "Prueba de voz enviada al dispositivo."
         } catch {
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
+    }
+}
+
+// MARK: - Auxiliares compartidos de vistas de Paridad Empresa
+
+private enum BusinessParityHelpers {
+    static func isSessionExpired(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        switch apiError {
+        case .notAuthenticated:
+            return true
+        case .server(let status, let code, _, _):
+            return status == 401 || code == .unauthorized
+        default:
+            return false
+        }
+    }
+
+    static func image(fromDataURL url: String?) -> UIImage? {
+        guard let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let b64: String
+        if let comma = raw.firstIndex(of: ",") {
+            b64 = String(raw[raw.index(after: comma)...])
+        } else {
+            b64 = raw
+        }
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else { return nil }
+        return UIImage(data: data)
+    }
+
+    static func formatCop(_ minor: Int64) -> String {
+        let value = Double(minor) / 100.0
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "es_CO")
+        f.maximumFractionDigits = value.truncatingRemainder(dividingBy: 1) == 0 ? 0 : 2
+        let formatted = f.string(from: NSNumber(value: value)) ?? String(format: "%.0f", value)
+        return "$ \(formatted) COP"
+    }
+
+    /// Parsea montos en formato colombiano/local (acepta punto de miles y coma/punto decimal)
+    /// con aritmética segura sin desbordamientos.
+    static func parseDecimalMinor(_ raw: String) -> Int64 {
+        let trimmed = raw
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "$", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0 }
+        guard trimmed.allSatisfy({ $0.isASCIIDigit || $0 == "." || $0 == "," }) else { return 0 }
+
+        let dotCount = trimmed.filter { $0 == "." }.count
+        let commaCount = trimmed.filter { $0 == "," }.count
+
+        let intPartStr: String
+        let fracPartStr: String
+
+        if dotCount > 0 && commaCount > 0 {
+            let lastDot = trimmed.lastIndex(of: ".")!
+            let lastComma = trimmed.lastIndex(of: ",")!
+            let decimalSep: Character = lastComma > lastDot ? "," : "."
+            let parts = trimmed.split(separator: decimalSep, maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, !parts[1].contains(decimalSep) else { return 0 }
+            intPartStr = parts[0].filter(\.isASCIIDigit)
+            fracPartStr = parts[1].filter(\.isASCIIDigit)
+        } else if commaCount > 0 {
+            let parts = trimmed.split(separator: ",", omittingEmptySubsequences: false)
+            if commaCount > 1 {
+                guard parts.dropFirst().allSatisfy({ $0.count == 3 }) else { return 0 }
+                intPartStr = trimmed.filter(\.isASCIIDigit)
+                fracPartStr = ""
+            } else {
+                let after = String(parts[1])
+                if after.count == 3 && !parts[0].isEmpty && parts[0] != "0" {
+                    intPartStr = String(parts[0]) + after
+                    fracPartStr = ""
+                } else {
+                    intPartStr = String(parts[0])
+                    fracPartStr = after
+                }
+            }
+        } else if dotCount > 0 {
+            let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+            if dotCount > 1 {
+                guard parts.dropFirst().allSatisfy({ $0.count == 3 }) else { return 0 }
+                intPartStr = trimmed.filter(\.isASCIIDigit)
+                fracPartStr = ""
+            } else {
+                let after = String(parts[1])
+                if after.count == 3 && !parts[0].isEmpty && parts[0] != "0" {
+                    intPartStr = String(parts[0]) + after
+                    fracPartStr = ""
+                } else {
+                    intPartStr = String(parts[0])
+                    fracPartStr = after
+                }
+            }
+        } else {
+            intPartStr = trimmed
+            fracPartStr = ""
+        }
+
+        let cleanInt = intPartStr.isEmpty ? "0" : intPartStr
+        guard let whole = Int64(cleanInt), whole >= 0 else { return 0 }
+        let (wholeMinor, mulOverflow) = whole.multipliedReportingOverflow(by: 100)
+        if mulOverflow { return 0 }
+
+        let cents: Int64
+        if fracPartStr.isEmpty {
+            cents = 0
+        } else if fracPartStr.count == 1 {
+            guard let d = Int64(fracPartStr) else { return 0 }
+            cents = d * 10
+        } else {
+            guard let d = Int64(String(fracPartStr.prefix(2))) else { return 0 }
+            cents = d
+        }
+
+        let (total, addOverflow) = wholeMinor.addingReportingOverflow(cents)
+        if addOverflow || total <= 0 { return 0 }
+        return total
     }
 }
 
@@ -995,7 +1474,8 @@ struct BusinessBeneficiariesView: View {
                                 }
                                 formField {
                                     TextField("Número de documento", text: $documentNumber)
-                                        .keyboardType(.numberPad)
+                                        .keyboardType(documentType == "PA" ? .asciiCapable : .numberPad)
+                                        .autocorrectionDisabled()
                                 }
                             }
 
@@ -1057,6 +1537,7 @@ struct BusinessBeneficiariesView: View {
             errorMessage = nil
         } catch {
             if error.isCancelledRequest { return }
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
@@ -1085,6 +1566,7 @@ struct BusinessBeneficiariesView: View {
             showForm = false
             await load()
         } catch {
+            if BusinessParityHelpers.isSessionExpired(error) { showForm = false; app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
@@ -1094,6 +1576,7 @@ struct BusinessBeneficiariesView: View {
             try await app.api.deleteBusinessBeneficiary(id: id)
             await load()
         } catch {
+            if BusinessParityHelpers.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }

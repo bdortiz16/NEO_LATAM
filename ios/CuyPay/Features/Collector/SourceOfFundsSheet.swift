@@ -12,16 +12,17 @@ struct SourceOfFundsSheet: View {
     var isBrazil: Bool = true
     let onSubmit: (SourceOfFundsRequest) async throws -> Void
 
-    @State private var occupationOrActivity = ""
-    @State private var monthlyIncomeOrRevenueRange = ""
-    @State private var sourceOfFunds = ""
+    @State private var occupationOrActivity: String
+    @State private var monthlyIncomeOrRevenueRange: String
+    @State private var sourceOfFunds: String
     @State private var operationsDescription = ""
-    @State private var isPep = false
-    @State private var isUsPerson = false
+    @State private var isPep: Bool
+    @State private var isUsPerson: Bool
     @State private var usPersonNumber = ""
-    @State private var sameTitularConfirmed = false
+    @State private var sameTitularConfirmed: Bool
     @State private var taxIdNumber = ""
-    @State private var birthDate = ""
+    @State private var birthDate: String
+    @State private var addressLine: String
 
     // Beneficiario final (>= 25% capital) para Personas Jurídicas
     @State private var ownerFullName = ""
@@ -33,12 +34,80 @@ struct SourceOfFundsSheet: View {
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
+    init(
+        isCompany: Bool,
+        isPt: Bool,
+        needsTaxId: Bool = false,
+        isBrazil: Bool = true,
+        initialOccupation: String = "",
+        initialSourceOfFunds: String = "",
+        initialMonthlyIncomeRange: String = "",
+        initialBirthDate: String = "",
+        initialAddressLine: String = "",
+        initialIsPep: Bool = false,
+        initialIsUsPerson: Bool = false,
+        onSubmit: @escaping (SourceOfFundsRequest) async throws -> Void
+    ) {
+        self.isCompany = isCompany
+        self.isPt = isPt
+        self.needsTaxId = needsTaxId
+        self.isBrazil = isBrazil
+        self.onSubmit = onSubmit
+        _occupationOrActivity = State(initialValue: initialOccupation)
+        _sourceOfFunds = State(initialValue: initialSourceOfFunds)
+        _monthlyIncomeOrRevenueRange = State(initialValue: initialMonthlyIncomeRange)
+        _birthDate = State(initialValue: initialBirthDate)
+        _addressLine = State(initialValue: initialAddressLine)
+        _isPep = State(initialValue: initialIsPep)
+        _isUsPerson = State(initialValue: initialIsUsPerson)
+        _sameTitularConfirmed = State(initialValue: !isBrazil)
+    }
+
     private var requiredTaxDigits: Int { isCompany ? 14 : 11 }
+
+    private static func isValidIsoDate(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else {
+            return false
+        }
+        let parts = s.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]),
+              (1900...2100).contains(year),
+              (1...12).contains(month),
+              (1...31).contains(day) else {
+            return false
+        }
+        var comps = DateComponents()
+        comps.calendar = Calendar(identifier: .gregorian)
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        return comps.isValidDate
+    }
+
+    private var birthDateTrimmed: String {
+        birthDate.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var ownerBirthDateTrimmed: String {
+        ownerBirthDate.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var birthDateInvalid: Bool {
+        !birthDateTrimmed.isEmpty && !Self.isValidIsoDate(birthDateTrimmed)
+    }
+
+    private var ownerBirthDateInvalid: Bool {
+        !ownerBirthDateTrimmed.isEmpty && !Self.isValidIsoDate(ownerBirthDateTrimmed)
+    }
 
     private var taxIdOk: Bool {
         guard needsTaxId else { return true }
         return taxIdNumber.filter(\.isASCIIDigit).count == requiredTaxDigits
-            && birthDate.trimmingCharacters(in: .whitespaces).count == 10
+            && Self.isValidIsoDate(birthDateTrimmed)
     }
 
     private var canSubmit: Bool {
@@ -49,26 +118,41 @@ struct SourceOfFundsSheet: View {
             && (sameTitularConfirmed || !isBrazil)
             && taxIdOk
         if !isCompany { return baseOk }
+        let percentVal = Double(ownerPercent.replacingOccurrences(of: ",", with: ".")) ?? 0
         return baseOk
             && ownerFullName.trimmingCharacters(in: .whitespaces).count >= 3
             && ownerTaxId.trimmingCharacters(in: .whitespaces).count >= 5
+            && Self.isValidIsoDate(ownerBirthDateTrimmed)
+            && ownerRole.trimmingCharacters(in: .whitespaces).count >= 2
+            && percentVal >= 1
+            && percentVal <= 100
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 if needsTaxId {
-                    Section(isPt ? "Identificação fiscal" : "Identificación fiscal") {
+                    Section {
                         TextField(isCompany ? "CNPJ (14 dígitos)" : "CPF (11 dígitos)", text: $taxIdNumber)
                             .keyboardType(.numberPad)
                             .autocorrectionDisabled()
                         TextField(
                             isCompany
-                                ? (isPt ? "Data de constituição (AAAA-MM-DD)" : "Fecha de constitución (AAAA-MM-DD)")
-                                : (isPt ? "Data de nascimento (AAAA-MM-DD)" : "Fecha de nacimiento (AAAA-MM-DD)"),
+                                ? (isPt ? "Data de constituição · AAAA-MM-DD (ex. 2018-05-15)" : "Fecha de constitución · AAAA-MM-DD (ej. 1990-05-15)")
+                                : (isPt ? "Data de nascimento · AAAA-MM-DD (ex. 1990-05-15)" : "Fecha de nacimiento · AAAA-MM-DD (ej. 1990-05-15)"),
                             text: $birthDate
                         )
+                        .keyboardType(.numbersAndPunctuation)
                         .autocorrectionDisabled()
+                        if birthDateInvalid {
+                            Text(isPt ? "Formato inválido. Use AAAA-MM-DD (ex. 1990-05-15)." : "Formato inválido. Usa AAAA-MM-DD (ej. 1990-05-15).")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    } header: {
+                        Text(isPt ? "Identificação fiscal" : "Identificación fiscal")
+                    } footer: {
+                        Text(isPt ? "Formato de data: AAAA-MM-DD (ex. 1990-05-15)." : "Formato de fecha: AAAA-MM-DD (ej. 1990-05-15).")
                     }
                 }
 
@@ -93,22 +177,51 @@ struct SourceOfFundsSheet: View {
                         isPt ? "Descrição das operações (opcional)" : "Descripción de las operaciones (opcional)",
                         text: $operationsDescription
                     )
-                }
-
-                if isCompany {
-                    Section(isPt ? "Beneficiário Final (≥ 25% do capital)" : "Beneficiario Final (≥ 25% del capital)") {
-                        TextField(isPt ? "Nome completo do sócio/administrador" : "Nombre completo del socio/administrador", text: $ownerFullName)
-                        TextField(isPt ? "CPF ou documento" : "CPF / Cédula / Pasaporte", text: $ownerTaxId)
-                            .autocorrectionDisabled()
-                        TextField(isPt ? "Data de nascimento (AAAA-MM-DD)" : "Fecha de nacimiento (AAAA-MM-DD)", text: $ownerBirthDate)
-                            .autocorrectionDisabled()
-                        TextField(isPt ? "Percentual de participação (%)" : "Porcentaje de participación (%)", text: $ownerPercent)
-                            .keyboardType(.numberPad)
-                        TextField(isPt ? "Cargo exercido" : "Cargo ejercido", text: $ownerRole)
+                    if !addressLine.trimmingCharacters(in: .whitespaces).isEmpty {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(isPt ? "Endereço cadastrado" : "Dirección registrada")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(verbatim: addressLine)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.trailing)
+                        }
                     }
                 }
 
-                Section(isPt ? "Declarações obrigatórias (Foxbit / PLD)" : "Declaraciones obligatorias (Foxbit / PLD)") {
+                if isCompany {
+                    Section {
+                        TextField(isPt ? "Nome completo do sócio/administrador" : "Nombre completo del socio/administrador", text: $ownerFullName)
+                        TextField(isPt ? "CPF ou documento" : "CPF / Cédula / Pasaporte", text: $ownerTaxId)
+                            .autocorrectionDisabled()
+                        TextField(
+                            isPt ? "Data de nascimento · AAAA-MM-DD (ex. 1990-05-15)" : "Fecha de nacimiento · AAAA-MM-DD (ej. 1990-05-15)",
+                            text: $ownerBirthDate
+                        )
+                        .keyboardType(.numbersAndPunctuation)
+                        .autocorrectionDisabled()
+                        if ownerBirthDateInvalid {
+                            Text(isPt ? "Formato inválido. Use AAAA-MM-DD (ex. 1990-05-15)." : "Formato inválido. Usa AAAA-MM-DD (ej. 1990-05-15).")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                        TextField(isPt ? "Percentual de participação (%)" : "Porcentaje de participación (%)", text: $ownerPercent)
+                            .keyboardType(.numberPad)
+                        TextField(isPt ? "Cargo exercido" : "Cargo ejercido", text: $ownerRole)
+                    } header: {
+                        Text(isPt ? "Beneficiário Final (≥ 25% do capital)" : "Beneficiario Final (≥ 25% del capital)")
+                    } footer: {
+                        Text(isPt ? "Formato de data: AAAA-MM-DD (ex. 1990-05-15)." : "Formato de fecha: AAAA-MM-DD (ej. 1990-05-15).")
+                    }
+                }
+
+                Section(
+                    isBrazil
+                        ? (isPt ? "Declarações obrigatórias (PLD)" : "Declaraciones obligatorias (PLD)")
+                        : (isPt ? "Declarações obrigatórias (PLD)" : "Declaraciones obligatorias (Cumplimiento / PLD)")
+                ) {
                     Toggle(
                         isPt ? "Sou Pessoa Exposta Politicamente (PEP)" : "Soy Persona Expuesta Políticamente (PEP)",
                         isOn: $isPep
@@ -122,12 +235,12 @@ struct SourceOfFundsSheet: View {
                             .autocorrectionDisabled()
                     }
                     if isBrazil {
-                    Toggle(
-                        isPt
-                            ? "Confirmo que os depósitos PIX sairão apenas de conta bancária de mesma titularidade (mesmo CPF/CNPJ)."
-                            : "Confirmo que los pagos PIX saldrán únicamente desde una cuenta bancaria de la misma titularidad (mismo CPF/CNPJ).",
-                        isOn: $sameTitularConfirmed
-                    )
+                        Toggle(
+                            isPt
+                                ? "Confirmo que os depósitos PIX sairão apenas de conta bancária de mesma titularidade (mesmo CPF/CNPJ)."
+                                : "Confirmo que los pagos PIX saldrán únicamente desde una cuenta bancaria de la misma titularidad (mismo CPF/CNPJ).",
+                            isOn: $sameTitularConfirmed
+                        )
                     }
                 }
 
@@ -156,6 +269,20 @@ struct SourceOfFundsSheet: View {
     }
 
     private func submit() async {
+        guard !isSubmitting else { return }
+        if needsTaxId && !Self.isValidIsoDate(birthDateTrimmed) {
+            errorMessage = isPt
+                ? "Informe uma data válida no formato AAAA-MM-DD (ex. 1990-05-15)."
+                : "Ingresa una fecha válida en formato AAAA-MM-DD (ej. 1990-05-15)."
+            return
+        }
+        if isCompany && !Self.isValidIsoDate(ownerBirthDateTrimmed) {
+            errorMessage = isPt
+                ? "Informe a data de nascimento do beneficiário no formato AAAA-MM-DD (ex. 1990-05-15)."
+                : "Ingresa la fecha de nacimiento del beneficiario en formato AAAA-MM-DD (ej. 1990-05-15)."
+            return
+        }
+
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
@@ -165,8 +292,8 @@ struct SourceOfFundsSheet: View {
                 BeneficialOwnerInput(
                     fullName: ownerFullName.trimmingCharacters(in: .whitespacesAndNewlines),
                     taxIdNumber: ownerTaxId.trimmingCharacters(in: .whitespacesAndNewlines),
-                    birthDate: ownerBirthDate.trimmingCharacters(in: .whitespacesAndNewlines),
-                    ownershipPercent: Double(ownerPercent) ?? 100,
+                    birthDate: ownerBirthDateTrimmed,
+                    ownershipPercent: Double(ownerPercent.replacingOccurrences(of: ",", with: ".")) ?? 100,
                     role: ownerRole.trimmingCharacters(in: .whitespacesAndNewlines),
                     isPep: isPep,
                     isUsPerson: isUsPerson
@@ -185,7 +312,7 @@ struct SourceOfFundsSheet: View {
             sameTitularConfirmed: sameTitularConfirmed || !isBrazil,
             beneficialOwners: owners,
             taxIdNumber: needsTaxId ? taxIdNumber.filter(\.isASCIIDigit) : nil,
-            birthDate: needsTaxId ? birthDate.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            birthDate: needsTaxId ? birthDateTrimmed : nil
         )
 
         do {

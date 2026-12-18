@@ -92,7 +92,7 @@ export class BrebService {
       if (key.status === 'pending' || !key.alias || !key.qrPayload) {
         try {
           const col = await withTimeout(this.d.mono.getCollection(key.providerKeyId), 3_000);
-          if (!col || col.state === 'canceled') {
+          if (!col || ['canceled', 'disabled', 'rejected', 'expired'].includes(col.state.toLowerCase())) {
             key.status = 'replaced';
             await this.d.repos.brebKeys.update(key);
             throw new AppError('NOT_FOUND', 'Aún no tienes llave Bre-B');
@@ -102,7 +102,7 @@ export class BrebService {
             key.alias = col.keyValue;
             changed = true;
           }
-          if (col.state === 'ready' && col.enabled && col.keyValue && key.status !== 'active') {
+          if ((col.state === 'ready' || col.state === 'paid') && col.enabled && col.keyValue && key.status !== 'active') {
             key.status = 'active';
             changed = true;
           }
@@ -224,6 +224,11 @@ export class BrebService {
         (await this.d.repos.brebKeys.byAlias(`XT${suffix}`));
       if (existingByAlias && existingByAlias.userId !== user.id) {
         throw new AppError('BREB_ALIAS_TAKEN', `La llave ${expectedKey} ya está en uso. Prueba con otro alias.`, {
+          field: 'preferredAlias',
+        });
+      }
+      if (existingByAlias && existingByAlias.userId === user.id && (existingByAlias.status === 'active' || existingByAlias.status === 'pending')) {
+        throw new AppError('BREB_ALIAS_TAKEN', 'Ya tienes esa llave Bre-B activa. Elige otro alias.', {
           field: 'preferredAlias',
         });
       }

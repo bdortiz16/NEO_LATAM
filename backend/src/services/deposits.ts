@@ -63,6 +63,7 @@ export class DepositService {
         const pendingMono = (await this.d.repos.brebKeys.listPending()).filter(
           (k) => k.provider === 'mono' && Boolean(k.providerKeyId),
         );
+        const terminalStates = new Set(['canceled', 'expired', 'rejected', 'disabled', 'failed']);
         for (const k of pendingMono) {
           try {
             const col = await this.d.mono.getCollection(k.providerKeyId);
@@ -71,6 +72,13 @@ export class DepositService {
               k.status = 'active';
               await this.d.repos.brebKeys.update(k);
               this.d.logger.info({ userId: k.userId, collectionId: k.providerKeyId, alias: k.alias }, 'mono breb key activated in background');
+            } else if (col && terminalStates.has(col.state.toLowerCase())) {
+              k.status = 'replaced';
+              await this.d.repos.brebKeys.update(k);
+              this.d.logger.warn(
+                { userId: k.userId, collectionId: k.providerKeyId, state: col.state },
+                'mono breb key reached terminal state; retired from polling',
+              );
             }
           } catch {
             // Mejor esfuerzo
@@ -83,12 +91,26 @@ export class DepositService {
       const legacyCoinsendaKeys = activeKeys.filter((k) => k.provider !== 'mono' && Boolean(k.providerKeyId));
 
       if (this.d.mono?.listCollectionAttempts && monoKeys.length > 0) {
-        for (const k of monoKeys) {
-          try {
-            const res = await this.syncMonoCollection(k.providerKeyId);
-            credited += res.credited;
-          } catch (err) {
-            this.d.logger.warn({ err: (err as Error).message, collectionId: k.providerKeyId }, 'mono collection poll failed');
+        const BATCH_SIZE = 4;
+        for (let i = 0; i < monoKeys.length; i += BATCH_SIZE) {
+          const batch = monoKeys.slice(i, i + BATCH_SIZE);
+          const results = await Promise.allSettled(
+            batch.map(async (k) => {
+              const res = await this.syncMonoCollection(k.providerKeyId);
+              return res.credited;
+            }),
+          );
+          for (let j = 0; j < results.length; j++) {
+            const r = results[j]!;
+            if (r.status === 'fulfilled') {
+              credited += r.value;
+            } else {
+              const err = r.reason;
+              this.d.logger.warn(
+                { err: err instanceof Error ? err.message : String(err), collectionId: batch[j]!.providerKeyId },
+                'mono collection poll failed',
+              );
+            }
           }
         }
       }

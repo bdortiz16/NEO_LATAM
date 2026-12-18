@@ -309,6 +309,8 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
   const authService = new AuthService(deps, mutex);
   const business = new BusinessService(deps, authService, ledger, deposits, audit, mutex);
   const collectors = new CollectorService(deps, authService, audit, ledger, push, mutex);
+  collectors.hydrateFromStoreSync();
+  admin.pixRouting.onUpdated = (routing) => collectors.invalidateProviderCache(routing.collectorProvider);
   const transfers = new TransferService(deps, ledger, limits, beneficiaries, idempotency, mutex);
   transfers.onCollectionEvent = (evt) => business.handleCollectionWebhook(evt);
 

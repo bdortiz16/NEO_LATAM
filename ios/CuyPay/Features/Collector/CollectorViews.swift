@@ -208,7 +208,7 @@ struct CollectorRegistrationView: View {
                     case .verifyEmail: verifyStep
                     }
 
-                    if let errorMessage, step != .verifyEmail {
+                    if let errorMessage {
                         ErrorBanner(message: errorMessage)
                     }
                 }
@@ -242,18 +242,30 @@ struct CollectorRegistrationView: View {
     private var countryStep: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("¿De qué país vas a recaudar?")
+                Text(isPt ? "De qual país você vai arrecadar?" : "¿De qué país vas a recaudar?")
                     .font(Theme.font(26, weight: .extrabold, relativeTo: .title))
                     .foregroundStyle(Theme.ink)
-                Text("Elegimos el método de cobro y el idioma según tu país.")
+                Text(isPt
+                     ? "Escolhemos o método de cobrança e o idioma de acordo com o seu país."
+                     : "Elegimos el método de cobro y el idioma según tu país.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
 
-            countryCard(code: "BR", flag: "🇧🇷", name: "Brasil", detail: "Cobros con PIX · Português")
-            countryCard(code: "PE", flag: "🇵🇪", name: "Perú", detail: "Cobros con Yape / Plin · Español")
+            countryCard(
+                code: "BR",
+                flag: "🇧🇷",
+                name: "Brasil",
+                detail: isPt ? "Cobranças com PIX · Português" : "Cobros con PIX · Português"
+            )
+            countryCard(
+                code: "PE",
+                flag: "🇵🇪",
+                name: isPt ? "Peru" : "Perú",
+                detail: isPt ? "Cobranças com Yape / Plin · Espanhol" : "Cobros con Yape / Plin · Español"
+            )
 
-            PrimaryButton(title: "Continuar", systemImage: "arrow.right") {
+            PrimaryButton(title: LocalizedStringKey(isPt ? "Continuar" : "Continuar"), systemImage: "arrow.right") {
                 errorMessage = nil
                 step = .credentials
             }
@@ -442,11 +454,17 @@ struct CollectorHomeView: View {
     // Fase 2: Cobros PIX (QR 1h + contador + estado en tiempo real + historial)
     @State private var amountInput = ""
     @State private var isGeneratingPix = false
+    @State private var isCancelingPix = false
     @State private var activeCollection: CollectorCollectionItem?
+    @State private var dismissedCollectionId: String?
+    @State private var pixIdempotencyKey: String?
     @State private var collections: [CollectorCollectionItem] = []
     @State private var summary: CollectorCollectionsSummary?
     @State private var copiedPix = false
     @State private var nowTick = Date()
+    @State private var cachedQRPayload: String = ""
+    @State private var cachedQRImage: UIImage?
+    @State private var selectedReceiptItem: CollectorCollectionItem?
     @State private var showQuestionnaireSheet = false
     @State private var isLaunchingSumsub = false
     @State private var showIdentitySheet = false
@@ -458,7 +476,24 @@ struct CollectorHomeView: View {
     @State private var notifLastRead: Date = .distantPast
     @State private var notifSheetBaseline: Date = .distantPast
 
+    @MainActor private static let qrCIContext = CIContext()
+
     private var isPt: Bool { (collector?.language ?? "es") == "pt" }
+
+    private var usesIa2Pay: Bool {
+        collector?.providers?.brlCollectionProvider == "ia2pay"
+            || collector?.countryConfig?.collectionProvider == "ia2pay"
+    }
+
+    private var minPixMinor: Int64 { usesIa2Pay ? 500 : 100 }
+
+    private var activeQRPayload: String? {
+        guard let active = activeCollection else { return nil }
+        let qr = active.qrCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !qr.isEmpty { return qr }
+        let cp = active.copyPaste?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return cp.isEmpty ? nil : cp
+    }
 
     // MARK: Notificaciones (campana)
 
@@ -499,7 +534,8 @@ struct CollectorHomeView: View {
         default:
             break
         }
-        if (c.sumsubStatus ?? .notStarted) == .rejected {
+        let sumsubSt = c.sumsubStatus ?? .notStarted
+        if sumsubSt == .rejected {
             out.append(NeoNotificationItem(
                 id: "kyc-rejected",
                 systemImage: "exclamationmark.shield.fill",
@@ -510,16 +546,38 @@ struct CollectorHomeView: View {
                 actionable: true,
                 action: { showAccountSheet = true }
             ))
-        }
-        for col in collections.prefix(12) where col.status == "paid" {
+        } else if sumsubSt == .retry {
             out.append(NeoNotificationItem(
-                id: "paid-\(col.id)",
-                systemImage: "arrow.down.left.circle.fill",
-                tint: Theme.spruce,
-                title: isPt ? "Cobrança recebida" : "Cobro acreditado",
-                detail: isPt ? "Seu Pix de \(formatBrl(col.originalAmountMinor)) foi pago." : "Tu Pix de \(formatBrl(col.originalAmountMinor)) fue pagado.",
-                date: col.paidAt ?? col.createdAt
+                id: "kyc-retry",
+                systemImage: "exclamationmark.shield.fill",
+                tint: .orange,
+                title: isPt ? "Verificação requer correção" : "Verificación requiere corrección",
+                detail: isPt ? "Reenvie os documentos solicitados na aba Conta." : "Vuelve a enviar los documentos solicitados en la pestaña Cuenta.",
+                date: nil,
+                actionable: true,
+                action: { showAccountSheet = true }
             ))
+        }
+        for col in collections.prefix(12) {
+            if col.status == "paid" {
+                out.append(NeoNotificationItem(
+                    id: "paid-\(col.id)",
+                    systemImage: "arrow.down.left.circle.fill",
+                    tint: Theme.spruce,
+                    title: isPt ? "Cobrança recebida" : "Cobro acreditado",
+                    detail: isPt ? "Seu Pix de \(formatBrl(col.originalAmountMinor)) foi pago." : "Tu Pix de \(formatBrl(col.originalAmountMinor)) fue pagado.",
+                    date: col.paidAt ?? col.createdAt
+                ))
+            } else if col.status == "pending_settlement" {
+                out.append(NeoNotificationItem(
+                    id: "settling-\(col.id)",
+                    systemImage: "clock.arrow.circlepath",
+                    tint: .orange,
+                    title: isPt ? "Pagamento em liquidação" : "Pago en liquidación",
+                    detail: isPt ? "Seu Pix de \(formatBrl(col.originalAmountMinor)) foi recebido e está sendo creditado à empresa." : "Tu Pix de \(formatBrl(col.originalAmountMinor)) fue recibido y se está acreditando a la empresa.",
+                    date: col.paidAt ?? col.createdAt
+                ))
+            }
         }
         return out.sorted { a, b in
             if a.actionable != b.actionable { return a.actionable }
@@ -545,7 +603,7 @@ struct CollectorHomeView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         headerBar
 
-                        if let errorMessage, !showAccountSheet {
+                        if let errorMessage, !showAccountSheet, !showCompanySheet {
                             ErrorBanner(message: errorMessage)
                         }
 
@@ -602,10 +660,16 @@ struct CollectorHomeView: View {
                     await loadCollector(silent: true)
                 }
             }
+            .onChange(of: activeQRPayload, initial: true) { _, newPayload in
+                updateCachedQR(for: newPayload)
+            }
+            .onChange(of: amountInput) { _, _ in
+                pixIdempotencyKey = nil
+            }
             .sheet(isPresented: $showNotifications) {
                 NeoNotificationsSheet(
-                    title: isPt ? "Notificações" : "Notificaciones",
-                    emptyText: isPt ? "Aqui você verá a aprovação da empresa e seus pagamentos." : "Aquí verás la aprobación de la empresa y tus pagos.",
+                    title: LocalizedStringKey(isPt ? "Notificações" : "Notificaciones"),
+                    emptyText: LocalizedStringKey(isPt ? "Aqui você verá a aprovação da empresa e seus pagamentos." : "Aquí verás la aprobación de la empresa y tus pagos."),
                     items: notificationItems,
                     lastRead: notifSheetBaseline
                 ) { showNotifications = false }
@@ -619,6 +683,9 @@ struct CollectorHomeView: View {
             .sheet(isPresented: $showAccountSheet) {
                 accountSheet
             }
+            .sheet(item: $selectedReceiptItem) { item in
+                collectionReceiptSheet(item)
+            }
         }
     }
 
@@ -626,9 +693,9 @@ struct CollectorHomeView: View {
 
     private var tabItems: [NeoTabItem] {
         [
-            NeoTabItem(id: "home", systemImage: "house.fill", label: "Inicio"),
-            NeoTabItem(id: "movements", systemImage: "list.bullet.rectangle.fill", label: "Movimientos"),
-            NeoTabItem(id: "account", systemImage: "person.crop.circle.fill", label: "Cuenta"),
+            NeoTabItem(id: "home", systemImage: "house.fill", label: LocalizedStringKey(isPt ? "Início" : "Inicio")),
+            NeoTabItem(id: "movements", systemImage: "list.bullet.rectangle.fill", label: LocalizedStringKey(isPt ? "Movimentos" : "Movimientos")),
+            NeoTabItem(id: "account", systemImage: "person.crop.circle.fill", label: LocalizedStringKey(isPt ? "Conta" : "Cuenta")),
         ]
     }
 
@@ -645,7 +712,7 @@ struct CollectorHomeView: View {
                 NeoHeaderCircleButton(
                     systemImage: unreadNotifications > 0 ? "bell.badge.fill" : "bell",
                     showsBadge: unreadNotifications > 0,
-                    accessibility: "Notificaciones"
+                    accessibility: LocalizedStringKey(isPt ? "Notificações" : "Notificaciones")
                 ) {
                     openNotifications()
                 }
@@ -708,9 +775,40 @@ struct CollectorHomeView: View {
 
     /// Una sola tarjeta con los pasos para activar los cobros (en vez de varias tarjetas juntas).
     private func activationCard(_ c: CollectorMeResponse) -> some View {
-        let identityApproved = (c.sumsubStatus ?? .notStarted) == .approved || c.kycStatus == .approved
-        let identityRejected = (c.sumsubStatus ?? .notStarted) == .rejected
+        let sumsub = c.sumsubStatus ?? .notStarted
+        let identityApproved = sumsub == .approved || c.kycStatus == .approved
+        let identityRejected = sumsub == .rejected
+        let identityRetry = sumsub == .retry
+        let needsFoxbitStep = identityApproved && !usesIa2Pay && c.kycStatus != .approved
         let started = c.identityStarted == true
+
+        let step1Subtitle: String = {
+            if needsFoxbitStep {
+                return isPt
+                    ? "Conclua a validação final na Foxbit na aba Conta"
+                    : "Completa la validación final en Foxbit desde Cuenta"
+            }
+            if identityApproved {
+                return isPt ? "Identidade verificada" : "Identidad verificada"
+            }
+            if identityRetry {
+                return isPt ? "Requer correção nos documentos" : "Requiere corrección en documentos"
+            }
+            if identityRejected {
+                return isPt ? "Verificação rejeitada · toque para revisar" : "Verificación rechazada · toca para revisar"
+            }
+            if started {
+                return isPt ? "Em análise ou incompleta" : "En revisión o incompleta"
+            }
+            return isPt ? "Pessoa ou empresa" : "Persona o empresa"
+        }()
+
+        let step1State: StepState = {
+            if identityApproved && !needsFoxbitStep { return .done }
+            if identityRejected { return .failed }
+            if needsFoxbitStep || identityRetry || started { return .pending }
+            return .todo
+        }()
 
         return VStack(alignment: .leading, spacing: 4) {
             Text(isPt ? "Ative seus recebimentos" : "Activa tus cobros")
@@ -727,10 +825,8 @@ struct CollectorHomeView: View {
                 number: 1,
                 icon: "person.badge.shield.checkmark.fill",
                 title: isPt ? "Verificação de identidade" : "Verificación de identidad",
-                subtitle: identityApproved
-                    ? (isPt ? "Identidade verificada" : "Identidad verificada")
-                    : (started ? (isPt ? "Em análise ou incompleta" : "En revisión o incompleta") : (isPt ? "Pessoa ou empresa" : "Persona o empresa")),
-                status: identityApproved ? .done : (identityRejected ? .failed : (started ? .pending : .todo))
+                subtitle: step1Subtitle,
+                status: step1State
             ) { showAccountSheet = true }
 
             Divider().padding(.leading, 56)
@@ -821,13 +917,13 @@ struct CollectorHomeView: View {
             }
 
             HStack(spacing: 12) {
-                NeoRoundAction(title: "Movimientos", systemImage: "list.bullet.rectangle") {
+                NeoRoundAction(title: LocalizedStringKey(isPt ? "Movimentos" : "Movimientos"), systemImage: "list.bullet.rectangle") {
                     withAnimation(.snappy) { selectedTab = "movements" }
                 }
-                NeoRoundAction(title: "Verificación", systemImage: "person.badge.shield.checkmark") {
+                NeoRoundAction(title: LocalizedStringKey(isPt ? "Verificação" : "Verificación"), systemImage: "person.badge.shield.checkmark") {
                     showAccountSheet = true
                 }
-                NeoRoundAction(title: "Empresa", systemImage: "building.2") {
+                NeoRoundAction(title: LocalizedStringKey(isPt ? "Empresa" : "Empresa"), systemImage: "building.2") {
                     showCompanySheet = true
                 }
             }
@@ -841,7 +937,7 @@ struct CollectorHomeView: View {
 
     @ViewBuilder
     private func collectorMovementsContent(_ c: CollectorMeResponse) -> some View {
-        if c.permissions.canCollect {
+        if c.permissions.canCollect || !collections.isEmpty {
             collectorTotalsAndHistoryCard
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -866,7 +962,7 @@ struct CollectorHomeView: View {
         let isCompany = c.entityType == "company"
         let started = c.identityStarted == true
         let flag = c.country == "BR" ? "🇧🇷" : (c.country == "PE" ? "🇵🇪" : "🌎")
-        let countryName = c.country == "BR" ? "Brasil" : (c.country == "PE" ? "Perú" : c.country)
+        let countryName = c.country == "BR" ? "Brasil" : (c.country == "PE" ? (isPt ? "Peru" : "Perú") : c.country)
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -915,8 +1011,8 @@ struct CollectorHomeView: View {
                 dataRow(isPt ? "Atividade" : "Actividad", c.occupation)
                 dataRow(isPt ? "Origem dos fundos" : "Origen de fondos", c.sourceOfFunds)
                 dataRow(isCompany ? (isPt ? "Faturamento mensal" : "Facturación mensual") : (isPt ? "Renda mensal" : "Ingreso mensual"), c.monthlyIncomeRange)
-                dataRow(isPt ? "Pessoa politicamente exposta" : "Persona expuesta políticamente", c.isPep.map { $0 ? (isPt ? "Sim" : "Sí") : "No" })
-                dataRow(isPt ? "US Person" : "US Person", c.isUsPerson.map { $0 ? (isPt ? "Sim" : "Sí") : "No" })
+                dataRow(isPt ? "Pessoa politicamente exposta" : "Persona expuesta políticamente", c.isPep.map { $0 ? (isPt ? "Sim" : "Sí") : (isPt ? "Não" : "No") })
+                dataRow(isPt ? "US Person" : "US Person", c.isUsPerson.map { $0 ? (isPt ? "Sim" : "Sí") : (isPt ? "Não" : "No") })
             }
         }
         .padding(18)
@@ -948,6 +1044,9 @@ struct CollectorHomeView: View {
                 NeoCleanBackground()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        if let errorMessage {
+                            ErrorBanner(message: errorMessage)
+                        }
                         if let c = collector {
                             companyLinkCard(c)
                         }
@@ -1070,7 +1169,14 @@ struct CollectorHomeView: View {
                         isCompany: c.entityType == "company",
                         isPt: isPt,
                         needsTaxId: c.needsTaxId == true,
-                        isBrazil: c.country == "BR"
+                        isBrazil: c.country == "BR" && !usesIa2Pay,
+                        initialOccupation: c.occupation ?? "",
+                        initialSourceOfFunds: c.sourceOfFunds ?? "",
+                        initialMonthlyIncomeRange: c.monthlyIncomeRange ?? "",
+                        initialBirthDate: c.birthDate ?? "",
+                        initialAddressLine: c.addressLine ?? "",
+                        initialIsPep: c.isPep ?? false,
+                        initialIsUsPerson: c.isUsPerson ?? false
                     ) { req in
                         let updated = try await app.api.submitCollectorQuestionnaire(req)
                         collector = updated
@@ -1105,15 +1211,33 @@ struct CollectorHomeView: View {
     }
 
     private func kycCard(_ c: CollectorMeResponse) -> some View {
-        let identityApproved = (c.sumsubStatus ?? .notStarted) == .approved || c.kycStatus == .approved
-        let identityRejected = (c.sumsubStatus ?? .notStarted) == .rejected
+        let sumsub = c.sumsubStatus ?? .notStarted
+        let identityApproved = sumsub == .approved || c.kycStatus == .approved
+        let identityRejected = sumsub == .rejected
+        let identityRetry = sumsub == .retry
         let started = c.identityStarted == true
         let isBr = c.country == "BR"
-        let accent: Color = identityApproved ? Theme.spruce : (identityRejected ? .red : Theme.blueSolid)
+        let needsFoxbit = identityApproved && !usesIa2Pay && c.kycStatus != .approved
+        let accent: Color = (identityApproved && !needsFoxbit) ? Theme.spruce : (identityRejected ? .red : Theme.blueSolid)
+
+        let badgeText: String = {
+            if identityApproved && !needsFoxbit { return isPt ? "Aprovado" : "Aprobado" }
+            if needsFoxbit { return isPt ? "Falta Foxbit" : "Falta Foxbit" }
+            if identityRejected { return isPt ? "Rejeitado" : "Rechazado" }
+            if identityRetry { return isPt ? "Requer correção" : "Requiere corrección" }
+            if started { return isPt ? "Em análise" : "En revisión" }
+            return isPt ? "Pendente" : "Pendiente"
+        }()
+
+        let badgeColor: Color = {
+            if identityApproved && !needsFoxbit { return Theme.spruce }
+            if identityRejected { return .red }
+            return .orange
+        }()
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: identityApproved ? "checkmark.seal.fill" : "person.badge.shield.checkmark.fill")
+                Image(systemName: (identityApproved && !needsFoxbit) ? "checkmark.seal.fill" : "person.badge.shield.checkmark.fill")
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 46, height: 46)
@@ -1124,20 +1248,13 @@ struct CollectorHomeView: View {
                          : (isPt ? "Verifique sua identidade" : "Verifica tu identidad"))
                         .font(Theme.font(17, weight: .bold, relativeTo: .headline))
                         .foregroundStyle(Theme.ink)
-                    Text(kycSubtitle(c, approved: identityApproved, rejected: identityRejected, started: started, isBr: isBr))
+                    Text(kycSubtitle(c, approved: identityApproved, rejected: identityRejected, retry: identityRetry, started: started, isBr: isBr, needsFoxbit: needsFoxbit))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
-                statusPill(
-                    text: identityApproved
-                        ? (isPt ? "Aprovado" : "Aprobado")
-                        : identityRejected
-                            ? (isPt ? "Rejeitado" : "Rechazado")
-                            : started ? (isPt ? "Em análise" : "En revisión") : (isPt ? "Pendente" : "Pendiente"),
-                    color: identityApproved ? Theme.spruce : (identityRejected ? .red : .orange)
-                )
+                statusPill(text: badgeText, color: badgeColor)
             }
 
             if !identityApproved {
@@ -1151,9 +1268,11 @@ struct CollectorHomeView: View {
                     HStack(spacing: 8) {
                         if isLaunchingSumsub { ProgressView().tint(.white).controlSize(.small) }
                         Image(systemName: "person.badge.shield.checkmark.fill")
-                        Text(started
-                             ? (isPt ? "Continuar verificação" : "Continuar verificación")
-                             : (isPt ? "Verificar identidade" : "Verificar identidad"))
+                        Text(identityRetry
+                             ? (isPt ? "Corrigir verificação" : "Corregir verificación")
+                             : (started
+                                ? (isPt ? "Continuar verificação" : "Continuar verificación")
+                                : (isPt ? "Verificar identidade" : "Verificar identidad")))
                     }
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
@@ -1162,6 +1281,44 @@ struct CollectorHomeView: View {
                     .background(Theme.blueSolid, in: .rect(cornerRadius: 14))
                 }
                 .disabled(isLaunchingSumsub)
+            }
+
+            if needsFoxbit {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let urlString = c.foxbitVerificationUrl, let url = URL(string: urlString) {
+                        Button {
+                            openURL(url)
+                        } label: {
+                            Label(
+                                isPt ? "Concluir validação na Foxbit" : "Completar verificación en Foxbit",
+                                systemImage: "safari.fill"
+                            )
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color.orange, in: .rect(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        Task { await syncKyc() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isSyncingKyc { ProgressView().controlSize(.small).tint(Theme.blueSolid) }
+                            Image(systemName: "arrow.clockwise")
+                            Text(isPt ? "Já concluí, verificar" : "Ya completé, verificar")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.blueSolid)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Theme.blueSolid.opacity(0.10), in: .rect(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSyncingKyc)
+                }
             }
 
             if started {
@@ -1188,8 +1345,21 @@ struct CollectorHomeView: View {
         .neoSurface(cornerRadius: Theme.cardRadius)
     }
 
-    private func kycSubtitle(_ c: CollectorMeResponse, approved: Bool, rejected: Bool, started: Bool, isBr: Bool) -> String {
+    private func kycSubtitle(
+        _ c: CollectorMeResponse,
+        approved: Bool,
+        rejected: Bool,
+        retry: Bool,
+        started: Bool,
+        isBr: Bool,
+        needsFoxbit: Bool
+    ) -> String {
         if approved {
+            if needsFoxbit {
+                return isPt
+                    ? "Identidade aprovada! Falta concluir a etapa final na Foxbit para liberar suas cobranças PIX."
+                    : "¡Identidad aprobada! Falta completar el paso final en Foxbit para habilitar tus cobros PIX."
+            }
             if c.needsTaxId == true {
                 return isPt
                     ? "Falta informar seu CPF/CNPJ para ativar a conta de cobrança."
@@ -1203,6 +1373,11 @@ struct CollectorHomeView: View {
             return isPt
                 ? "Sua verificação não foi aprovada. Toque para tentar novamente."
                 : "Tu verificación no fue aprobada. Toca para intentarlo de nuevo."
+        }
+        if retry {
+            return isPt
+                ? "Alguns documentos precisam de correção. Toque para enviar novamente."
+                : "Algunos documentos requieren corrección. Toca para enviarlos de nuevo."
         }
         if started {
             return isPt
@@ -1227,7 +1402,7 @@ struct CollectorHomeView: View {
                 try? await Task.sleep(for: .seconds(0.9))
             }
             let apiRef = app.api
-            _ = try await KYCService.runFaceCheck(
+            let completed = try await KYCService.runFaceCheck(
                 token: started.token,
                 refresh: {
                     let fresh = try await apiRef.collectorSumsubToken()
@@ -1236,10 +1411,11 @@ struct CollectorHomeView: View {
                 simulate: app.environment.isMock
             )
             await loadCollector()
-            if collector?.identityStarted == true {
-                showQuestionnaireSheet = collector?.questionnaireCompleted != true
+            if completed && collector?.identityStarted == true && collector?.questionnaireCompleted != true {
+                showQuestionnaireSheet = true
             }
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             await loadCollector()
             errorMessage = error.userMessage
         }
@@ -1299,6 +1475,10 @@ struct CollectorHomeView: View {
                         .autocorrectionDisabled()
                         .padding(12)
                         .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 12))
+                        .onChange(of: companyCodeInput) { _, _ in
+                            lookedUpCompany = nil
+                            errorMessage = nil
+                        }
 
                     Button {
                         Task { await lookupCompany() }
@@ -1347,30 +1527,82 @@ struct CollectorHomeView: View {
     }
 
     private func pixGeneratorCard(_ c: CollectorMeResponse) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let cardTitle = usesIa2Pay
+            ? (isPt ? "Gerar PIX" : "Generar PIX")
+            : (isPt ? "Gerar PIX (Foxbit)" : "Generar PIX (Foxbit)")
+
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label(
-                    isPt ? "Gerar PIX (Foxbit)" : "Generar PIX (Foxbit)",
-                    systemImage: "qrcode"
-                )
-                .font(.headline)
-                .foregroundStyle(Theme.ink)
+                Label(cardTitle, systemImage: "qrcode")
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
                 Spacer()
                 if let active = activeCollection {
                     statusPill(text: collectionStatusLabel(active.status), color: collectionStatusColor(active.status))
                 }
             }
 
+            if c.limitPerCollectionMinor != nil || c.limitDailyMinor != nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if let perCol = c.limitPerCollectionMinor {
+                            Label(
+                                isPt ? "Máx./cobrança: \(formatBrl(perCol))" : "Máx./cobro: \(formatBrl(perCol))",
+                                systemImage: "slider.horizontal.3"
+                            )
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.blueSolid)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Theme.blueSolid.opacity(0.08), in: .capsule)
+                        }
+                        if let daily = c.limitDailyMinor {
+                            Label(
+                                isPt ? "Diário: \(formatBrl(daily))" : "Diario: \(formatBrl(daily))",
+                                systemImage: "calendar"
+                            )
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Theme.inkDeepSolid.opacity(0.06), in: .capsule)
+                        }
+                    }
+                }
+            }
+
             if let active = activeCollection {
                 let remaining = max(0, Int(active.expiresAt.timeIntervalSince(nowTick)))
                 VStack(spacing: 14) {
-                    Text(formatBrl(active.originalAmountMinor))
-                        .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
-                        .foregroundStyle(Theme.ink)
-                        .monospacedDigit()
+                    VStack(spacing: 4) {
+                        Text(formatBrl(active.originalAmountMinor))
+                            .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
+                            .foregroundStyle(Theme.ink)
+                            .monospacedDigit()
+                        if active.copAmountMinor > 0 {
+                            Text(
+                                active.status == "paid"
+                                    ? (isPt ? "Creditado: \(formatCop(active.copAmountMinor))" : "Acreditado: \(formatCop(active.copAmountMinor))")
+                                    : (isPt ? "Estimado em COP: \(formatCop(active.copAmountMinor))" : "Estimado en COP: \(formatCop(active.copAmountMinor))")
+                            )
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(active.status == "paid" ? Theme.spruce : Theme.blueSolid)
+                            .monospacedDigit()
+                        }
+                        if active.appliedRate > 0 {
+                            Text(
+                                isPt
+                                    ? "Taxa aplicada: 1 BRL = \(formatRate(active.appliedRate)) COP"
+                                    : "Tasa aplicada: 1 BRL = \(formatRate(active.appliedRate)) COP"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        }
+                    }
 
                     if active.status == "pending" && remaining > 0 {
-                        if let payload = active.qrCode ?? active.copyPaste, let qrImage = renderQRCode(payload) {
+                        if let qrImage = cachedQRImage {
                             Image(uiImage: qrImage)
                                 .interpolation(.none)
                                 .resizable()
@@ -1393,7 +1625,7 @@ struct CollectorHomeView: View {
                             .foregroundStyle(.orange)
                         }
 
-                        if let copyPaste = active.copyPaste {
+                        if let copyPaste = active.copyPaste, !copyPaste.isEmpty {
                             VStack(spacing: 10) {
                                 Text(copyPaste)
                                     .font(.caption.monospaced())
@@ -1407,6 +1639,10 @@ struct CollectorHomeView: View {
                                     Button {
                                         UIPasteboard.general.string = copyPaste
                                         copiedPix = true
+                                        Task {
+                                            try? await Task.sleep(for: .milliseconds(1600))
+                                            copiedPix = false
+                                        }
                                     } label: {
                                         Label(
                                             copiedPix
@@ -1432,6 +1668,26 @@ struct CollectorHomeView: View {
                                 }
                             }
                         }
+
+                        Button(role: .destructive) {
+                            Task { await cancelActivePix(active.id) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isCancelingPix {
+                                    ProgressView().controlSize(.small).tint(.red)
+                                } else {
+                                    Image(systemName: "xmark.circle")
+                                }
+                                Text(isPt ? "Cancelar QR" : "Cancelar QR")
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.red.opacity(0.08), in: .rect(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isCancelingPix)
                     } else if active.status == "paid" {
                         VStack(spacing: 8) {
                             Image(systemName: "checkmark.circle.fill")
@@ -1457,11 +1713,59 @@ struct CollectorHomeView: View {
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
+                            ShareLink(item: receiptText(for: active)) {
+                                Label(
+                                    isPt ? "Compartilhar comprovante" : "Compartir comprobante",
+                                    systemImage: "square.and.arrow.up"
+                                )
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Theme.spruce)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(Theme.spruce.opacity(0.12), in: .capsule)
+                            }
+                            .padding(.top, 4)
                         }
                         .padding(.vertical, 8)
+                    } else if active.status == "pending_settlement" {
+                        VStack(spacing: 8) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 42))
+                                .foregroundStyle(.orange)
+                            Text(
+                                isPt
+                                    ? "Pagamento recebido · Em liquidação"
+                                    : "Pago recibido · En liquidación a tu empresa"
+                            )
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.center)
+                            Text(
+                                isPt
+                                    ? "O PIX foi confirmado e está sendo convertido e creditado automaticamente para \(active.companyName)."
+                                    : "El PIX fue confirmado y se está convirtiendo y acreditando automáticamente a \(active.companyName)."
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            if let payer = active.payerName, !payer.isEmpty {
+                                Text(isPt ? "Pagador: \(payer)" : "Pagador: \(payer)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.ink)
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity)
+                        .background(Color.orange.opacity(0.10), in: .rect(cornerRadius: 16))
+                    } else if active.status == "canceled" {
+                        Text(isPt ? "QR PIX cancelado." : "QR PIX cancelado.")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
                     } else {
                         Text(
                             active.rejectionReason
+                                ?? active.failureReason
                                 ?? (isPt ? "QR PIX expirado. Gere um novo código." : "El QR PIX venció. Genera uno nuevo.")
                         )
                         .font(.footnote.weight(.medium))
@@ -1470,6 +1774,7 @@ struct CollectorHomeView: View {
                     }
 
                     Button {
+                        dismissedCollectionId = active.id
                         activeCollection = nil
                         copiedPix = false
                     } label: {
@@ -1485,9 +1790,13 @@ struct CollectorHomeView: View {
                 .frame(maxWidth: .infinity)
             } else {
                 Text(
-                    isPt
-                        ? "Digite o valor em reais (BRL). O pagamento deve ser feito da sua conta pessoal (mesmo CPF) e vai automaticamente para \(c.companyName ?? "sua empresa")."
-                        : "Ingresa el valor en reales (BRL). El pago debe salir de tu cuenta personal (mismo CPF) y pasa automáticamente a \(c.companyName ?? "tu empresa")."
+                    usesIa2Pay
+                        ? (isPt
+                            ? "Digite o valor em reais (BRL). O cliente pode pagar de qualquer banco e o valor vai automaticamente em COP para \(c.companyName ?? "sua empresa")."
+                            : "Ingresa el valor en reales (BRL). El pagador puede pagar desde cualquier banco y el dinero pasa automáticamente en COP a \(c.companyName ?? "tu empresa").")
+                        : (isPt
+                            ? "Digite o valor em reais (BRL). O pagamento deve ser feito da sua conta pessoal (mesmo CPF) e vai automaticamente para \(c.companyName ?? "sua empresa")."
+                            : "Ingresa el valor en reales (BRL). El pago debe salir de tu cuenta personal (mismo CPF) y pasa automáticamente a \(c.companyName ?? "tu empresa").")
                 )
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -1496,7 +1805,7 @@ struct CollectorHomeView: View {
                     Text("R$")
                         .font(.title3.weight(.bold))
                         .foregroundStyle(Theme.ink)
-                    TextField("100.00", text: $amountInput)
+                    TextField("100,00", text: $amountInput)
                         .keyboardType(.decimalPad)
                         .font(.title3.weight(.bold))
                         .monospacedDigit()
@@ -1504,11 +1813,35 @@ struct CollectorHomeView: View {
                 .padding(14)
                 .background(Color.white.opacity(0.85), in: .rect(cornerRadius: 14))
 
+                if parsedAmountMinor > 0 && parsedAmountMinor < minPixMinor {
+                    Text(
+                        isPt
+                            ? "O valor mínimo para cobrança PIX é \(formatBrl(minPixMinor))."
+                            : "El valor mínimo para cobro PIX es \(formatBrl(minPixMinor))."
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                } else if let perCol = c.limitPerCollectionMinor, parsedAmountMinor > perCol {
+                    Text(
+                        isPt
+                            ? "Supera seu limite máximo por cobrança (\(formatBrl(perCol)))."
+                            : "Supera tu límite máximo por cobro (\(formatBrl(perCol)))."
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                } else {
+                    Text(isPt ? "Mínimo: \(formatBrl(minPixMinor))" : "Mínimo: \(formatBrl(minPixMinor))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 PrimaryButton(
                     title: LocalizedStringKey(isPt ? "Gerar QR PIX (1 hora)" : "Generar QR PIX (1 hora)"),
                     systemImage: "qrcode",
                     isLoading: isGeneratingPix,
-                    isEnabled: parsedAmountMinor >= 100
+                    isEnabled: parsedAmountMinor >= minPixMinor
+                        && (c.limitPerCollectionMinor == nil || parsedAmountMinor <= (c.limitPerCollectionMinor ?? Int64.max))
+                        && !isGeneratingPix
                 ) {
                     Task { await generatePix() }
                 }
@@ -1521,9 +1854,20 @@ struct CollectorHomeView: View {
 
     private var collectorTotalsAndHistoryCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(isPt ? "Histórico de cobranças" : "Historial de cobros")
-                .font(Theme.font(17, weight: .extrabold, relativeTo: .headline))
-                .foregroundStyle(Theme.ink)
+            HStack {
+                Text(isPt ? "Histórico de cobranças" : "Historial de cobros")
+                    .font(Theme.font(17, weight: .extrabold, relativeTo: .headline))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                if !collections.isEmpty {
+                    Text("\(collections.count)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Theme.blueSolid)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Theme.blueSolid.opacity(0.10), in: .capsule)
+                }
+            }
 
             if collections.isEmpty {
                 Text(isPt ? "Nenhuma cobrança gerada ainda." : "Aún no has generado cobros.")
@@ -1532,30 +1876,53 @@ struct CollectorHomeView: View {
                     .padding(.vertical, 6)
             } else {
                 VStack(spacing: 10) {
-                    ForEach(collections.prefix(15)) { item in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(formatBrl(item.originalAmountMinor))
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(Theme.ink)
-                                Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            statusPill(
-                                text: collectionStatusLabel(item.status),
-                                color: collectionStatusColor(item.status)
-                            )
-                        }
-                        .padding(10)
-                        .background(Color(red: 245 / 255, green: 246 / 255, blue: 250 / 255), in: .rect(cornerRadius: 14))
-                        .onTapGesture {
+                    ForEach(collections) { item in
+                        Button {
                             if item.status == "pending" {
+                                dismissedCollectionId = nil
                                 activeCollection = item
                                 copiedPix = false
+                                withAnimation(.snappy) { selectedTab = "home" }
+                            } else {
+                                selectedReceiptItem = item
                             }
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(formatBrl(item.originalAmountMinor))
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(Theme.ink)
+                                        .monospacedDigit()
+                                    if item.copAmountMinor > 0 {
+                                        Text("\(formatCop(item.copAmountMinor)) · \(isPt ? "Taxa" : "Tasa") \(formatRate(item.appliedRate))")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(Theme.blueSolid)
+                                            .monospacedDigit()
+                                    }
+                                    if let payer = item.payerName, !payer.isEmpty {
+                                        Text(payer)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 6)
+                                statusPill(
+                                    text: collectionStatusLabel(item.status),
+                                    color: collectionStatusColor(item.status)
+                                )
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(red: 245 / 255, green: 246 / 255, blue: 250 / 255), in: .rect(cornerRadius: 14))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1563,6 +1930,128 @@ struct CollectorHomeView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neoSurface(cornerRadius: Theme.cardRadius)
+    }
+
+    // MARK: Comprobante de cobro
+
+    private func collectionReceiptSheet(_ item: CollectorCollectionItem) -> some View {
+        let icon: String = switch item.status {
+        case "paid": "checkmark.circle.fill"
+        case "pending_settlement": "clock.arrow.circlepath"
+        case "canceled": "xmark.circle.fill"
+        default: "exclamationmark.triangle.fill"
+        }
+        let tint = collectionStatusColor(item.status)
+
+        return NavigationStack {
+            ZStack {
+                NeoCleanBackground()
+                ScrollView {
+                    VStack(spacing: 16) {
+                        VStack(spacing: 10) {
+                            Image(systemName: icon)
+                                .font(.system(size: 46))
+                                .foregroundStyle(tint)
+                            Text(formatBrl(item.originalAmountMinor))
+                                .font(Theme.font(30, weight: .extrabold, relativeTo: .title))
+                                .foregroundStyle(Theme.ink)
+                                .monospacedDigit()
+                            statusPill(text: collectionStatusLabel(item.status), color: tint)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(20)
+                        .neoSurface(cornerRadius: Theme.cardRadius)
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            dataRow(isPt ? "Empresa" : "Empresa", item.companyName)
+                            if item.copAmountMinor > 0 {
+                                dataRow(isPt ? "Valor em COP" : "Monto en COP", formatCop(item.copAmountMinor))
+                            }
+                            if item.appliedRate > 0 {
+                                dataRow(isPt ? "Taxa aplicada" : "Tasa aplicada", "1 BRL = \(formatRate(item.appliedRate)) COP")
+                            }
+                            dataRow(
+                                isPt ? "Data" : "Fecha",
+                                (item.paidAt ?? item.createdAt).formatted(date: .long, time: .shortened)
+                            )
+                            if let payer = item.payerName, !payer.isEmpty {
+                                dataRow(isPt ? "Pagador" : "Pagador", payer)
+                            }
+                            if let payerDoc = item.payerDocument, !payerDoc.isEmpty {
+                                dataRow(isPt ? "Documento do pagador" : "Documento pagador", payerDoc)
+                            }
+                            if let e2e = item.endToEndId, !e2e.isEmpty {
+                                dataRow("End-to-End ID", e2e)
+                            }
+                            if let txHash = item.transactionHash, !txHash.isEmpty {
+                                dataRow("Hash", txHash)
+                            }
+                            if let ref = item.depositSn, !ref.isEmpty {
+                                dataRow(isPt ? "Referência" : "Referencia", ref)
+                            }
+                            if let reason = item.rejectionReason ?? item.failureReason, !reason.isEmpty {
+                                Divider()
+                                Text(isPt ? "Motivo: \(reason)" : "Motivo: \(reason)")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .neoSurface(cornerRadius: Theme.cardRadius)
+
+                        ShareLink(item: receiptText(for: item)) {
+                            Label(
+                                isPt ? "Compartilhar comprovante" : "Compartir comprobante",
+                                systemImage: "square.and.arrow.up"
+                            )
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Theme.blueSolid, in: Capsule())
+                        }
+                    }
+                    .padding(Theme.horizontalPadding)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .navigationTitle(isPt ? "Comprovante" : "Comprobante")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    CloseToolbarButton { selectedReceiptItem = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func receiptText(for item: CollectorCollectionItem) -> String {
+        var lines: [String] = [
+            isPt ? "Comprovante de Cobrança PIX · Neo" : "Comprobante de Cobro PIX · Neo",
+            "\(isPt ? "Empresa" : "Empresa"): \(item.companyName)",
+            "\(isPt ? "Valor" : "Monto"): \(formatBrl(item.originalAmountMinor))",
+        ]
+        if item.copAmountMinor > 0 {
+            lines.append("\(isPt ? "Equivalente COP" : "Equivalente COP"): \(formatCop(item.copAmountMinor))")
+        }
+        if item.appliedRate > 0 {
+            lines.append("\(isPt ? "Taxa" : "Tasa"): 1 BRL = \(formatRate(item.appliedRate)) COP")
+        }
+        lines.append("\(isPt ? "Status" : "Estado"): \(collectionStatusLabel(item.status))")
+        lines.append("\(isPt ? "Data" : "Fecha"): \((item.paidAt ?? item.createdAt).formatted(date: .abbreviated, time: .shortened))")
+        if let payer = item.payerName, !payer.isEmpty {
+            lines.append("Pagador: \(payer)")
+        }
+        if let e2e = item.endToEndId, !e2e.isEmpty {
+            lines.append("E2E: \(e2e)")
+        }
+        if let reason = item.rejectionReason ?? item.failureReason, !reason.isEmpty {
+            lines.append("Motivo: \(reason)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func collectionStatusCard(_ c: CollectorMeResponse) -> some View {
@@ -1575,9 +2064,13 @@ struct CollectorHomeView: View {
             .foregroundStyle(Theme.ink)
 
             Text(
-                isPt
-                    ? "Conclua o KYC na Foxbit e aguarde a aprovação da empresa para gerar cobranças. Contas de arrecadador não podem transferir nem sacar."
-                    : "Completa el KYC en Foxbit y espera la aprobación de la empresa para generar cobros. Las cuentas de recaudador no pueden transferir ni retirar."
+                usesIa2Pay
+                    ? (isPt
+                        ? "Conclua a verificação de identidade e aguarde a aprovação da empresa para gerar cobranças. Contas de arrecadador não podem transferir nem sacar."
+                        : "Completa la verificación de identidad y espera la aprobación de la empresa para generar cobros. Las cuentas de recaudador no pueden transferir ni retirar.")
+                    : (isPt
+                        ? "Conclua o KYC na Foxbit e aguarde a aprovação da empresa para gerar cobranças. Contas de arrecadador não podem transferir nem sacar."
+                        : "Completa el KYC en Foxbit y espera la aprobación de la empresa para generar cobros. Las cuentas de recaudador no pueden transferir ni retirar.")
             )
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -1587,14 +2080,121 @@ struct CollectorHomeView: View {
         .neoSurface(cornerRadius: Theme.cardRadius)
     }
 
+    /// Parsea montos BRL/decimales de forma segura sin `Double` overflow ni crashes:
+    /// soporta `"1.500,50"`, `"1.500"`, `"1,500.50"`, `"5,00"`, `"5.00"`.
     private var parsedAmountMinor: Int64 {
-        let normalized = amountInput.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let val = Double(normalized), val > 0 else { return 0 }
-        return Int64((val * 100.0).rounded())
+        Self.parseDecimalMinor(amountInput)
+    }
+
+    private static func parseDecimalMinor(_ raw: String) -> Int64 {
+        let trimmed = raw
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "R$", with: "")
+            .replacingOccurrences(of: "$", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0 }
+        guard trimmed.allSatisfy({ $0.isASCIIDigit || $0 == "." || $0 == "," }) else { return 0 }
+
+        let dotCount = trimmed.filter { $0 == "." }.count
+        let commaCount = trimmed.filter { $0 == "," }.count
+
+        let intPartStr: String
+        let fracPartStr: String
+
+        if dotCount > 0 && commaCount > 0 {
+            let lastDot = trimmed.lastIndex(of: ".")!
+            let lastComma = trimmed.lastIndex(of: ",")!
+            let decimalSep: Character = lastComma > lastDot ? "," : "."
+            let parts = trimmed.split(separator: decimalSep, maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, !parts[1].contains(decimalSep) else { return 0 }
+            intPartStr = parts[0].filter(\.isASCIIDigit)
+            fracPartStr = parts[1].filter(\.isASCIIDigit)
+        } else if commaCount > 0 {
+            let parts = trimmed.split(separator: ",", omittingEmptySubsequences: false)
+            if commaCount > 1 {
+                guard parts.dropFirst().allSatisfy({ $0.count == 3 }) else { return 0 }
+                intPartStr = trimmed.filter(\.isASCIIDigit)
+                fracPartStr = ""
+            } else {
+                let after = String(parts[1])
+                if after.count == 3 && !parts[0].isEmpty && parts[0] != "0" {
+                    intPartStr = String(parts[0]) + after
+                    fracPartStr = ""
+                } else {
+                    intPartStr = String(parts[0])
+                    fracPartStr = after
+                }
+            }
+        } else if dotCount > 0 {
+            let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+            if dotCount > 1 {
+                guard parts.dropFirst().allSatisfy({ $0.count == 3 }) else { return 0 }
+                intPartStr = trimmed.filter(\.isASCIIDigit)
+                fracPartStr = ""
+            } else {
+                let after = String(parts[1])
+                if after.count == 3 && !parts[0].isEmpty && parts[0] != "0" {
+                    intPartStr = String(parts[0]) + after
+                    fracPartStr = ""
+                } else {
+                    intPartStr = String(parts[0])
+                    fracPartStr = after
+                }
+            }
+        } else {
+            intPartStr = trimmed
+            fracPartStr = ""
+        }
+
+        let cleanInt = intPartStr.isEmpty ? "0" : intPartStr
+        guard let whole = Int64(cleanInt), whole >= 0 else { return 0 }
+        let (wholeMinor, mulOverflow) = whole.multipliedReportingOverflow(by: 100)
+        if mulOverflow { return 0 }
+
+        let cents: Int64
+        if fracPartStr.isEmpty {
+            cents = 0
+        } else if fracPartStr.count == 1 {
+            guard let d = Int64(fracPartStr) else { return 0 }
+            cents = d * 10
+        } else {
+            guard let d = Int64(String(fracPartStr.prefix(2))) else { return 0 }
+            cents = d
+        }
+
+        let (total, addOverflow) = wholeMinor.addingReportingOverflow(cents)
+        if addOverflow || total <= 0 { return 0 }
+        return total
     }
 
     private func formatBrl(_ minor: Int64) -> String {
-        String(format: "R$ %.2f", Double(minor) / 100.0)
+        let value = Double(minor) / 100.0
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "pt_BR")
+        f.minimumFractionDigits = 2
+        f.maximumFractionDigits = 2
+        let formatted = f.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
+        return "R$ \(formatted)"
+    }
+
+    private func formatCop(_ minor: Int64) -> String {
+        let value = Double(minor) / 100.0
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "es_CO")
+        f.maximumFractionDigits = value.truncatingRemainder(dividingBy: 1) == 0 ? 0 : 2
+        let formatted = f.string(from: NSNumber(value: value)) ?? String(format: "%.0f", value)
+        return "$ \(formatted) COP"
+    }
+
+    private func formatRate(_ rate: Double) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: isPt ? "pt_BR" : "es_CO")
+        f.minimumFractionDigits = 2
+        f.maximumFractionDigits = 2
+        return f.string(from: NSNumber(value: rate)) ?? String(format: "%.2f", rate)
     }
 
     private func formatCountdown(_ totalSeconds: Int) -> String {
@@ -1603,14 +2203,31 @@ struct CollectorHomeView: View {
         return String(format: "%02d:%02d", m, s)
     }
 
-    private func renderQRCode(_ text: String) -> UIImage? {
-        let context = CIContext()
+    private func updateCachedQR(for payload: String?) {
+        guard let payload, !payload.isEmpty else {
+            cachedQRPayload = ""
+            cachedQRImage = nil
+            return
+        }
+        guard payload != cachedQRPayload || cachedQRImage == nil else { return }
+        cachedQRPayload = payload
+        cachedQRImage = Self.decodeOrRenderQRCode(payload)
+    }
+
+    private static func decodeOrRenderQRCode(_ payload: String) -> UIImage? {
+        if payload.hasPrefix("data:image/"), let comma = payload.firstIndex(of: ",") {
+            let b64 = String(payload[payload.index(after: comma)...])
+            if let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+               let img = UIImage(data: data) {
+                return img
+            }
+        }
         let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
+        filter.message = Data(payload.utf8)
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let cgImage = qrCIContext.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cgImage)
     }
 
@@ -1619,6 +2236,7 @@ struct CollectorHomeView: View {
         case "paid": return isPt ? "Pago" : "Pagado"
         case "expired": return isPt ? "Expirado" : "Vencido"
         case "returned": return isPt ? "Devolvido" : "Devuelto"
+        case "canceled": return isPt ? "Cancelado" : "Cancelado"
         case "pending_settlement": return isPt ? "Em liquidação" : "En liquidación"
         default: return isPt ? "Pendente" : "Pendiente"
         }
@@ -1628,6 +2246,7 @@ struct CollectorHomeView: View {
         switch status {
         case "paid": return Theme.spruce
         case "expired", "returned": return .red
+        case "canceled": return .secondary
         default: return .orange
         }
     }
@@ -1645,6 +2264,7 @@ struct CollectorHomeView: View {
         switch status {
         case .approved: return isPt ? "Aprovado" : "Aprobado"
         case .rejected: return isPt ? "Rejeitado" : "Rechazado"
+        case .retry: return isPt ? "Requer correção" : "Requiere corrección"
         default: return isPt ? "Pendente" : "Pendiente"
         }
     }
@@ -1673,13 +2293,16 @@ struct CollectorHomeView: View {
         do {
             let me = try await app.api.collectorMe()
             collector = me
-            if me.permissions.canCollect {
-                let res = try await app.api.collectorCollections()
+            // Cargamos el historial incluso cuando canCollect == false para no perder registros previos
+            // si el recaudador queda bloqueado o inactivo temporalmente.
+            if let res = try? await app.api.collectorCollections() {
                 summary = res.summary
                 collections = res.collections
                 if let current = activeCollection, let refreshed = res.collections.first(where: { $0.id == current.id }) {
                     activeCollection = refreshed
-                } else if activeCollection == nil, let pending = res.collections.first(where: { $0.status == "pending" }) {
+                } else if activeCollection == nil,
+                          me.permissions.canCollect,
+                          let pending = res.collections.first(where: { $0.status == "pending" && $0.id != dismissedCollectionId }) {
                     activeCollection = pending
                 }
             }
@@ -1687,6 +2310,10 @@ struct CollectorHomeView: View {
         } catch {
             // Una tarea cancelada por SwiftUI (pull-to-refresh, cambio de pantalla) no es un error real.
             if Self.isCancellation(error) { return }
+            if Self.isSessionExpired(error) {
+                app.handleSessionExpired()
+                return
+            }
             if !silent { errorMessage = error.userMessage }
         }
     }
@@ -1697,21 +2324,62 @@ struct CollectorHomeView: View {
         return (error as? URLError)?.code == .cancelled
     }
 
+    private static func isSessionExpired(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        switch apiError {
+        case .notAuthenticated:
+            return true
+        case .server(let status, let code, _, _):
+            return status == 401 || code == .unauthorized
+        default:
+            return false
+        }
+    }
+
     private func generatePix() async {
+        guard !isGeneratingPix else { return }
         let minor = parsedAmountMinor
-        guard minor >= 100 else { return }
+        guard minor >= minPixMinor else { return }
         isGeneratingPix = true
         errorMessage = nil
         copiedPix = false
         defer { isGeneratingPix = false }
+        let idemKey = pixIdempotencyKey ?? "ios_pix_\(UUID().uuidString)"
+        pixIdempotencyKey = idemKey
         do {
-            let item = try await app.api.createCollectorPix(amountBrlMinor: minor)
+            let item = try await app.api.createCollectorPix(amountBrlMinor: minor, idempotencyKey: idemKey)
+            pixIdempotencyKey = nil
+            dismissedCollectionId = nil
             activeCollection = item
             amountInput = ""
-            let res = try await app.api.collectorCollections()
-            summary = res.summary
-            collections = res.collections
+            if let res = try? await app.api.collectorCollections() {
+                summary = res.summary
+                collections = res.collections
+            }
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func cancelActivePix(_ id: String) async {
+        guard !isCancelingPix else { return }
+        isCancelingPix = true
+        errorMessage = nil
+        defer { isCancelingPix = false }
+        do {
+            let updated = try await app.api.cancelCollectorCollection(id: id)
+            if updated.status == "paid" || updated.status == "pending_settlement" {
+                dismissedCollectionId = nil
+                activeCollection = updated
+            } else {
+                dismissedCollectionId = id
+                activeCollection = nil
+                copiedPix = false
+            }
+            await loadCollector(silent: true)
+        } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
@@ -1745,30 +2413,38 @@ struct CollectorHomeView: View {
     }
 
     private func syncKyc() async {
+        guard !isSyncingKyc else { return }
         isSyncingKyc = true
+        errorMessage = nil
         defer { isSyncingKyc = false }
         do {
             collector = try await app.api.refreshCollectorKycLink()
             errorMessage = nil
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
 
     private func lookupCompany() async {
+        guard !isLookingUp else { return }
         isLookingUp = true
+        errorMessage = nil
         defer { isLookingUp = false }
         do {
             lookedUpCompany = try await app.api.lookupCompanyCode(companyCodeInput)
             errorMessage = nil
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             lookedUpCompany = nil
             errorMessage = error.userMessage
         }
     }
 
     private func confirmLink(_ code: String) async {
+        guard !isLinking else { return }
         isLinking = true
+        errorMessage = nil
         defer { isLinking = false }
         do {
             collector = try await app.api.linkCollectorToCompany(code)
@@ -1776,6 +2452,7 @@ struct CollectorHomeView: View {
             companyCodeInput = ""
             errorMessage = nil
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }
@@ -1783,7 +2460,9 @@ struct CollectorHomeView: View {
     private func switchLanguage(_ lang: String) async {
         do {
             collector = try await app.api.updateCollectorLanguage(lang)
+            errorMessage = nil
         } catch {
+            if Self.isSessionExpired(error) { app.handleSessionExpired(); return }
             errorMessage = error.userMessage
         }
     }

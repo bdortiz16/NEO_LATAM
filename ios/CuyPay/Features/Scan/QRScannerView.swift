@@ -10,7 +10,7 @@ struct QRScannerView: View {
     private let onScannedPayload: (ParsedBrebQR) -> Void
 
     @State private var torchIsOn = false
-    @State private var hasCameraAccess = true
+    @State private var hasCameraAccess = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
     @State private var isCameraAvailable = true
     @State private var manualInput = ""
     @State private var scanLineOffset: CGFloat = -120
@@ -237,7 +237,7 @@ struct QRScannerView: View {
             AVCaptureDevice.requestAccess(for: .video) { granted in
                 Task { @MainActor in
                     self.hasCameraAccess = granted
-                    self.isCameraAvailable = granted
+                    if granted { self.isCameraAvailable = true }
                 }
             }
         default:

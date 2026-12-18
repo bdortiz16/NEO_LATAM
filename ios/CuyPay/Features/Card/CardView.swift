@@ -31,12 +31,18 @@ struct CardView: View {
     @State private var selectedTransaction: WalletTransaction?
     @State private var showRename = false
     @State private var newLabel = ""
+    @State private var isRenaming = false
+    @State private var renameErrorMessage: String?
     @State private var showCancelConfirm = false
     @State private var showAppleWalletSheet = false
     @State private var showApplePaySuccess = false
     @State private var walletCoordinator: AppleWalletProvisioningCoordinator?
     @State private var errorMessage: String?
     @State private var showNewCardSheet = false
+
+    private var isMutatingCard: Bool {
+        isCanceling || isIssuing
+    }
 
     private var activeCard: CardItem? {
         store.activeCard
@@ -87,6 +93,20 @@ struct CardView: View {
                             }
 
                             quickActionsRow(card)
+
+                            if isMutatingCard {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text(isIssuing ? "Emitiendo tu nueva tarjeta…" : "Procesando cancelación de tarjeta…")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                            }
 
                             if let pocketFeedbackMessage {
                                 pocketSuccessBanner(pocketFeedbackMessage)
@@ -242,6 +262,8 @@ struct CardView: View {
                         .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
+                .disabled(isMutatingCard)
+                .opacity(isMutatingCard ? 0.5 : 1)
                 .accessibilityHint(Text("Crea una tarjeta virtual fija o temporal"))
             }
             .padding(.vertical, 2)
@@ -276,6 +298,7 @@ struct CardView: View {
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
+        .disabled(isMutatingCard)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -413,7 +436,7 @@ struct CardView: View {
         }
         .contentShape(.rect(cornerRadius: 26))
         .onTapGesture {
-            guard card.status != .canceled, !isLoadingSecrets else { return }
+            guard card.status != .canceled, !isLoadingSecrets, !isMutatingCard else { return }
             Task { await toggleCardDetailsFlip(card) }
         }
     }
@@ -669,7 +692,7 @@ struct CardView: View {
                 systemImage: "plus",
                 isPrimary: true,
                 isLoading: false,
-                disabled: card.status == .canceled
+                disabled: card.status == .canceled || isMutatingCard
             ) {
                 pocketTransferMode = .fund
             }
@@ -680,7 +703,7 @@ struct CardView: View {
                 isPrimary: false,
                 isLoading: isLoadingSecrets,
                 tint: isCardFlipped ? Theme.spruce : .primary,
-                disabled: card.status == .canceled || isLoadingSecrets
+                disabled: card.status == .canceled || isLoadingSecrets || isMutatingCard
             ) {
                 Task { await toggleCardDetailsFlip(card) }
             }
@@ -691,7 +714,7 @@ struct CardView: View {
                 isPrimary: false,
                 isLoading: isTogglingState,
                 tint: card.status == .frozen ? Theme.warning : .primary,
-                disabled: card.status == .canceled || isTogglingState
+                disabled: card.status == .canceled || isTogglingState || isMutatingCard
             ) {
                 Task { await toggleFreeze(card) }
             }
@@ -701,7 +724,7 @@ struct CardView: View {
                 systemImage: "slider.horizontal.3",
                 isPrimary: false,
                 isLoading: false,
-                disabled: card.status == .canceled
+                disabled: card.status == .canceled || isMutatingCard
             ) {
                 showCardSettingsSheet = true
             }
@@ -831,6 +854,8 @@ struct CardView: View {
                         .background(Theme.spruce.opacity(0.12), in: .capsule)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isMutatingCard)
+                    .opacity(isMutatingCard ? 0.5 : 1)
                 } else {
                     Button {
                         pocketTransferMode = .fund
@@ -843,6 +868,8 @@ struct CardView: View {
                             .background(Theme.spruce.opacity(0.12), in: .capsule)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isMutatingCard)
+                    .opacity(isMutatingCard ? 0.5 : 1)
                 }
             }
         }
@@ -893,6 +920,8 @@ struct CardView: View {
             .shadow(color: .black.opacity(0.18), radius: 12, x: 0, y: 6)
         }
         .buttonStyle(.plain)
+        .disabled(isMutatingCard)
+        .opacity(isMutatingCard ? 0.55 : 1)
     }
 
     // MARK: - 5. Movimientos de tu tarjeta
@@ -1026,7 +1055,8 @@ struct CardView: View {
                                 showCardSettingsSheet = false
                                 Task {
                                     try? await Task.sleep(for: .milliseconds(220))
-                                    newLabel = card.label
+                                    newLabel = String(card.label.prefix(30))
+                                    renameErrorMessage = nil
                                     showRename = true
                                 }
                             }
@@ -1162,6 +1192,10 @@ struct CardView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .glassEffect(.regular, in: .rect(cornerRadius: 18))
 
+                        if let errorMessage {
+                            ErrorBanner(message: errorMessage)
+                        }
+
                         if isLoadingSecrets {
                             HStack(spacing: 12) {
                                 ProgressView()
@@ -1213,7 +1247,12 @@ struct CardView: View {
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .center)
                         } else {
-                            PrimaryButton(title: "Mostrar datos para Apple Wallet", systemImage: "faceid", isLoading: isLoadingSecrets) {
+                            PrimaryButton(
+                                title: "Mostrar datos para Apple Wallet",
+                                systemImage: "faceid",
+                                isLoading: isLoadingSecrets,
+                                isEnabled: !isLoadingSecrets && !isMutatingCard
+                            ) {
                                 Task { await loadSecretsIfNeeded(card, authenticate: true) }
                             }
                         }
@@ -1353,7 +1392,7 @@ struct CardView: View {
                 securityProfileNoticeBanner
             }
 
-            PrimaryButton(title: "Crear mi tarjeta virtual", isLoading: isIssuing) {
+            PrimaryButton(title: "Crear mi tarjeta virtual", isLoading: isIssuing, isEnabled: !isMutatingCard) {
                 if app.user?.hasPlaceholderContact == true {
                     errorMessage = String(localized: "Confirma primero tu correo y celular mediante código de seguridad en Perfil y seguridad.")
                 } else {
@@ -1403,28 +1442,53 @@ struct CardView: View {
         NavigationStack {
             ZStack {
                 BrandBackground()
-                VStack(spacing: 20) {
+                VStack(spacing: 16) {
                     Text("Personalizar tarjeta")
                         .font(Theme.font(20, weight: .bold, relativeTo: .title3))
-                        .padding(.top, 24)
+                        .padding(.top, 20)
 
-                    TextField("Nombre de la tarjeta", text: $newLabel)
-                        .formFieldStyle()
-
-                    PrimaryButton(title: "Guardar", systemImage: "checkmark") {
-                        Task {
-                            if let card = activeCard {
-                                do {
-                                    _ = try await app.api.updateCardLabel(id: card.id, label: newLabel)
-                                    await store.refreshCards()
-                                    showRename = false
-                                } catch {
-                                    errorMessage = error.userMessage
+                    VStack(alignment: .trailing, spacing: 6) {
+                        TextField("Nombre de la tarjeta", text: $newLabel)
+                            .onChange(of: newLabel) { _, newValue in
+                                if newValue.count > 30 {
+                                    newLabel = String(newValue.prefix(30))
                                 }
+                                if renameErrorMessage != nil {
+                                    renameErrorMessage = nil
+                                }
+                            }
+                            .formFieldStyle()
+                        Text(verbatim: "\(newLabel.count)/30")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let renameErrorMessage {
+                        ErrorBanner(message: renameErrorMessage)
+                    }
+
+                    PrimaryButton(
+                        title: "Guardar",
+                        systemImage: "checkmark",
+                        isLoading: isRenaming,
+                        isEnabled: !isRenaming && !isMutatingCard && !newLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ) {
+                        Task {
+                            guard let card = activeCard, !isRenaming else { return }
+                            let cleaned = String(newLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30))
+                            guard !cleaned.isEmpty else { return }
+                            isRenaming = true
+                            renameErrorMessage = nil
+                            defer { isRenaming = false }
+                            do {
+                                _ = try await app.api.updateCardLabel(id: card.id, label: cleaned)
+                                await store.refreshCards()
+                                showRename = false
+                            } catch {
+                                renameErrorMessage = error.userMessage
                             }
                         }
                     }
-                    .disabled(newLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     Spacer()
                 }
@@ -1433,10 +1497,11 @@ struct CardView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     CloseToolbarButton { showRename = false }
+                        .disabled(isRenaming)
                 }
             }
         }
-        .presentationDetents([.height(280)])
+        .presentationDetents([.height(renameErrorMessage == nil ? 300 : 370), .medium])
     }
 
     // MARK: - Helpers visuales y formato
@@ -1704,7 +1769,7 @@ struct CardView: View {
 
     @discardableResult
     private func cancelCard(preservePocket: Bool) async -> Bool {
-        guard let card = activeCard else { return false }
+        guard !isMutatingCard, let card = activeCard else { return false }
         isCanceling = true
         errorMessage = nil
         defer { isCanceling = false }
@@ -1731,6 +1796,7 @@ struct CardView: View {
     }
 
     private func cancelAndReissueCard() async {
+        guard !isMutatingCard else { return }
         if app.user?.hasPlaceholderContact == true {
             errorMessage = String(localized: "Primero actualiza tu correo y celular con código de seguridad en Perfil y seguridad.")
             return

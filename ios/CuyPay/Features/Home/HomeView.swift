@@ -517,32 +517,47 @@ struct NotificationsSheet: View {
     }
 
     private func notificationCard(for txn: WalletTransaction) -> some View {
-        let isIncomingDeposit = txn.type == .deposit && txn.direction == .in
+        let sender = txn.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerTitle = sender.lowercased()
+        let isSavingsLiquidation = (txn.type == .savings && txn.direction == .in)
+            || (txn.type == .deposit && txn.direction == .in && (txn.providerRef?.hasPrefix("sbk_") == true || lowerTitle.contains("ahorro")))
+        let isLoanDisbursement = (txn.type == .loan && txn.direction == .in)
+            || (txn.type == .deposit && txn.direction == .in && (txn.providerRef?.hasPrefix("loan_") == true || lowerTitle.contains("crédito") || lowerTitle.contains("credito")))
+        let isIncomingDeposit = txn.type == .deposit && txn.direction == .in && !isSavingsLiquidation && !isLoanDisbursement
         let isIncomingCredit = (txn.type == .deposit || txn.type == .loan || txn.type == .savings) && txn.direction == .in
         let amountStr = hideAmounts ? txn.amount.maskedString : txn.amount.formatted()
-        let sender = txn.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasNamedSender = !sender.isEmpty && sender.lowercased() != "depósito bre-b" && sender.lowercased() != "deposito bre-b"
+        let hasNamedSender = !sender.isEmpty && lowerTitle != "depósito bre-b" && lowerTitle != "deposito bre-b"
 
-        let headline: String = switch txn.type {
-        case .deposit:
-            "¡Recibiste \(amountStr)!"
-        case .transfer:
-            "Enviaste \(amountStr)"
-        case .cardPurchase:
-            "Compra con tarjeta · \(amountStr)"
-        case .cardPocket:
-            txn.direction == .out ? "Recargaste tu tarjeta · \(amountStr)" : "Retiro de tarjeta · \(amountStr)"
-        case .conversion:
-            "Conversión realizada · \(amountStr)"
-        case .savings:
-            txn.direction == .in ? "¡Reintegro de ahorro · \(amountStr)!" : "Ahorro bloqueado · \(amountStr)"
-        case .loan:
-            txn.direction == .in ? "¡Crédito desembolsado · \(amountStr)!" : "Pago de crédito · \(amountStr)"
-        case .unknown:
-            "\(txn.title) · \(amountStr)"
+        let headline: String = if isSavingsLiquidation {
+            "¡Bolsillo de Ahorro liquidado · \(amountStr)!"
+        } else if isLoanDisbursement {
+            "¡Crédito desembolsado · \(amountStr)!"
+        } else {
+            switch txn.type {
+            case .deposit:
+                "¡Recibiste \(amountStr)!"
+            case .transfer:
+                "Enviaste \(amountStr)"
+            case .cardPurchase:
+                "Compra con tarjeta · \(amountStr)"
+            case .cardPocket:
+                txn.direction == .out ? "Recargaste tu tarjeta · \(amountStr)" : "Retiro de tarjeta · \(amountStr)"
+            case .conversion:
+                "Conversión realizada · \(amountStr)"
+            case .savings:
+                "Ahorro bloqueado · \(amountStr)"
+            case .loan:
+                "Pago de crédito · \(amountStr)"
+            case .unknown:
+                "\(txn.title) · \(amountStr)"
+            }
         }
 
-        let detail: String = if isIncomingDeposit {
+        let detail: String = if isSavingsLiquidation {
+            "Se reintegraron \(amountStr) (capital + intereses) de tu Ahorro Neo en tu saldo disponible."
+        } else if isLoanDisbursement {
+            "Ya tienes \(amountStr) disponibles en tu cuenta Neo por tu Crédito Neo."
+        } else if isIncomingDeposit {
             hasNamedSender
                 ? "Recibiste \(amountStr) de \(sender) en tu cuenta Neo."
                 : "Depósito recibido por Bre-B en tu cuenta Neo."
@@ -550,14 +565,20 @@ struct NotificationsSheet: View {
             [txn.title, txn.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         }
 
-        let iconName: String = switch txn.type {
-        case .deposit: "arrow.down.left.circle.fill"
-        case .transfer: "arrow.up.right.circle.fill"
-        case .cardPurchase, .cardPocket: "creditcard.circle.fill"
-        case .conversion: "arrow.left.arrow.right.circle.fill"
-        case .savings: "lock.circle.fill"
-        case .loan: "banknote.fill"
-        case .unknown: "bell.circle.fill"
+        let iconName: String = if isSavingsLiquidation {
+            "lock.open.fill"
+        } else if isLoanDisbursement {
+            "banknote.fill"
+        } else {
+            switch txn.type {
+            case .deposit: "arrow.down.left.circle.fill"
+            case .transfer: "arrow.up.right.circle.fill"
+            case .cardPurchase, .cardPocket: "creditcard.circle.fill"
+            case .conversion: "arrow.left.arrow.right.circle.fill"
+            case .savings: "lock.circle.fill"
+            case .loan: "banknote.fill"
+            case .unknown: "bell.circle.fill"
+            }
         }
 
         let iconTint: Color = isIncomingCredit ? Theme.positive : Theme.blue

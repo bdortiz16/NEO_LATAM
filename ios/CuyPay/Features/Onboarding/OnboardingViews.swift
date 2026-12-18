@@ -6,7 +6,13 @@ struct OnboardingFlowView: View {
     @Environment(\.dismiss) private var dismiss
     var startAtPhone: Bool = false
     var onFinished: (() -> Void)? = nil
-    @State private var model = OnboardingModel()
+    @State private var model: OnboardingModel
+
+    init(startAtPhone: Bool = false, onFinished: (() -> Void)? = nil) {
+        self.startAtPhone = startAtPhone
+        self.onFinished = onFinished
+        self._model = State(initialValue: OnboardingModel(startsAtPhone: startAtPhone))
+    }
 
     var body: some View {
         NavigationStack(path: $model.path) {

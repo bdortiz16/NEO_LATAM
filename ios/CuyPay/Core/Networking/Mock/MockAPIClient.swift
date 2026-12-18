@@ -1552,6 +1552,43 @@ Autorizo la consulta y reporte de mi comportamiento crediticio ante operadores d
             pazYSalvoIssued: isPaid
         )
     }
+
+    // MARK: - Neo Empresas y Recaudadores (demo)
+
+    func createBusinessQr() async throws -> BusinessQrDTO {
+        await simulateLatency(0.4)
+        return BusinessQrDTO(
+            id: Self.newId("bqr"),
+            state: "active",
+            usageMode: "multiple_use",
+            amountMinor: nil,
+            imageDataUrl: nil,
+            expiresAt: nil,
+            label: "QR Demo"
+        )
+    }
+
+    func businessAccountQr(id: String) async throws -> BusinessQrDTO {
+        await simulateLatency(0.4)
+        return BusinessQrDTO(
+            id: Self.newId("bqr"),
+            state: "active",
+            usageMode: "multiple_use",
+            amountMinor: nil,
+            imageDataUrl: nil,
+            expiresAt: nil,
+            label: "Cuenta \(id)"
+        )
+    }
+
+    func businessPayments() async throws -> BusinessPaymentsResponse {
+        await simulateLatency(0.4)
+        return BusinessPaymentsResponse(items: [])
+    }
+
+    func cancelCollectorCollection(id: String) async throws -> CollectorCollectionItem {
+        throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil)
+    }
 }
 
 extension Decimal {
