@@ -48,7 +48,7 @@ jobs:
           echo "::add-mask::$BUCKET"
           echo "::add-mask::$(printf '%s' "$AWS_ROLE_ARN" | cut -d: -f5)"
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: us-east-2
@@ -110,7 +110,7 @@ jobs:
           openssl pkeyutl -encrypt -pubin -inkey /tmp/pub.pem -pkeyopt rsa_padding_mode:oaep -in /tmp/k.bin -out out/key.enc
           shred -u /tmp/k.bin /tmp/diag.txt.gz
           ls -la out
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: diag-encrypted
           path: out/
