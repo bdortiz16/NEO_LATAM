@@ -1528,6 +1528,13 @@ struct BusinessHomeView: View {
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(Theme.ink)
                             .lineLimit(1)
+                        if let doc = pay.payerDocument?.trimmingCharacters(in: .whitespacesAndNewlines), !doc.isEmpty {
+                            Text("Doc: \(doc)")
+                                .font(.caption2.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.ink.opacity(0.75))
+                                .lineLimit(1)
+                        }
                         if let subtitle = pay.subtitle, !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text(subtitle)
                                 .font(.caption2.weight(.medium))
@@ -1555,11 +1562,18 @@ struct BusinessHomeView: View {
                     if pay.flagged == true {
                         pill(text: "En revisión", color: .orange)
                     }
-                    if let ref = pay.providerRef, !ref.isEmpty {
+                    if let e2e = pay.endToEndId?.trimmingCharacters(in: .whitespacesAndNewlines), !e2e.isEmpty {
+                        Text("ID: \(e2e)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else if let ref = pay.providerRef, !ref.isEmpty {
                         Text("Ref: \(ref)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
             }
@@ -1592,7 +1606,14 @@ struct BusinessHomeView: View {
                             .foregroundStyle(Theme.ink)
                             .lineLimit(1)
                         if let payer = col.payerName, !payer.isEmpty {
-                            Text(col.payerDocument.map { "Pagador: \(payer) · \($0)" } ?? "Pagador: \(payer)")
+                            let formattedDoc = col.payerDocument
+                                .map { CuyPayVoucherCard.formatDepositorDocument($0, isBrazil: col.country == "BR") }
+                            Text(formattedDoc.map { "Depositado por: \(payer) · Doc: \($0)" } ?? "Depositado por: \(payer)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        } else if let rawDoc = col.payerDocument, !rawDoc.isEmpty {
+                            Text("Doc: \(CuyPayVoucherCard.formatDepositorDocument(rawDoc, isBrazil: col.country == "BR"))")
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -1616,10 +1637,11 @@ struct BusinessHomeView: View {
                 HStack(spacing: 8) {
                     pill(text: statusLabel(col.status), color: statusColor(col.status))
                     if let ref = col.endToEndId ?? col.depositSn {
-                        Text("Ref: \(ref)")
+                        Text("ID: \(ref)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                     Spacer(minLength: 0)
                     if col.status == "pending_settlement" {

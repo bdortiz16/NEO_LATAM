@@ -372,7 +372,6 @@ export class PixService {
     if (o.payerDocument) parts.push(`Doc: ${o.payerDocument}`);
     if (o.payerBankIspb) parts.push(`ISPB: ${o.payerBankIspb}`);
     if (o.endToEndId) parts.push(`E2E: ${o.endToEndId}`);
-    if (o.transactionHash) parts.push(`Tx: ${o.transactionHash}`);
     return parts.length ? parts.join(' · ') : null;
   }
 
@@ -519,27 +518,29 @@ export class PixService {
       }
     }
 
-    // Backfill en segundo plano de payers[] / transaction_hash para órdenes recién completadas (máx. 2 llamadas de red por ciclo, nunca reacredita).
+    // Backfill en segundo plano de payers[] (nombre, documento, E2E) para órdenes completadas
+    // aunque ya tengan transaction_hash (máx. 2 llamadas de red por ciclo, nunca reacredita).
     let backfillChecks = 0;
     const needsMeta = all
       .filter(
         (o) =>
           o.status === 'completed' &&
-          !o.payerName &&
-          !o.endToEndId &&
-          !o.transactionHash &&
-          nowMs - o.createdAt.getTime() < 30 * 60_000,
+          (!o.payerName || !o.payerDocument || !o.endToEndId) &&
+          nowMs - o.createdAt.getTime() < 48 * 60 * 60_000,
       )
       .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
     for (const o of needsMeta) {
       const remote = lookupPrefetched(o);
-      if (remote) {
+      if (remote && remote.payers.length > 0) {
         this.lastBackgroundCheck.set(o.id, nowMs);
         await this.syncIa2PayOrder(o, remote).catch(() => undefined);
         continue;
       }
+      // Si el listado paginado aún no trajo payers[], consultamos el detalle GET /orders/{id} con backoff.
       if (backfillChecks >= 2 || checks >= networkLimit + 2) continue;
-      if (nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) < 30_000) continue;
+      const ageMs = nowMs - o.createdAt.getTime();
+      const gap = ageMs < 15 * 60_000 ? 20_000 : ageMs < 2 * 60 * 60_000 ? 120_000 : 300_000;
+      if (nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) < gap) continue;
       this.lastBackgroundCheck.set(o.id, nowMs);
       backfillChecks += 1;
       checks += 1;
@@ -554,12 +555,24 @@ export class PixService {
     if (!this.d.ia2pay) return;
     const nowMs = this.d.clock.now().getTime();
     if (nowMs - (this.lastUserSync.get(userId) ?? 0) < minIntervalMs) return;
-    const pending = (await this.d.repos.pixOrders.listByUser(userId))
+    const userOrders = await this.d.repos.pixOrders.listByUser(userId);
+    const pending = userOrders
       .filter((o) => (o.status === 'open' || o.status === 'processing') && nowMs - o.createdAt.getTime() < 24 * 60 * 60 * 1000)
       .slice(0, 3);
-    if (pending.length === 0) return;
+    const needsPayerMeta = userOrders
+      .filter(
+        (o) =>
+          o.status === 'completed' &&
+          (!o.payerName || !o.payerDocument || !o.endToEndId) &&
+          nowMs - o.createdAt.getTime() < 48 * 60 * 60 * 1000 &&
+          nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) >= 20_000,
+      )
+      .slice(0, 2);
+    const toSync = [...pending, ...needsPayerMeta];
+    if (toSync.length === 0) return;
     this.lastUserSync.set(userId, nowMs);
-    const task = Promise.allSettled(pending.map((o) => this.syncIa2PayOrder(o))).then(() => undefined);
+    for (const o of needsPayerMeta) this.lastBackgroundCheck.set(o.id, nowMs);
+    const task = Promise.allSettled(toSync.map((o) => this.syncIa2PayOrder(o))).then(() => undefined);
     await Promise.race([
       task,
       new Promise<void>((resolve) => {
@@ -588,9 +601,8 @@ export class PixService {
     if (!o || o.userId !== userId) throw new AppError('NOT_FOUND', 'Orden PIX no encontrada.');
     const needsMetadataBackfill =
       o.status === 'completed' &&
-      !o.payerName &&
-      !o.endToEndId &&
-      this.d.clock.now().getTime() - o.createdAt.getTime() < 24 * 60 * 60 * 1000;
+      (!o.payerName || !o.payerDocument || !o.endToEndId) &&
+      this.d.clock.now().getTime() - o.createdAt.getTime() < 48 * 60 * 60 * 1000;
     if (this.shouldSyncOrder(o) || needsMetadataBackfill) {
       return this.presentOrder(await this.syncIa2PayOrder(o).catch(() => o));
     }
@@ -627,8 +639,22 @@ export class PixService {
   /** Consulta Ia2Pay como fuente de verdad y acredita COP al usuario si la orden ya fue pagada. */
   async syncIa2PayOrder(order: PixOrder, prefetchedRemote?: Ia2PayOrder | null): Promise<PixOrder> {
     if (!this.d.ia2pay && !prefetchedRemote) return order;
-    const remote = prefetchedRemote ?? (await this.d.ia2pay!.getOrder(order.providerOrderId));
+    let remote = prefetchedRemote ?? (await this.d.ia2pay!.getOrder(order.providerOrderId));
     if (!remote) return order;
+    // Si el listado paginado (prefetchedRemote) confirmó el pago pero no incluyó payers[],
+    // consultamos 1 vez GET /orders/{id} para incluir nombre, documento y E2E desde la primera acreditación.
+    if (
+      prefetchedRemote &&
+      this.d.ia2pay &&
+      isIa2PayRemoteOrderPaid(remote) &&
+      remote.payers.length === 0 &&
+      !order.transactionId
+    ) {
+      const detailed = await this.d.ia2pay.getOrder(order.providerOrderId).catch(() => null);
+      if (detailed && detailed.payers.length > 0) {
+        remote = detailed;
+      }
+    }
     const nextStatus = normalizeIa2PayOrderStatus(remote.status);
     if (nextStatus !== order.status) {
       this.d.logger.info(
@@ -661,19 +687,42 @@ export class PixService {
       const freshOrder = (await this.d.repos.pixOrders.byId(order.id)) ?? order;
       const metaChanged = PixService.applyIa2PayMetadata(freshOrder, remote);
       if (freshOrder.status === 'completed' && freshOrder.transactionId) {
-        if (metaChanged) {
-          freshOrder.updatedAt = this.d.clock.now();
-          await this.d.repos.pixOrders.update(freshOrder);
-          const existingTxn = await this.d.repos.transactions.byId(freshOrder.transactionId);
-          if (existingTxn) {
-            if (freshOrder.payerName && existingTxn.title === 'Depósito PIX (Brasil)') {
-              existingTxn.title = `PIX · ${freshOrder.payerName}`;
-            }
-            const desc = PixService.buildPayerDescription(freshOrder);
-            if (desc && existingTxn.description !== desc) existingTxn.description = desc;
+        const existingTxn = await this.d.repos.transactions.byId(freshOrder.transactionId);
+        let txnUpdated = false;
+        if (existingTxn) {
+          if (freshOrder.payerName && existingTxn.title === 'Depósito PIX (Brasil)') {
+            existingTxn.title = `PIX · ${freshOrder.payerName}`;
+            txnUpdated = true;
+          }
+          if (freshOrder.payerName && existingTxn.payerName !== freshOrder.payerName) {
+            existingTxn.payerName = freshOrder.payerName;
+            txnUpdated = true;
+          }
+          if (freshOrder.payerDocument && existingTxn.payerDocument !== freshOrder.payerDocument) {
+            existingTxn.payerDocument = freshOrder.payerDocument;
+            txnUpdated = true;
+          }
+          if (freshOrder.payerBankIspb && existingTxn.payerBankIspb !== freshOrder.payerBankIspb) {
+            existingTxn.payerBankIspb = freshOrder.payerBankIspb;
+            txnUpdated = true;
+          }
+          if (freshOrder.endToEndId && existingTxn.endToEndId !== freshOrder.endToEndId) {
+            existingTxn.endToEndId = freshOrder.endToEndId;
+            txnUpdated = true;
+          }
+          const desc = PixService.buildPayerDescription(freshOrder);
+          if (desc !== existingTxn.description) {
+            existingTxn.description = desc;
+            txnUpdated = true;
+          }
+          if (txnUpdated) {
             existingTxn.updatedAt = this.d.clock.now();
             await this.d.repos.transactions.update(existingTxn);
           }
+        }
+        if (metaChanged) {
+          freshOrder.updatedAt = this.d.clock.now();
+          await this.d.repos.pixOrders.update(freshOrder);
         }
         return freshOrder;
       }
@@ -723,6 +772,10 @@ export class PixService {
           beneficiaryId: null,
           quoteId: null,
           providerRef,
+          payerName: freshOrder.payerName ?? null,
+          payerDocument: freshOrder.payerDocument ?? null,
+          payerBankIspb: freshOrder.payerBankIspb ?? null,
+          endToEndId: freshOrder.endToEndId ?? null,
           flagged: Boolean(exceeded),
           failureReason: null,
           createdAt: now,

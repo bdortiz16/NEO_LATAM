@@ -632,6 +632,11 @@ export interface Transaction {
   providerRef: string | null; // id de depósito / retiro en Coinsenda, o ref. del proveedor BRL
   /** Subcuenta Bre-B de origen cuando una Empresa envía desde una subcuenta (para revertir spentMinor si Mono falla/reversa). */
   sourceAccountId?: string | null;
+  /** Datos del pagador (PIX Brasil / Bre-B Mono) para comprobante y trazabilidad. */
+  payerName?: string | null;
+  payerDocument?: string | null;
+  payerBankIspb?: string | null;
+  endToEndId?: string | null;
   flagged: boolean; // marcado para cumplimiento (p. ej. depósito sobre límite)
   failureReason: string | null;
   createdAt: Date;

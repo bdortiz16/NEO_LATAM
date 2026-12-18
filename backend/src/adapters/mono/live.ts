@@ -679,15 +679,22 @@ export class LiveMonoGateway implements MonoGateway {
       for (const a of list) {
         const payer = (a.payer ?? null) as Record<string, unknown> | null;
         const amount = (a.amount ?? null) as Record<string, unknown> | null;
+        const pick = (...vals: unknown[]) => {
+          for (const v of vals) {
+            if (typeof v === 'string' && v.trim()) return v.trim();
+            if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+          }
+          return null;
+        };
         out.push({
           attemptId: String(a.id ?? ''),
           collectionId: String(a.collection_id ?? collectionId),
           state: typeof a.state === 'string' ? a.state : 'unknown',
           amountMinor: BigInt(Math.round(Number(amount?.amount ?? 0))),
-          payerName: typeof payer?.full_name === 'string' ? payer.full_name : null,
-          payerDocument: typeof payer?.document_number === 'string' ? payer.document_number : null,
+          payerName: pick(payer?.full_name, payer?.name, a.payer_name),
+          payerDocument: pick(payer?.document_number, payer?.document, payer?.tax_id, a.payer_document),
           keyValue: typeof a.key_value === 'string' ? a.key_value : null,
-          endToEndId: typeof a.end_to_end_id === 'string' ? a.end_to_end_id : null,
+          endToEndId: pick(a.end_to_end_id, a.endToEndId, a.end_to_end, a.reference_id),
           raw: a,
         });
       }

@@ -905,20 +905,21 @@ struct ReceiveView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
 
-                if order.payerName != nil || order.endToEndId != nil {
+                if order.payerName != nil || order.payerDocument != nil || order.endToEndId != nil {
                     VStack(spacing: 4) {
                         if let payer = order.payerName, !payer.isEmpty {
-                            Text("Pagador: \(payer)")
+                            Text("Depositado por: \(payer)")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(Theme.ink)
                         }
                         if let doc = order.payerDocument, !doc.isEmpty {
-                            Text("Documento: \(doc)")
+                            Text("Documento: \(CuyPayVoucherCard.formatDepositorDocument(doc, isBrazil: true))")
                                 .font(.caption)
+                                .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
                         if let e2e = order.endToEndId, !e2e.isEmpty {
-                            Text("E2E: \(e2e)")
+                            Text("ID del pago: \(e2e)")
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)

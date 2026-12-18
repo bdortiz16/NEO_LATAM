@@ -889,6 +889,10 @@ struct WalletTransaction: Codable, Hashable, Sendable, Identifiable {
     var description: String? = nil
     var failureReason: String? = nil
     var providerRef: String? = nil
+    var payerName: String? = nil
+    var payerDocument: String? = nil
+    var payerBankIspb: String? = nil
+    var endToEndId: String? = nil
 
     var amount: Money { Money(minorUnits: amountMinor, currency: currency) }
     var fee: Money { Money(minorUnits: feeMinor, currency: currency) }
@@ -1873,6 +1877,9 @@ struct BusinessPaymentItem: Codable, Hashable, Sendable, Identifiable {
     var flagged: Bool?
     var providerRef: String?
     var createdAt: Date
+    var payerDocument: String? = nil
+    var payerBankIspb: String? = nil
+    var endToEndId: String? = nil
 
     var amountInt64: Int64 { Int64(amountMinor) ?? 0 }
 }

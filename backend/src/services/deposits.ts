@@ -152,11 +152,41 @@ export class DepositService {
     ]);
   }
 
+  private async backfillPayerMetadata(transactionId: string, dep: CoinsendaDeposit): Promise<void> {
+    if (!dep.payerName && !dep.payerDocument && !dep.endToEndId) return;
+    const existingTxn = await this.d.repos.transactions.byId(transactionId);
+    if (!existingTxn) return;
+    let changed = false;
+    const pName = dep.payerName?.trim() || null;
+    const pDoc = dep.payerDocument?.trim() || null;
+    const pE2e = dep.endToEndId?.trim() || null;
+    if (pName && !existingTxn.payerName) {
+      existingTxn.payerName = pName;
+      if (existingTxn.title === 'Depósito Bre-B') existingTxn.title = pName;
+      changed = true;
+    }
+    if (pDoc && !existingTxn.payerDocument) {
+      existingTxn.payerDocument = pDoc;
+      changed = true;
+    }
+    if (pE2e && !existingTxn.endToEndId) {
+      existingTxn.endToEndId = pE2e;
+      changed = true;
+    }
+    if (changed) {
+      existingTxn.updatedAt = this.d.clock.now();
+      await this.d.repos.transactions.update(existingTxn);
+    }
+  }
+
   /** Procesa un depósito; devuelve la transacción creada o null si se omitió. */
   async ingest(dep: CoinsendaDeposit, opts: { allowSingleUserRecovery?: boolean } = {}): Promise<Transaction | null> {
     if (dep.state !== 'accepted') return null;
     const prev = await this.d.repos.processedDeposits.get(dep.id);
-    if (prev && prev.transactionId) return null;
+    if (prev && prev.transactionId) {
+      await this.backfillPayerMetadata(prev.transactionId, dep);
+      return null;
+    }
     let key = dep.providerKeyId ? await this.d.repos.brebKeys.byProviderKeyId(dep.providerKeyId) : null;
     const now = this.d.clock.now();
     if (!key && dep.providerKeyId && opts.allowSingleUserRecovery !== false) {
@@ -201,7 +231,13 @@ export class DepositService {
         processedAt: now,
         note: null,
       });
-      if (!fresh) return null;
+      if (!fresh) {
+        const existing = await this.d.repos.processedDeposits.get(dep.id);
+        if (existing?.transactionId) {
+          await this.backfillPayerMetadata(existing.transactionId, dep);
+        }
+        return null;
+      }
       const exceeded = await this.limits.firstExceeded(user, 'deposit_in', dep.amountMinor);
       const txn: Transaction = {
         id: txnId,
@@ -219,6 +255,9 @@ export class DepositService {
         beneficiaryId: null,
         quoteId: null,
         providerRef: dep.id,
+        payerName: dep.payerName?.trim() || null,
+        payerDocument: dep.payerDocument?.trim() || null,
+        endToEndId: dep.endToEndId?.trim() || null,
         flagged: Boolean(exceeded),
         failureReason: null,
         createdAt: now,
@@ -284,6 +323,8 @@ export class DepositService {
         currency: 'COP',
         state: 'accepted',
         payerName: attempt.payerName ?? null,
+        payerDocument: attempt.payerDocument ?? null,
+        endToEndId: attempt.endToEndId ?? null,
         createdAt: this.d.clock.now(),
         raw: attempt.raw,
       } as CoinsendaDeposit,

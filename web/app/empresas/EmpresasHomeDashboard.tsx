@@ -832,6 +832,11 @@ export function EmpresasHomeDashboard({
                         <div style={{ fontWeight: 700, fontSize: 13.5, color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {p.payerName}
                         </div>
+                        {p.payerDocument || p.endToEndId ? (
+                          <div style={{ fontSize: 11.5, color: "#475569", fontFamily: "monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {[p.payerDocument ? `Doc: ${p.payerDocument}` : null, p.endToEndId ? `ID: ${p.endToEndId}` : null].filter(Boolean).join(" · ")}
+                          </div>
+                        ) : null}
                         <div style={{ fontSize: 12, color: "#64748b" }}>
                           {p.subtitle ? `${p.subtitle} · ` : ""}
                           {new Date(p.createdAt).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })}

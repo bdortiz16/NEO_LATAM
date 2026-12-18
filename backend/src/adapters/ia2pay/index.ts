@@ -212,21 +212,126 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
     throw new AppError('PROVIDER_ERROR', message, { provider: 'ia2pay', status: res.status, code });
   }
 
-  private static parsePayers(rawPayers: unknown): Ia2PayPayer[] {
-    if (!Array.isArray(rawPayers)) return [];
+  private static parseSinglePayer(item: unknown, allowGenericKeys = true): Ia2PayPayer | null {
+    if (!item || typeof item !== 'object') return null;
+    const raw = item as Record<string, unknown>;
+    const nested = raw.payer && typeof raw.payer === 'object' ? (raw.payer as Record<string, unknown>) : null;
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    const idStr = (v: unknown) =>
+      typeof v === 'string' && v.trim()
+        ? v.trim()
+        : typeof v === 'number' && Number.isFinite(v)
+          ? String(v)
+          : null;
+    const pickStr = (...vals: unknown[]) => {
+      for (const v of vals) {
+        const s = str(v);
+        if (s) return s;
+      }
+      return null;
+    };
+    const pickId = (...vals: unknown[]) => {
+      for (const v of vals) {
+        const s = idStr(v);
+        if (s) return s;
+      }
+      return null;
+    };
+    const payerName = allowGenericKeys
+      ? pickStr(
+          raw.payer_name,
+          raw.payerName,
+          raw.name,
+          raw.full_name,
+          raw.fullName,
+          nested?.payer_name,
+          nested?.payerName,
+          nested?.name,
+          nested?.full_name,
+        )
+      : pickStr(raw.payer_name, raw.payerName, nested?.payer_name, nested?.payerName, nested?.name, nested?.full_name);
+    const payerDocument = allowGenericKeys
+      ? pickId(
+          raw.payer_document,
+          raw.payerDocument,
+          raw.document,
+          raw.document_number,
+          raw.documentNumber,
+          raw.tax_id,
+          raw.taxid,
+          raw.cpf,
+          raw.cnpj,
+          nested?.payer_document,
+          nested?.document,
+          nested?.document_number,
+          nested?.cpf,
+          nested?.cnpj,
+        )
+      : pickId(
+          raw.payer_document,
+          raw.payerDocument,
+          nested?.payer_document,
+          nested?.document,
+          nested?.document_number,
+          nested?.cpf,
+          nested?.cnpj,
+        );
+    const payerBankIspb = allowGenericKeys
+      ? pickId(
+          raw.payer_bank_ispb,
+          raw.payerBankIspb,
+          raw.bank_ispb,
+          raw.bankIspb,
+          raw.ispb,
+          nested?.payer_bank_ispb,
+          nested?.bank_ispb,
+          nested?.ispb,
+        )
+      : pickId(raw.payer_bank_ispb, raw.payerBankIspb, nested?.payer_bank_ispb, nested?.bank_ispb, nested?.ispb);
+    const endToEndId = pickStr(
+      raw.end_to_end_id,
+      raw.endToEndId,
+      raw.e2e_id,
+      raw.e2eId,
+      raw.e2e,
+      raw.end_to_end,
+      nested?.end_to_end_id,
+      nested?.endToEndId,
+    );
+    const amtRaw = raw.amount ?? raw.amount_brl ?? raw.value;
+    const amtNum = amtRaw !== undefined && amtRaw !== null ? Number(amtRaw) : NaN;
+    if (!payerName && !payerDocument && !payerBankIspb && !endToEndId) return null;
+    return {
+      payerName,
+      payerDocument,
+      payerBankIspb,
+      endToEndId,
+      amountBrl: Number.isFinite(amtNum) && amtNum > 0 ? amtNum : null,
+    };
+  }
+
+  private static parsePayers(d: Record<string, unknown>): Ia2PayPayer[] {
     const out: Ia2PayPayer[] = [];
-    for (const item of rawPayers) {
-      if (!item || typeof item !== 'object') continue;
-      const p = item as Record<string, unknown>;
-      const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
-      const amtNum = p.amount !== undefined && p.amount !== null ? Number(p.amount) : NaN;
-      out.push({
-        payerName: str(p.payer_name ?? p.payerName ?? p.name),
-        payerDocument: str(p.payer_document ?? p.payerDocument ?? p.document ?? p.cpf ?? p.cnpj),
-        payerBankIspb: str(p.payer_bank_ispb ?? p.payerBankIspb ?? p.bank_ispb ?? p.ispb),
-        endToEndId: str(p.end_to_end_id ?? p.endToEndId ?? p.e2e_id),
-        amountBrl: Number.isFinite(amtNum) && amtNum > 0 ? amtNum : null,
-      });
+    const listCandidates = [d.payers, d.pix_payers, d.payments];
+    for (const candidate of listCandidates) {
+      if (Array.isArray(candidate)) {
+        for (const item of candidate) {
+          const parsed = LiveIa2PayGateway.parseSinglePayer(item, true);
+          if (parsed) out.push(parsed);
+        }
+      } else if (candidate && typeof candidate === 'object') {
+        const parsed = LiveIa2PayGateway.parseSinglePayer(candidate, true);
+        if (parsed) out.push(parsed);
+      }
+      if (out.length > 0) return out;
+    }
+    if (d.payer && typeof d.payer === 'object') {
+      const parsed = LiveIa2PayGateway.parseSinglePayer(d.payer, true);
+      if (parsed) out.push(parsed);
+    }
+    if (out.length === 0) {
+      const topLevel = LiveIa2PayGateway.parseSinglePayer(d, false);
+      if (topLevel) out.push(topLevel);
     }
     return out;
   }
@@ -246,7 +351,7 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
       pixCode: typeof d.pix_code === 'string' ? d.pix_code : null,
       walletAddress: typeof d.wallet_address === 'string' ? d.wallet_address : null,
       transactionHash: txHash,
-      payers: LiveIa2PayGateway.parsePayers(d.payers),
+      payers: LiveIa2PayGateway.parsePayers(d),
       creationDate: typeof d.creation_date === 'string' ? d.creation_date : null,
       closeTime: typeof d.close_time === 'string' ? d.close_time : null,
       raw,

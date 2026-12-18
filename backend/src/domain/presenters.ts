@@ -129,6 +129,11 @@ export const presentTransaction = (t: Transaction) => ({
   subtitle: rebrand(t.subtitle),
   description: t.description ?? null,
   failureReason: t.failureReason ?? null,
+  providerRef: t.providerRef ?? null,
+  payerName: t.payerName ?? null,
+  payerDocument: t.payerDocument ?? null,
+  payerBankIspb: t.payerBankIspb ?? null,
+  endToEndId: t.endToEndId ?? null,
   ...(t.conversion
     ? {
         conversion: {

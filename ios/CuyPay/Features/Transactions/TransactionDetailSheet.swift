@@ -9,6 +9,10 @@ struct TransactionDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var copiedRef = false
 
+    private var liveTransaction: WalletTransaction {
+        app.store.transactions.first(where: { $0.id == transaction.id }) ?? transaction
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -17,7 +21,7 @@ struct TransactionDetailSheet: View {
                 ScrollView {
                     VStack(spacing: 18) {
                         CuyPayVoucherCard(
-                            transaction: transaction,
+                            transaction: liveTransaction,
                             pocket: pocket,
                             senderName: app.user?.fullName,
                             copiedReference: copiedRef,
@@ -28,7 +32,7 @@ struct TransactionDetailSheet: View {
                         VStack(spacing: 12) {
                             Button {
                                 VoucherSharePresenter.shareTransactionVoucher(
-                                    transaction,
+                                    liveTransaction,
                                     pocket: pocket,
                                     senderName: app.user?.fullName
                                 )
@@ -64,13 +68,21 @@ struct TransactionDetailSheet: View {
                     CloseToolbarButton { dismiss() }
                 }
             }
+            .task(id: transaction.id) {
+                let current = liveTransaction
+                if current.type == .deposit,
+                   current.direction == .in,
+                   (current.payerName == nil || current.payerDocument == nil || current.endToEndId == nil) {
+                    await app.store.refreshTransactions()
+                }
+            }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 
     private func copyReference() {
-        UIPasteboard.general.string = transaction.id
+        UIPasteboard.general.string = liveTransaction.id
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.snappy) { copiedRef = true }
         Task { @MainActor in

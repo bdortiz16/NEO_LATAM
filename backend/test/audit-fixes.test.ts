@@ -441,10 +441,30 @@ describe('Auditoría Backend · Persistencia, Batch Ia2Pay, Recaudadores, Culqi 
       expect(cOrderRes.statusCode).toBe(200);
       const cOrder = cOrderRes.json();
 
-      // Marcar ambas órdenes como pagadas directamente en Ia2Pay
+      // Marcar ambas órdenes como pagadas directamente en Ia2Pay (con payers[] como devuelve GET /orders)
       const ia2 = env.container.deps.ia2pay as MockIa2PayGateway;
-      ia2.orders.get(pOrder.providerOrderId)!.status = 'Completed';
-      ia2.orders.get(cOrder.providerRequestId)!.status = 'Completed';
+      ia2.markOrderPaid(pOrder.providerOrderId, {
+        payers: [
+          {
+            payerName: 'Maria da Silva',
+            payerDocument: '12345678909',
+            payerBankIspb: '60701190',
+            endToEndId: 'E607011902026121812000000000001',
+            amountBrl: 150,
+          },
+        ],
+      });
+      ia2.markOrderPaid(cOrder.providerRequestId, {
+        payers: [
+          {
+            payerName: 'João Pereira',
+            payerDocument: '98765432100',
+            payerBankIspb: '00000000',
+            endToEndId: 'E000000002026121812000000000002',
+            amountBrl: 250,
+          },
+        ],
+      });
 
       const listSpy = vi.spyOn(ia2, 'listOrders');
       const getSpy = vi.spyOn(ia2, 'getOrder');
@@ -935,6 +955,166 @@ describe('Auditoría Backend · Persistencia, Batch Ia2Pay, Recaudadores, Culqi 
       const bizAfter = (await env.container.deps.repos.users.byId(biz.user.id))!;
       expect(bizAfter.firstName).toBe('Empresa Test SAS');
       expect(bizAfter.lastName).toBe('');
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('8) depósitos PIX (Persona/Recaudador) y Bre-B (Mono) exponen nombre, documento y E2E del depositante y hacen backfill aun con transactionHash', async () => {
+    const env = await makeEnv({ BREB_PAYOUT_PROVIDER: 'mono' });
+    try {
+      const admin = await adminLogin(env, 'owner');
+      await adminCall(env, admin.token, 'PUT', '/v1/admin/providers/pix-routing', {
+        collectorProvider: 'ia2pay',
+        reason: 'Prueba backfill pagador',
+      });
+
+      const ia2 = env.container.deps.ia2pay as MockIa2PayGateway;
+
+      // (a) PIX Persona: primero completa SOLO con transactionHash (sin payers[]), luego llegan payers[]
+      const person = await registerUser(env);
+      await approveKyc(env, person);
+      const pOrderRes = await person.call('POST', '/v1/pix/orders', { amountBrlMinor: 15_00 });
+      expect(pOrderRes.status).toBe(200);
+      const pOrder = pOrderRes.body;
+
+      ia2.markOrderPaid(pOrder.providerOrderId, {
+        payers: [],
+        transactionHash: '0x569728e1ab0b2f1f7bc14bfd1926bce2fea005c00fc34e3893c19bae16cb05ca',
+      });
+      await runReconcileCycle(env.container);
+
+      const walletAfterFirstCredit = await env.container.services.ledger.wallet(person.session.userId, 'COP');
+      expect(walletAfterFirstCredit.availableMinor).toBe(BigInt(pOrder.quotedCopMinor));
+
+      // Antes del backfill, description NO debe exponer el hash blockchain crudo "Tx: 0x..."
+      const txnsBefore = await person.call('GET', '/v1/transactions');
+      expect(txnsBefore.status).toBe(200);
+      const pixTxnBefore = txnsBefore.body.items.find((t: { type: string }) => t.type === 'deposit');
+      expect(pixTxnBefore).toBeTruthy();
+      expect(pixTxnBefore.description ?? '').not.toContain('Tx:');
+
+      // Ahora Ia2Pay devuelve payers[] en GET /orders y GET /orders/{id} (con transactionHash ya guardado)
+      ia2.markOrderPaid(pOrder.providerOrderId, {
+        payers: [
+          {
+            payerName: 'Carlos Eduardo Souza',
+            payerDocument: '52998224725',
+            payerBankIspb: '60701190',
+            endToEndId: 'E607011902026121813570000000001',
+            amountBrl: 15,
+          },
+        ],
+        transactionHash: '0x569728e1ab0b2f1f7bc14bfd1926bce2fea005c00fc34e3893c19bae16cb05ca',
+      });
+      await runReconcileCycle(env.container);
+
+      // Nunca reacredita el saldo, pero sí rellena payerName, payerDocument, payerBankIspb y endToEndId
+      const walletAfterBackfill = await env.container.services.ledger.wallet(person.session.userId, 'COP');
+      expect(walletAfterBackfill.availableMinor).toBe(BigInt(pOrder.quotedCopMinor));
+
+      const txnsAfter = await person.call('GET', '/v1/transactions');
+      const pixTxnAfter = txnsAfter.body.items.find((t: { id: string }) => t.id === pixTxnBefore.id);
+      expect(pixTxnAfter.payerName).toBe('Carlos Eduardo Souza');
+      expect(pixTxnAfter.payerDocument).toBe('52998224725');
+      expect(pixTxnAfter.payerBankIspb).toBe('60701190');
+      expect(pixTxnAfter.endToEndId).toBe('E607011902026121813570000000001');
+      expect(pixTxnAfter.description ?? '').not.toContain('Tx:');
+
+      // (b) Recaudador Ia2Pay -> Empresa: mismo backfill tras transactionHash sin reacreditar
+      const biz = await createApprovedBusiness(env);
+      const collector = await createApprovedCollector(env, biz);
+      const colRes = await env.app.inject({
+        method: 'POST',
+        url: '/v1/collectors/collections/pix',
+        headers: { authorization: `Bearer ${collector.token}` },
+        payload: { amountBrlMinor: 20_00, idempotencyKey: 'backfill-col-1' },
+      });
+      expect(colRes.statusCode).toBe(200);
+      const col = colRes.json();
+
+      ia2.markOrderPaid(col.providerRequestId, {
+        payers: [],
+        transactionHash: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      });
+      await runReconcileCycle(env.container);
+      const bizBal1 = await env.container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
+      expect(bizBal1.availableMinor).toBe(BigInt(col.copAmountMinor));
+
+      ia2.markOrderPaid(col.providerRequestId, {
+        payers: [
+          {
+            payerName: 'Ana Paula Mendes',
+            payerDocument: '11144477735',
+            payerBankIspb: '00000000',
+            endToEndId: 'E000000002026121814000000000099',
+            amountBrl: 20,
+          },
+        ],
+        transactionHash: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      });
+      await runReconcileCycle(env.container);
+      const bizBal2 = await env.container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
+      expect(bizBal2.availableMinor).toBe(BigInt(col.copAmountMinor));
+
+      const bizTxns = await env.container.deps.repos.transactions.listByUser(biz.user.id, { limit: 50 });
+      const colTxn = bizTxns.find((t) => t.providerRef === `ia2pay_col:${col.id}`);
+      expect(colTxn?.payerName).toBe('Ana Paula Mendes');
+      expect(colTxn?.payerDocument).toBe('11144477735');
+      expect(colTxn?.endToEndId).toBe('E000000002026121814000000000099');
+      expect(colTxn?.description ?? '').not.toContain('Tx:');
+
+      // (c) Bre-B Mono Empresa: expone payerName, payerDocument y endToEndId + backfill sin reacreditar
+      const keyRes = await env.app.inject({
+        method: 'POST',
+        url: '/v1/business/key',
+        headers: { authorization: `Bearer ${biz.token}` },
+        payload: { kind: 'name', value: 'EmpresaPayer' },
+      });
+      expect(keyRes.statusCode).toBe(200);
+      const bizKeys = await env.container.deps.repos.brebKeys.listByUser(biz.user.id);
+      const primaryKey = bizKeys.find((k) => k.providerKeyId)!;
+
+      // Primer ingreso sin documento/E2E (simula depósito previo al upgrade)
+      const firstMono = await env.container.services.deposits.ingestMonoAttempt({
+        attemptId: 'att_backfill_001',
+        collectionId: primaryKey.providerKeyId!,
+        state: 'successful',
+        amountMinor: 50_000_00n,
+        payerName: 'Laura Jiménez',
+        payerDocument: null,
+        keyValue: primaryKey.alias,
+        endToEndId: null,
+        raw: {},
+      });
+      expect(firstMono).toBeTruthy();
+
+      // Re-procesar el mismo attemptId ahora con documento y E2E rellena metadatos sin volver a acreditar
+      const secondMono = await env.container.services.deposits.ingestMonoAttempt({
+        attemptId: 'att_backfill_001',
+        collectionId: primaryKey.providerKeyId!,
+        state: 'successful',
+        amountMinor: 50_000_00n,
+        payerName: 'Laura Jiménez',
+        payerDocument: '1098765432',
+        keyValue: primaryKey.alias,
+        endToEndId: 'BREB20261218E2E000001',
+        raw: {},
+      });
+      expect(secondMono).toBeNull();
+      const bizCopWallet = await env.container.services.ledger.wallet(biz.user.id, 'COP');
+      expect(bizCopWallet.availableMinor).toBe(50_000_00n);
+
+      const bizPaymentsRes = await env.app.inject({
+        method: 'GET',
+        url: '/v1/business/payments',
+        headers: { authorization: `Bearer ${biz.token}` },
+      });
+      expect(bizPaymentsRes.statusCode).toBe(200);
+      const brebPay = bizPaymentsRes.json().items.find((p: { id: string }) => p.id === firstMono!.id);
+      expect(brebPay.payerName).toBe('Laura Jiménez');
+      expect(brebPay.payerDocument).toBe('1098765432');
+      expect(brebPay.endToEndId).toBe('BREB20261218E2E000001');
     } finally {
       await env.close();
     }

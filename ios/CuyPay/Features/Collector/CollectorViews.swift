@@ -1708,12 +1708,17 @@ struct CollectorHomeView: View {
                             .foregroundStyle(Theme.spruce)
                             .multilineTextAlignment(.center)
                             if let payer = active.payerName, !payer.isEmpty {
-                                Text(isPt ? "Pagador: \(payer)" : "Pagador: \(payer)")
+                                Text(isPt ? "Pagador: \(payer)" : "Depositado por: \(payer)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Theme.ink)
                             }
+                            if let doc = active.payerDocument, !doc.isEmpty {
+                                Text("\(isPt ? "CPF/CNPJ" : "Documento"): \(CuyPayVoucherCard.formatDepositorDocument(doc, isBrazil: true))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                             if let e2e = active.endToEndId, !e2e.isEmpty {
-                                Text("E2E: \(e2e)")
+                                Text("\(isPt ? "ID do pagamento" : "ID del pago"): \(e2e)")
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -1755,9 +1760,21 @@ struct CollectorHomeView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             if let payer = active.payerName, !payer.isEmpty {
-                                Text(isPt ? "Pagador: \(payer)" : "Pagador: \(payer)")
+                                Text(isPt ? "Pagador: \(payer)" : "Depositado por: \(payer)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Theme.ink)
+                            }
+                            if let doc = active.payerDocument, !doc.isEmpty {
+                                Text("\(isPt ? "CPF/CNPJ" : "Documento"): \(CuyPayVoucherCard.formatDepositorDocument(doc, isBrazil: true))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let e2e = active.endToEndId, !e2e.isEmpty {
+                                Text("\(isPt ? "ID do pagamento" : "ID del pago"): \(e2e)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
                         }
                         .padding(14)
@@ -1981,16 +1998,16 @@ struct CollectorHomeView: View {
                                 (item.paidAt ?? item.createdAt).formatted(date: .long, time: .shortened)
                             )
                             if let payer = item.payerName, !payer.isEmpty {
-                                dataRow(isPt ? "Pagador" : "Pagador", payer)
+                                dataRow(isPt ? "Pagador" : "Depositado por", payer)
                             }
                             if let payerDoc = item.payerDocument, !payerDoc.isEmpty {
-                                dataRow(isPt ? "Documento do pagador" : "Documento pagador", payerDoc)
+                                dataRow(
+                                    isPt ? "CPF/CNPJ do pagador" : "Documento",
+                                    CuyPayVoucherCard.formatDepositorDocument(payerDoc, isBrazil: item.country == "BR")
+                                )
                             }
                             if let e2e = item.endToEndId, !e2e.isEmpty {
-                                dataRow("End-to-End ID", e2e)
-                            }
-                            if let txHash = item.transactionHash, !txHash.isEmpty {
-                                dataRow("Hash", txHash)
+                                dataRow(isPt ? "ID do pagamento (E2E)" : "ID del pago (E2E)", e2e)
                             }
                             if let ref = item.depositSn, !ref.isEmpty {
                                 dataRow(isPt ? "Referência" : "Referencia", ref)
@@ -2049,10 +2066,13 @@ struct CollectorHomeView: View {
         lines.append("\(isPt ? "Status" : "Estado"): \(collectionStatusLabel(item.status))")
         lines.append("\(isPt ? "Data" : "Fecha"): \((item.paidAt ?? item.createdAt).formatted(date: .abbreviated, time: .shortened))")
         if let payer = item.payerName, !payer.isEmpty {
-            lines.append("Pagador: \(payer)")
+            lines.append("\(isPt ? "Pagador" : "Depositado por"): \(payer)")
+        }
+        if let doc = item.payerDocument, !doc.isEmpty {
+            lines.append("\(isPt ? "Documento" : "Documento"): \(CuyPayVoucherCard.formatDepositorDocument(doc, isBrazil: item.country == "BR"))")
         }
         if let e2e = item.endToEndId, !e2e.isEmpty {
-            lines.append("E2E: \(e2e)")
+            lines.append("\(isPt ? "ID do pagamento (E2E)" : "ID del pago (E2E)"): \(e2e)")
         }
         if let reason = item.rejectionReason ?? item.failureReason, !reason.isEmpty {
             lines.append("Motivo: \(reason)")

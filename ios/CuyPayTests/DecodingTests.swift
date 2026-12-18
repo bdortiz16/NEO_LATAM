@@ -556,5 +556,46 @@ struct DecodingTests {
         let gatewayErr = APIClient.parseError(status: 504, data: Data("<html>Gateway time-out</html>".utf8), decoder: decoder)
         #expect(gatewayErr.code == .providerError)
     }
+
+    @Test("Comprobante de depósito decodifica nombre, documento y E2E del depositante y formatea CPF/CNPJ")
+    @MainActor
+    func depositorMetadataDecodingAndVoucherFormatting() throws {
+        let json = """
+        {
+          "id": "txn_01ma588jqh000dbvn3wdgp",
+          "type": "deposit",
+          "direction": "in",
+          "currency": "COP",
+          "amountMinor": 887784,
+          "feeMinor": 0,
+          "status": "completed",
+          "title": "PIX · Carlos Eduardo Souza",
+          "subtitle": "PIX · R$ 15.00",
+          "description": "Pagador: Carlos Eduardo Souza · Doc: 52998224725 · E2E: E607011902026121813570000000001",
+          "providerRef": "ia2pay:ord_123",
+          "payerName": "Carlos Eduardo Souza",
+          "payerDocument": "52998224725",
+          "payerBankIspb": "60701190",
+          "endToEndId": "E607011902026121813570000000001",
+          "createdAt": "2026-12-18T18:57:00.000Z"
+        }
+        """
+        let decoded = try decoder.decode(WalletTransaction.self, from: Data(json.utf8))
+        #expect(decoded.payerName == "Carlos Eduardo Souza")
+        #expect(decoded.payerDocument == "52998224725")
+        #expect(decoded.payerBankIspb == "60701190")
+        #expect(decoded.endToEndId == "E607011902026121813570000000001")
+
+        #expect(CuyPayVoucherCard.formatDepositorDocument("52998224725", isBrazil: true) == "529.982.247-25")
+        #expect(CuyPayVoucherCard.formatDepositorDocument("12345678000199", isBrazil: true) == "12.345.678/0001-99")
+        #expect(CuyPayVoucherCard.formatDepositorDocument("1098765432", isBrazil: false) == "1098765432")
+
+        let image = VoucherSharePresenter.renderVoucherImage(for: decoded, pocket: .cop)
+        #expect(image != nil)
+        if let image {
+            #expect(image.size.width > 300)
+            #expect(image.size.height > 400)
+        }
+    }
 }
 

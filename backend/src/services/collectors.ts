@@ -2107,7 +2107,6 @@ export class CollectorService {
     if (col.payerDocument) parts.push(`Doc: ${col.payerDocument}`);
     if (col.payerBankIspb) parts.push(`ISPB: ${col.payerBankIspb}`);
     if (col.endToEndId) parts.push(`E2E: ${col.endToEndId}`);
-    if (col.transactionHash) parts.push(`Tx: ${col.transactionHash}`);
     if (parts.length > 0) return parts.join(' · ');
     return col.endToEndId ? `Ref ${prov === 'ia2pay' ? 'Ia2Pay' : 'Foxbit'}: ${col.endToEndId}` : `Cobro ${col.id}`;
   }
@@ -2140,21 +2139,30 @@ export class CollectorService {
 
       if (col.status === 'paid') {
         // Si los datos del pagador / txHash llegaron después de liquidar, solo enriquecemos metadatos (NUNCA reacreditamos).
-        if (metaChanged) {
-          col.updatedAt = now;
-          if (col.companyTransactionId) {
-            const txn = await this.d.repos.transactions.byId(col.companyTransactionId);
-            if (txn) {
-              const provLabel = col.provider === 'ia2pay' ? 'ia2pay' : 'foxbit';
-              const brlText = `R$ ${(Number(col.originalAmountMinor) / 100).toFixed(2)}`;
-              txn.subtitle = col.payerName
-                ? `Brasil · PIX ${brlText} · ${col.payerName} · Tasa ${col.appliedRate.toFixed(2)}`
-                : `Brasil · PIX ${brlText} · Tasa ${col.appliedRate.toFixed(2)}`;
-              txn.description = CollectorService.buildCollectionDescription(col, provLabel);
+        let txnUpdated = false;
+        if (col.companyTransactionId) {
+          const txn = await this.d.repos.transactions.byId(col.companyTransactionId);
+          if (txn) {
+            const provLabel = col.provider === 'ia2pay' ? 'ia2pay' : 'foxbit';
+            const brlText = `R$ ${(Number(col.originalAmountMinor) / 100).toFixed(2)}`;
+            const nextSubtitle = col.payerName
+              ? `Brasil · PIX ${brlText} · ${col.payerName} · Tasa ${col.appliedRate.toFixed(2)}`
+              : `Brasil · PIX ${brlText} · Tasa ${col.appliedRate.toFixed(2)}`;
+            const nextDesc = CollectorService.buildCollectionDescription(col, provLabel);
+            if (txn.subtitle !== nextSubtitle) { txn.subtitle = nextSubtitle; txnUpdated = true; }
+            if (txn.description !== nextDesc) { txn.description = nextDesc; txnUpdated = true; }
+            if (col.payerName && txn.payerName !== col.payerName) { txn.payerName = col.payerName; txnUpdated = true; }
+            if (col.payerDocument && txn.payerDocument !== col.payerDocument) { txn.payerDocument = col.payerDocument; txnUpdated = true; }
+            if (col.payerBankIspb && txn.payerBankIspb !== col.payerBankIspb) { txn.payerBankIspb = col.payerBankIspb; txnUpdated = true; }
+            if (col.endToEndId && txn.endToEndId !== col.endToEndId) { txn.endToEndId = col.endToEndId; txnUpdated = true; }
+            if (txnUpdated) {
               txn.updatedAt = now;
               await this.d.repos.transactions.update(txn);
             }
           }
+        }
+        if (metaChanged) {
+          col.updatedAt = now;
           await this.persistState();
         }
         return col;
@@ -2225,7 +2233,7 @@ export class CollectorService {
             updatedAt: now,
           });
         } catch (err) {
-          const reason = err instanceof Error ? err.message : 'Error en barrido interno Foxbit';
+          const reason = err instanceof Error ? err.message : 'Fallo en barrido interno Foxbit';
           col.status = 'pending_settlement';
           col.failedLeg = 'internal_sweep';
           col.failureReason = reason;
@@ -2304,6 +2312,10 @@ export class CollectorService {
           beneficiaryId: null,
           quoteId: null,
           providerRef,
+          payerName: col.payerName ?? null,
+          payerDocument: col.payerDocument ?? null,
+          payerBankIspb: col.payerBankIspb ?? null,
+          endToEndId: col.endToEndId ?? null,
           flagged: false,
           failureReason: null,
           createdAt: now,
@@ -2385,10 +2397,21 @@ export class CollectorService {
     if ((!this.d.ia2pay && !prefetchedRemote) || col.provider !== 'ia2pay') return col;
     const now = this.d.clock.now();
     try {
-      const remote = prefetchedRemote ?? (await this.d.ia2pay!.getOrder(col.providerRequestId));
+      let remote = prefetchedRemote ?? (await this.d.ia2pay!.getOrder(col.providerRequestId));
       if (remote) {
         const st = normalizeIa2PayOrderStatus(remote.status);
         if (isIa2PayRemoteOrderPaid(remote)) {
+          if (
+            prefetchedRemote &&
+            this.d.ia2pay &&
+            remote.payers.length === 0 &&
+            col.status !== 'paid'
+          ) {
+            const detailed = await this.d.ia2pay.getOrder(col.providerRequestId).catch(() => null);
+            if (detailed && detailed.payers.length > 0) {
+              remote = detailed;
+            }
+          }
           const primary = remote.payers[0] ?? null;
           // «payment confirmed» / E2E Bacen ya implica PIX pagado: se acredita sin esperar la entrega final del USDT.
           await this.settlePaidCollection(col, {
@@ -2497,28 +2520,30 @@ export class CollectorService {
       if (!wasPaid && (col.status as string) === 'paid') settled += 1;
     }
 
-    // Backfill en segundo plano de payers[] / transaction_hash para cobros recién pagados (nunca reacredita).
+    // Backfill en segundo plano de payers[] (nombre, documento, E2E) para cobros pagados
+    // aunque ya tengan transaction_hash (máx. 2 llamadas de red por ciclo, nunca reacredita).
     let backfillChecks = 0;
     const needsMeta = [...this.collections.values()]
       .filter(
         (col) =>
           col.provider === 'ia2pay' &&
           col.status === 'paid' &&
-          !col.payerName &&
-          !col.endToEndId &&
-          !col.transactionHash &&
-          nowMs - col.createdAt.getTime() < 30 * 60_000,
+          (!col.payerName || !col.payerDocument || !col.endToEndId) &&
+          nowMs - col.createdAt.getTime() < 48 * 60 * 60_000,
       )
       .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
     for (const col of needsMeta) {
       const remote = this.lookupPrefetchedIa2Pay(col, prefetched);
-      if (remote) {
+      if (remote && remote.payers.length > 0) {
         this.lastBackgroundCheck.set(col.id, nowMs);
         await this.pollIa2PayCollection(col, remote);
         continue;
       }
+      // Si el listado paginado aún no trajo payers[], consultamos el detalle GET /orders/{id} con backoff.
       if (backfillChecks >= 2) continue;
-      if (nowMs - (this.lastBackgroundCheck.get(col.id) ?? 0) < 30_000) continue;
+      const ageMs = nowMs - col.createdAt.getTime();
+      const gap = ageMs < 15 * 60_000 ? 20_000 : ageMs < 2 * 60 * 60_000 ? 120_000 : 300_000;
+      if (nowMs - (this.lastBackgroundCheck.get(col.id) ?? 0) < gap) continue;
       this.lastBackgroundCheck.set(col.id, nowMs);
       backfillChecks += 1;
       await this.pollIa2PayCollection(col);
@@ -2532,13 +2557,26 @@ export class CollectorService {
     if (!this.d.ia2pay) return;
     const nowMs = this.d.clock.now().getTime();
     if (nowMs - (this.lastListSync.get(scopeKey) ?? 0) < 3_500) return;
-    const pending = [...this.collections.values()]
-      .filter((col) => col.provider === 'ia2pay' && col.status === 'pending' && nowMs - col.createdAt.getTime() < 24 * 60 * 60_000 && predicate(col))
+    const scoped = [...this.collections.values()].filter((col) => col.provider === 'ia2pay' && predicate(col));
+    const pending = scoped
+      .filter((col) => col.status === 'pending' && nowMs - col.createdAt.getTime() < 24 * 60 * 60_000)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(0, 3);
-    if (pending.length === 0) return;
+    const needsPayerMeta = scoped
+      .filter(
+        (col) =>
+          col.status === 'paid' &&
+          (!col.payerName || !col.payerDocument || !col.endToEndId) &&
+          nowMs - col.createdAt.getTime() < 48 * 60 * 60_000 &&
+          nowMs - (this.lastBackgroundCheck.get(col.id) ?? 0) >= 20_000,
+      )
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, 2);
+    const toSync = [...pending, ...needsPayerMeta];
+    if (toSync.length === 0) return;
     this.lastListSync.set(scopeKey, nowMs);
-    const task = Promise.allSettled(pending.map((col) => this.pollIa2PayCollection(col))).then(() => undefined);
+    for (const col of needsPayerMeta) this.lastBackgroundCheck.set(col.id, nowMs);
+    const task = Promise.allSettled(toSync.map((col) => this.pollIa2PayCollection(col))).then(() => undefined);
     await Promise.race([
       task,
       new Promise<void>((resolve) => {

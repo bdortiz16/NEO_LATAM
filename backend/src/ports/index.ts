@@ -27,6 +27,8 @@ export interface CoinsendaDeposit {
   currency: Currency;
   state: 'accepted' | 'pending' | 'rejected' | 'unknown';
   payerName: string | null;
+  payerDocument?: string | null;
+  endToEndId?: string | null;
   createdAt: Date;
   raw: unknown;
 }

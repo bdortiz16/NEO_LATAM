@@ -535,6 +535,8 @@ export class CulqiService {
           beneficiaryId: null,
           quoteId: null,
           providerRef,
+          payerName: meta.payerLabel ?? meta.payerEmail ?? null,
+          endToEndId: meta.chargeId ?? freshOrder.providerOrderId ?? null,
           flagged: Boolean(exceeded),
           failureReason: null,
           createdAt: now,

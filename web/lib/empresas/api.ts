@@ -65,6 +65,9 @@ export interface Payment {
   status: string;
   flagged: boolean;
   providerRef: string | null;
+  payerDocument?: string | null;
+  payerBankIspb?: string | null;
+  endToEndId?: string | null;
   createdAt: string;
 }
 export interface BusinessQr {

@@ -52,6 +52,159 @@ struct CuyPayVoucherCard: View {
             && (lowerTitle.contains("crédito") || lowerTitle.contains("credito") || lowerTitle.contains("desembolso"))
     }
 
+    private var isExternalDeposit: Bool {
+        transaction.type == .deposit && isIncoming && !isSavingsSettlement && !isLoanDisbursement
+    }
+
+    private var isPixBrazilDeposit: Bool {
+        guard isExternalDeposit else { return false }
+        let sub = transaction.subtitle ?? ""
+        return transaction.conversion?.fromCurrency == .brl
+            || transaction.providerRef?.hasPrefix("pix_") == true
+            || transaction.providerRef?.hasPrefix("pxo_") == true
+            || transaction.providerRef?.hasPrefix("ia2") == true
+            || transaction.providerRef?.hasPrefix("foxbit_col:") == true
+            || transaction.title.localizedCaseInsensitiveContains("pix")
+            || sub.localizedCaseInsensitiveContains("pix")
+    }
+
+    private struct ParsedDescriptionMeta {
+        var payerName: String?
+        var payerDocument: String?
+        var payerBankIspb: String?
+        var endToEndId: String?
+        var cleanNote: String?
+    }
+
+    /// Extrae metadatos del pagador de descripciones legadas (`Pagador: ... · Doc: ... · E2E: ... · Tx: 0x...`)
+    /// y oculta hashes internos (`Tx: 0x...`) para que no aparezcan como "Concepto".
+    private var parsedDescriptionMeta: ParsedDescriptionMeta {
+        guard let raw = transaction.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return ParsedDescriptionMeta() }
+
+        var meta = ParsedDescriptionMeta()
+        var userNotes: [String] = []
+        let segments = raw.components(separatedBy: " · ")
+
+        for segment in segments {
+            let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("pagador:") {
+                let val = trimmed.dropFirst("pagador:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty { meta.payerName = val }
+            } else if lower.hasPrefix("doc:") {
+                let val = trimmed.dropFirst("doc:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty { meta.payerDocument = val }
+            } else if lower.hasPrefix("ispb:") {
+                let val = trimmed.dropFirst("ispb:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty { meta.payerBankIspb = val }
+            } else if lower.hasPrefix("e2e:") {
+                let val = trimmed.dropFirst("e2e:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty { meta.endToEndId = val }
+            } else if lower.hasPrefix("tx:") || lower.hasPrefix("ref ia2pay:") || lower.hasPrefix("ref foxbit:") {
+                // Hash blockchain o referencia interna del proveedor: no se muestra como concepto al cliente.
+                continue
+            } else if isExternalDeposit && lower.hasPrefix("cobro col_") {
+                continue
+            } else {
+                userNotes.append(trimmed)
+            }
+        }
+
+        let joined = userNotes.joined(separator: " · ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !joined.isEmpty { meta.cleanNote = joined }
+        return meta
+    }
+
+    private var depositorName: String? {
+        guard isExternalDeposit else { return nil }
+        if let direct = transaction.payerName?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+            return direct
+        }
+        if let fromDesc = parsedDescriptionMeta.payerName, !fromDesc.isEmpty {
+            return fromDesc
+        }
+        let title = transaction.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.hasPrefix("PIX · ") {
+            let suffix = String(title.dropFirst("PIX · ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !suffix.isEmpty { return suffix }
+        }
+        let genericTitles: Set<String> = [
+            "depósito bre-b",
+            "deposito bre-b",
+            "depósito pix (brasil)",
+            "deposito pix (brasil)",
+            "cobro perú (culqi)",
+            "cobro peru (culqi)",
+            "depósito recibido",
+            "deposito recibido"
+        ]
+        if !title.isEmpty,
+           !title.hasPrefix("Recaudo · "),
+           !genericTitles.contains(title.lowercased()) {
+            return title
+        }
+        return nil
+    }
+
+    private var collectorDisplayName: String? {
+        guard isExternalDeposit, transaction.title.hasPrefix("Recaudo · ") else { return nil }
+        let suffix = String(transaction.title.dropFirst("Recaudo · ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return suffix.isEmpty ? nil : suffix
+    }
+
+    private var depositorDocumentFormatted: String? {
+        guard isExternalDeposit else { return nil }
+        let raw = transaction.payerDocument?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? parsedDescriptionMeta.payerDocument
+        guard let doc = raw, !doc.isEmpty else { return nil }
+        return Self.formatDepositorDocument(doc, isBrazil: isPixBrazilDeposit)
+    }
+
+    private var depositorPaymentId: String? {
+        guard isExternalDeposit else { return nil }
+        if let direct = transaction.endToEndId?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+            return direct
+        }
+        if let fromDesc = parsedDescriptionMeta.endToEndId, !fromDesc.isEmpty {
+            return fromDesc
+        }
+        return nil
+    }
+
+    private var cleanConceptNote: String? {
+        guard let note = parsedDescriptionMeta.cleanNote,
+              !note.isEmpty,
+              note != transaction.subtitle
+        else { return nil }
+        return note
+    }
+
+    nonisolated static func formatDepositorDocument(_ raw: String, isBrazil: Bool) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isBrazil else { return trimmed }
+        let digits = trimmed.filter(\.isNumber)
+        guard digits.count == trimmed.count else { return trimmed }
+        if digits.count == 11 {
+            let p1 = digits.prefix(3)
+            let p2 = digits.dropFirst(3).prefix(3)
+            let p3 = digits.dropFirst(6).prefix(3)
+            let p4 = digits.suffix(2)
+            return "\(p1).\(p2).\(p3)-\(p4)"
+        }
+        if digits.count == 14 {
+            let p1 = digits.prefix(2)
+            let p2 = digits.dropFirst(2).prefix(3)
+            let p3 = digits.dropFirst(5).prefix(3)
+            let p4 = digits.dropFirst(8).prefix(4)
+            let p5 = digits.suffix(2)
+            return "\(p1).\(p2).\(p3)/\(p4)-\(p5)"
+        }
+        return trimmed
+    }
+
     private var statusPalette: (color: Color, icon: String, headline: String, subheadline: String?) {
         let electricBlue = Theme.blueSolid
         let neoOrange = Theme.orangeSolid
@@ -130,7 +283,7 @@ struct CuyPayVoucherCard: View {
         case .deposit:
             if isSavingsSettlement { return "Bolsillo" }
             if isLoanDisbursement { return "Concepto" }
-            return "Origen"
+            return depositorName != nil ? "Depositado por" : "Origen"
         case .conversion:
             return "Conversión"
         case .cardPocket, .cardPurchase:
@@ -156,16 +309,10 @@ struct CuyPayVoucherCard: View {
         case .deposit, .unknown:
             if isSavingsSettlement { return "Ahorro Neo" }
             if isLoanDisbursement { return "Crédito Neo" }
-            let sub = transaction.subtitle ?? ""
-            if transaction.type == .deposit,
-               (transaction.conversion?.fromCurrency == .brl
-                   || transaction.providerRef?.hasPrefix("pix_") == true
-                   || transaction.providerRef?.hasPrefix("pxo_") == true
-                   || transaction.providerRef?.hasPrefix("ia2") == true
-                   || transaction.title.localizedCaseInsensitiveContains("pix")
-                   || sub.localizedCaseInsensitiveContains("pix")) {
+            if isPixBrazilDeposit {
                 return "PIX · Brasil"
             }
+            let sub = transaction.subtitle ?? ""
             if transaction.type == .deposit,
                (transaction.providerRef?.hasPrefix("culqi:") == true
                    || transaction.title.localizedCaseInsensitiveContains("culqi")
@@ -292,13 +439,39 @@ struct CuyPayVoucherCard: View {
             VStack(spacing: 13) {
                 voucherRow(
                     label: counterpartyLabel,
-                    primary: transaction.title,
+                    primary: depositorName ?? transaction.title,
                     secondary: transaction.subtitle
                 )
 
-                if let note = transaction.description?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !note.isEmpty,
-                   note != transaction.subtitle {
+                if let doc = depositorDocumentFormatted {
+                    subtleLine
+                    voucherRow(
+                        label: "Documento",
+                        primary: doc,
+                        secondary: nil,
+                        monospaced: true
+                    )
+                }
+
+                if let paymentId = depositorPaymentId {
+                    subtleLine
+                    VoucherCopyableCodeRow(
+                        label: "ID del pago",
+                        code: paymentId,
+                        isExporting: isExporting
+                    )
+                }
+
+                if let collectorName = collectorDisplayName, depositorName != nil {
+                    subtleLine
+                    voucherRow(
+                        label: "Recaudador",
+                        primary: collectorName,
+                        secondary: nil
+                    )
+                }
+
+                if let note = cleanConceptNote {
                     subtleLine
                     voucherRow(
                         label: "Concepto",
@@ -510,7 +683,12 @@ struct CuyPayVoucherCard: View {
             .frame(height: 1)
     }
 
-    private func voucherRow(label: String, primary: String, secondary: String?) -> some View {
+    private func voucherRow(
+        label: String,
+        primary: String,
+        secondary: String?,
+        monospaced: Bool = false
+    ) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text(verbatim: label)
                 .font(Theme.fixedFont(12.5, weight: .medium))
@@ -520,7 +698,7 @@ struct CuyPayVoucherCard: View {
 
             VStack(alignment: .trailing, spacing: 2) {
                 Text(verbatim: primary)
-                    .font(Theme.fixedFont(13.5, weight: .semibold))
+                    .font(monospaced ? Theme.fixedMono(13, weight: .semibold) : Theme.fixedFont(13.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.trailing)
 
@@ -541,6 +719,54 @@ private struct VoucherDashedLine: Shape {
         p.move(to: CGPoint(x: rect.minX, y: rect.midY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
         return p
+    }
+}
+
+private struct VoucherCopyableCodeRow: View {
+    let label: String
+    let code: String
+    let isExporting: Bool
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(verbatim: label)
+                    .font(Theme.fixedFont(11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.60))
+                Spacer()
+                if !isExporting {
+                    Button {
+                        UIPasteboard.general.string = code
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.snappy) { copied = true }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(2))
+                            withAnimation { copied = false }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(copied ? "Copiado" : "Copiar")
+                                .font(Theme.fixedFont(11, weight: .semibold))
+                        }
+                        .foregroundStyle(copied ? Theme.orangeSolid : Theme.blueSoft)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text(verbatim: code)
+                .font(Theme.fixedMono(11.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(2)
+                .minimumScaleFactor(0.74)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
     }
 }
 
