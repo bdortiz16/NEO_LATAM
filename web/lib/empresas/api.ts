@@ -232,7 +232,8 @@ function refresh(s: WebSession): Promise<boolean> {
 
 async function doRefresh(s: WebSession): Promise<boolean> {
   const current = loadSession();
-  if (current && current.accessToken !== s.accessToken) return true; // otra pestaña/llamada ya renovó
+  if (!current) return false;
+  if (current.accessToken !== s.accessToken) return true; // otra pestaña/llamada ya renovó
   try {
     const res = await fetch(`${apiBase()}/auth/refresh`, {
       method: "POST",
@@ -240,6 +241,8 @@ async function doRefresh(s: WebSession): Promise<boolean> {
       body: JSON.stringify({ refreshToken: s.refreshToken }),
     });
     if (!res.ok) return false;
+    // Si el usuario cerró sesión mientras el refresh estaba en vuelo, no reescribimos el token.
+    if (!loadSession()) return false;
     const j = (await res.json()) as WebSession;
     saveSession(j);
     return true;

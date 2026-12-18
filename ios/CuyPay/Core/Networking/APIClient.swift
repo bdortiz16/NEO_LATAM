@@ -303,7 +303,17 @@ actor APIClient: CuyPayAPI {
     }
 
     func unregisterPushToken() async throws {
-        let _: EmptyResponse = try await send(.delete("/me/push-token"))
+        guard let accessToken = await tokens.accessToken else { return }
+        var mutableRequest = try makeRequest(for: Endpoint<EmptyResponse>.delete("/me/push-token"))
+        mutableRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        mutableRequest.timeoutInterval = 3
+        let request = mutableRequest
+        let session = self.session
+        // Se envía en segundo plano con el token capturado antes de limpiar la sesión local:
+        // así «Salir» es instantáneo y nunca se queda congelado si la red está lenta o sin conexión.
+        Task.detached(priority: .utility) {
+            _ = try? await session.data(for: request)
+        }
     }
 
     // MARK: - KYC

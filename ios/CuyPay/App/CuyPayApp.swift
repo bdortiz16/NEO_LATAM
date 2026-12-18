@@ -80,14 +80,19 @@ struct RootView: View {
                 LoginView()
                     .transition(.opacity)
             case .main:
-                if app.user?.isCollector == true {
-                    CollectorHomeView()
-                        .transition(.opacity)
-                } else if app.user?.isBusiness == true {
-                    BusinessHomeView()
-                        .transition(.opacity)
+                if let user = app.user {
+                    if user.isCollector {
+                        CollectorHomeView()
+                            .transition(.opacity)
+                    } else if user.isBusiness {
+                        BusinessHomeView()
+                            .transition(.opacity)
+                    } else {
+                        HomeView()
+                            .transition(.opacity)
+                    }
                 } else {
-                    HomeView()
+                    SplashView()
                         .transition(.opacity)
                 }
             }

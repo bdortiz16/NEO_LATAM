@@ -586,12 +586,13 @@ struct CollectorHomeView: View {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(10))
                     if Task.isCancelled { break }
-                    if !app.isPrivacyCoverVisible && !app.isLocked {
+                    if app.user?.isCollector == true && !app.isPrivacyCoverVisible && !app.isLocked {
                         await loadCollector(silent: true)
                     }
                 }
             }
             .onChange(of: app.liveRefreshTrigger) { _, _ in
+                guard app.user?.isCollector == true else { return }
                 Task {
                     if let activeId = activeCollection?.id, activeCollection?.status == "pending" {
                         if let updated = try? await app.api.collectorCollection(id: activeId) {

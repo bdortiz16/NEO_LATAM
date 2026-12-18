@@ -326,7 +326,7 @@ struct BusinessHomeView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             switch selectedTab {
             case "beneficiaries":
                 NavigationStack {
@@ -355,12 +355,13 @@ struct BusinessHomeView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(10))
                 if Task.isCancelled { break }
-                if !app.isPrivacyCoverVisible && !app.isLocked {
+                if app.user?.isBusiness == true && !app.isPrivacyCoverVisible && !app.isLocked {
                     await loadAll(silent: true)
                 }
             }
         }
         .onChange(of: app.liveRefreshTrigger) { _, _ in
+            guard app.user?.isBusiness == true else { return }
             Task { await loadAll(silent: true) }
         }
         .sheet(isPresented: $showNotifications) {

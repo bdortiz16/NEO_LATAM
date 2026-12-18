@@ -115,6 +115,8 @@ final class AppModel {
         return [0, 60, 300, 900].contains(Int(val)) ? val : 60
     }
 
+    private var sessionGeneration: Int = 0
+
     init(environment: AppEnvironment, api: any CuyPayAPI, deviceKeys: any DeviceSigning) {
         self.environment = environment
         self.api = api
@@ -123,12 +125,15 @@ final class AppModel {
         let store = WalletStore(api: api)
         self.store = store
         store.onSessionExpired = { [weak self] in
-            guard let self, self.route == .main else { return }
+            guard let self, self.route == .main, !self.isLoggingOut else { return }
+            self.sessionGeneration &+= 1
             self.store.reset()
-            self.user = nil
             self.lastRegisteredPushKey = nil
             withAnimation(.smooth) {
                 self.route = .login
+                self.user = nil
+                self.isLocked = false
+                self.isPrivacyCoverVisible = false
             }
         }
     }
@@ -376,6 +381,7 @@ final class AppModel {
 
     /// Se llama tras login o registro exitoso.
     func didAuthenticate(_ user: User) {
+        sessionGeneration &+= 1
         self.user = user
         self.didExplicitLogout = false
         self.lastRegisteredPushKey = nil
@@ -410,7 +416,10 @@ final class AppModel {
     }
 
     func refreshUser() async {
+        guard route == .main, !isLoggingOut else { return }
+        let gen = sessionGeneration
         if let fresh = try? await api.me() {
+            guard route == .main, !isLoggingOut, sessionGeneration == gen else { return }
             user = fresh
             rememberProfileHint(fresh)
         }
@@ -438,7 +447,11 @@ final class AppModel {
         defer { isAuthenticating = false }
 
         let reason = "Ingresa a \(account.displayName) (\(account.roleLabel))"
-        switch await BiometricAuthenticator.authenticateDeviceOwner(reason: reason) {
+        isBiometricPrompt = true
+        let authResult = await BiometricAuthenticator.authenticateDeviceOwner(reason: reason)
+        isBiometricPrompt = false
+        withAnimation(.easeOut(duration: 0.2)) { isPrivacyCoverVisible = false }
+        switch authResult {
         case .passed:
             break
         case .failed:
@@ -474,22 +487,31 @@ final class AppModel {
         }
     }
 
+    private var isLoggingOut = false
+
     /// Vuelve al selector de cuentas guardadas SIN revocar las sesiones guardadas en el dispositivo.
     /// Sí descarta la sesión ACTIVA local (access token en memoria + refresh token activo del Keychain);
     /// el refresh token de cada cuenta guardada permanece solo en el Keychain (`savedAccounts`).
     func openAccountSwitcher() async {
+        guard !isLoggingOut else { return }
+        isLoggingOut = true
+        defer { isLoggingOut = false }
+        sessionGeneration &+= 1
         if let user { rememberProfileHint(user) }
         didExplicitLogout = true
         lastRegisteredPushKey = nil
-        // Desregistra el push de este dispositivo mientras aún hay access token (best-effort).
+        // Captura el access token y desregistra push en segundo plano sin bloquear la salida.
         try? await api.unregisterPushToken()
         await api.clearLocalSession()
         await refreshSavedAccounts()
         store.reset()
-        user = nil
-        loginError = nil
-        isLocked = false
-        withAnimation(.smooth) { route = .login }
+        withAnimation(.smooth) {
+            route = .login
+            user = nil
+            loginError = nil
+            isLocked = false
+            isPrivacyCoverVisible = false
+        }
     }
 
     func removeSavedAccount(_ account: SavedAccount) async {
@@ -510,35 +532,50 @@ final class AppModel {
     ///   función deliberada de «cuentas guardadas», por lo que NO se revoca en servidor y solo se
     ///   limpia la sesión activa. «Olvidar dispositivo» sí revoca y borra todo.
     func logout() async {
+        guard !isLoggingOut else { return }
+        isLoggingOut = true
+        defer { isLoggingOut = false }
+        sessionGeneration &+= 1
         if let user { rememberProfileHint(user) }
         didExplicitLogout = true
         lastRegisteredPushKey = nil
         // No se revoca en servidor: el re-ingreso con Face ID de «cuentas guardadas» depende del refresh guardado.
         // (La revocación real ocurre en «Olvidar dispositivo».)
-        // Sí se desregistra el push de este dispositivo (best-effort) mientras aún hay access token.
+        // Captura el access token y desregistra push en segundo plano sin bloquear la salida.
         try? await api.unregisterPushToken()
         await api.clearLocalSession()
         await refreshSavedAccounts()
         store.reset()
-        user = nil
-        loginError = nil
-        isLocked = false
-        withAnimation(.smooth) { route = .login }
+        withAnimation(.smooth) {
+            route = .login
+            user = nil
+            loginError = nil
+            isLocked = false
+            isPrivacyCoverVisible = false
+        }
     }
 
     /// Olvida este dispositivo: borra la clave del Secure Enclave y todos los tokens.
     func forgetDevice() async {
+        guard !isLoggingOut else { return }
+        isLoggingOut = true
+        defer { isLoggingOut = false }
+        sessionGeneration &+= 1
         lastRegisteredPushKey = nil
+        try? await api.unregisterPushToken()
         try? await api.logout()
         await api.forgetDevice()
         try? deviceKeys.deleteKey()
         clearProfileHint()
         savedAccounts = []
         store.reset()
-        user = nil
-        loginError = nil
-        isLocked = false
-        withAnimation(.smooth) { route = .onboarding }
+        withAnimation(.smooth) {
+            route = .onboarding
+            user = nil
+            loginError = nil
+            isLocked = false
+            isPrivacyCoverVisible = false
+        }
     }
 
     // MARK: - Ciclo de vida (privacidad + bloqueo + refresco automático)
