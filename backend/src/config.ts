@@ -178,6 +178,7 @@ const EnvSchema = z
     ADMIN_SEED_PASSWORD: z.string().min(12).optional(),
     ADMIN_SEED_TOTP_SECRET: z.string().regex(/^[A-Z2-7]{16,64}$/, 'base32 (A-Z, 2-7), 16-64 caracteres').optional(),
     ADMIN_SEED_NAME: z.string().default('CuyPay Owner'),
+    ADMIN_OWNER_RESET: z.string().optional(), // '1' = restablece credenciales del owner desde ADMIN_SEED_* al arrancar
     CF_ACCESS_TEAM_DOMAIN: z.string().optional(), // p. ej. cuypay.cloudflareaccess.com
     CF_ACCESS_AUD: z.string().optional(),
     ALERT_LARGE_TX_MINOR: z.coerce.number().int().positive().default(1_000_000_000), // COP 10.000.000,00

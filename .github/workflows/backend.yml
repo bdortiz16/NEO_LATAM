@@ -77,6 +77,10 @@ jobs:
           APNS_KEY_ID: ${{ secrets.APNS_KEY_ID }}
           APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID || 'YRFDF3T7CQ' }}
           APNS_PRIVATE_KEY: ${{ secrets.APNS_PRIVATE_KEY }}
+          ADMIN_SEED_EMAIL: ${{ secrets.ADMIN_SEED_EMAIL }}
+          ADMIN_SEED_PASSWORD: ${{ secrets.ADMIN_SEED_PASSWORD }}
+          ADMIN_SEED_TOTP_SECRET: ${{ secrets.ADMIN_SEED_TOTP_SECRET }}
+          ADMIN_OWNER_RESET: ${{ vars.ADMIN_OWNER_RESET }}
           CULQI_BASE_URL: ${{ vars.CULQI_BASE_URL }}
           CULQI_PUBLIC_KEY: ${{ secrets.CULQI_PUBLIC_KEY }}
           CULQI_SECRET_KEY: ${{ secrets.CULQI_SECRET_KEY }}
@@ -154,6 +158,12 @@ jobs:
           fi
           if [ -n "$IA2PAY_WEBHOOK_SECRET" ]; then
             echo "IA2PAY_WEBHOOK_SECRET=$IA2PAY_WEBHOOK_SECRET" >> .env.runtime
+          fi
+          if [ -n "$ADMIN_SEED_EMAIL" ] && [ -n "$ADMIN_SEED_PASSWORD" ] && [ -n "$ADMIN_SEED_TOTP_SECRET" ]; then
+            echo "ADMIN_SEED_EMAIL=$ADMIN_SEED_EMAIL" >> .env.runtime
+            echo "ADMIN_SEED_PASSWORD=$ADMIN_SEED_PASSWORD" >> .env.runtime
+            echo "ADMIN_SEED_TOTP_SECRET=$ADMIN_SEED_TOTP_SECRET" >> .env.runtime
+            if [ "$ADMIN_OWNER_RESET" = "1" ]; then echo "ADMIN_OWNER_RESET=1" >> .env.runtime; fi
           fi
           if [ -n "$APNS_KEY_ID" ] && [ -n "$APNS_PRIVATE_KEY" ]; then
             echo "APNS_KEY_ID=$APNS_KEY_ID" >> .env.runtime

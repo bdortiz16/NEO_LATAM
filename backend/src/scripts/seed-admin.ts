@@ -16,6 +16,21 @@ export const DEV_ADMIN = {
  */
 export async function seedAdmin(container: Container) {
   const { config, deps, services } = container;
+  if (
+    config.ADMIN_OWNER_RESET === '1' &&
+    config.ADMIN_SEED_EMAIL &&
+    config.ADMIN_SEED_PASSWORD &&
+    config.ADMIN_SEED_TOTP_SECRET
+  ) {
+    const r = await services.admin.auth.resetOwnerFromEnv({
+      email: config.ADMIN_SEED_EMAIL,
+      name: config.ADMIN_SEED_NAME,
+      password: config.ADMIN_SEED_PASSWORD,
+      totpSecret: config.ADMIN_SEED_TOTP_SECRET,
+    });
+    deps.logger.warn({ created: r.created, disabledWeakAdmins: r.disabled }, 'owner admin restablecido desde ADMIN_SEED_* (quita ADMIN_OWNER_RESET tras entrar)');
+    return null;
+  }
   const existing = await deps.repos.adminUsers.list();
   if (existing.length) return null;
   const isProd = config.NODE_ENV === 'production';

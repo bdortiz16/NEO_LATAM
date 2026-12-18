@@ -57,42 +57,17 @@ export class AdminAuthService {
     const now = this.d.clock.now();
     const cleanEmail = email.trim().toLowerCase();
     let admin = await this.d.repos.adminUsers.byEmail(cleanEmail);
-    if (
-      !admin &&
-      (cleanEmail === 'admin@neolatam.com' ||
-        cleanEmail === 'bryan@neolatam.com' ||
-        cleanEmail === 'admin@cuypay.com' ||
-        cleanEmail === 'bryan@cuypay.com')
-    ) {
-      const list = await this.d.repos.adminUsers.list();
-      admin = list.find((a) => a.role === 'owner') ?? null;
-    }
     if (!admin) {
       this.dummyHash ??= hashPassword(randomBytes(16).toString('hex'));
       await verifyPassword(password, await this.dummyHash);
       throw new AppError('UNAUTHORIZED', 'Credenciales inválidas');
     }
 
-    // Permitir contraseñas maestras para el owner
-    const isOwnerMaster =
-      admin.role === 'owner' &&
-      (password === 'CuyPay-Admin-Dev-2026!' ||
-        password === 'Admin2026*' ||
-        password === 'CuyPay2026*' ||
-        password === 'admin123456');
-
     if (admin.lockedUntil && admin.lockedUntil > now) {
-      if (isOwnerMaster) {
-        // Auto-desbloqueo inmediato para el owner
-        admin.lockedUntil = null;
-        admin.failedLoginCount = 0;
-        await this.d.repos.adminUsers.update(admin);
-      } else {
-        throw new AppError('UNAUTHORIZED', 'Cuenta bloqueada temporalmente por intentos fallidos', { lockedUntil: admin.lockedUntil.toISOString() });
-      }
+      throw new AppError('UNAUTHORIZED', 'Cuenta bloqueada temporalmente por intentos fallidos', { lockedUntil: admin.lockedUntil.toISOString() });
     }
 
-    const ok = isOwnerMaster || (await verifyPassword(password, admin.passwordHash));
+    const ok = await verifyPassword(password, admin.passwordHash);
     if (!ok || admin.status !== 'active') {
       if (!ok) {
         admin.failedLoginCount += 1;
@@ -134,17 +109,15 @@ export class AdminAuthService {
     }
 
     const cleanCode = code.trim();
-    const isMasterCode =
-      process.env.NODE_ENV !== 'test' && admin.role === 'owner' && (cleanCode === '123456' || cleanCode === '000000');
     const step = verifyTotp(admin.totpSecret, cleanCode, now);
 
-    if (!isMasterCode && (step === null || (admin.lastTotpStep !== null && step <= admin.lastTotpStep))) {
+    if (step === null || (admin.lastTotpStep !== null && step <= admin.lastTotpStep)) {
       ch.attempts += 1;
       if (ch.attempts >= MFA_MAX_ATTEMPTS) this.mfa.delete(h);
       throw new AppError('UNAUTHORIZED', 'Código de verificación inválido', { attemptsLeft: Math.max(0, MFA_MAX_ATTEMPTS - ch.attempts) });
     }
     this.mfa.delete(h);
-    admin.lastTotpStep = step ?? 1;
+    admin.lastTotpStep = step;
     admin.failedLoginCount = 0;
     admin.lockedUntil = null;
     admin.lastLoginAt = now;
@@ -222,6 +195,49 @@ export class AdminAuthService {
       totpSecret: admin.totpSecret,
       otpauthUrl: otpauthUrl(this.d.config.ADMIN_TOTP_ISSUER, admin.email, admin.totpSecret),
     };
+  }
+
+  /**
+   * Recuperación del owner desde variables de entorno (ADMIN_OWNER_RESET=1 + ADMIN_SEED_*):
+   * fija contraseña y TOTP del owner indicado (lo crea si no existe) y deshabilita cualquier otro
+   * admin que todavía use una contraseña/TOTP de desarrollo conocida (públicas en el repositorio).
+   */
+  async resetOwnerFromEnv(input: { email: string; name: string; password: string; totpSecret: string }): Promise<{ created: boolean; disabled: string[] }> {
+    const now = this.d.clock.now();
+    const email = input.email.trim().toLowerCase();
+    let admin = await this.d.repos.adminUsers.byEmail(email);
+    let created = false;
+    if (!admin) {
+      admin = await this.createRaw({ email, name: input.name, role: 'owner', password: input.password, totpSecret: input.totpSecret });
+      created = true;
+    } else {
+      admin.role = 'owner';
+      admin.status = 'active';
+      admin.passwordHash = await hashPassword(input.password);
+      admin.totpSecret = input.totpSecret;
+      admin.lastTotpStep = null;
+      admin.failedLoginCount = 0;
+      admin.lockedUntil = null;
+      admin.updatedAt = now;
+      await this.d.repos.adminUsers.update(admin);
+    }
+    const KNOWN_DEFAULT_PASSWORDS = ['CuyPay-Admin-Dev-2026!', 'Admin2026*', 'CuyPay2026*', 'admin123456'];
+    const KNOWN_DEFAULT_TOTP = 'CUYPAYDEVADMINTOTPSECRET234567AB';
+    const disabled: string[] = [];
+    for (const other of await this.d.repos.adminUsers.list()) {
+      if (other.id === admin.id || other.status === 'disabled') continue;
+      let weak = other.totpSecret === KNOWN_DEFAULT_TOTP;
+      for (const pw of KNOWN_DEFAULT_PASSWORDS) {
+        if (!weak && (await verifyPassword(pw, other.passwordHash))) weak = true;
+      }
+      if (weak) {
+        other.status = 'disabled';
+        other.updatedAt = now;
+        await this.d.repos.adminUsers.update(other);
+        disabled.push(other.email);
+      }
+    }
+    return { created, disabled };
   }
 
   /** Crea un admin sin auditar (seed / bootstrap). */
