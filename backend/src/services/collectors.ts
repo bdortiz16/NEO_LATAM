@@ -1467,6 +1467,81 @@ export class CollectorService {
     });
   }
 
+  /** Ficha completa de un recaudador para el back-office: perfil, KYC, empresa, límites, cobros, dispositivos y auditoría. */
+  async adminGetCollector(collectorUserId: string) {
+    const u = await this.d.repos.users.byId(collectorUserId);
+    if (!u || u.accountType !== 'collector' || !u.collector) throw new AppError('NOT_FOUND', 'Recaudador no encontrado');
+    const me = this.presentCollectorMe(u);
+    const summary = (await this.adminListCollectors()).find((c) => c.userId === u.id)!;
+
+    const mine = [...this.collections.values()].filter((c) => c.collectorUserId === u.id);
+    const byStatus: Record<string, { count: number; copMinor: number }> = {};
+    for (const c of mine) {
+      const k = (byStatus[c.status] ??= { count: 0, copMinor: 0 });
+      k.count += 1;
+      k.copMinor += Number(c.copAmountMinor);
+    }
+    mine.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    const devices = (await this.d.repos.devices.listByUser(u.id)).map((dev) => ({
+      id: dev.id,
+      name: dev.name,
+      createdAt: dev.createdAt.toISOString(),
+      lastUsedAt: dev.lastUsedAt ? dev.lastUsedAt.toISOString() : null,
+      revokedAt: dev.revokedAt ? dev.revokedAt.toISOString() : null,
+      pushRegistered: Boolean(dev.pushToken),
+      pushEnvironment: dev.pushEnvironment ?? null,
+    }));
+
+    const audit = (await this.d.repos.audit.list())
+      .filter((e) => e.targetId === u.id)
+      .slice(0, 40)
+      .map((e) => ({
+        at: e.at.toISOString(),
+        action: e.action,
+        actor: e.actor.email,
+        reason: e.reason,
+      }));
+
+    return {
+      ...summary,
+      profile: {
+        firstName: u.firstName,
+        lastName: u.lastName,
+        language: me.language,
+        emailVerified: me.emailVerified,
+        birthDate: me.birthDate,
+        taxIdMasked: me.taxIdMasked,
+        needsTaxId: me.needsTaxId,
+        addressLine: me.addressLine,
+        companyLegalName: me.companyLegalName,
+        companyTradeName: me.companyTradeName,
+        occupation: me.occupation,
+        sourceOfFunds: me.sourceOfFunds,
+        monthlyIncomeRange: me.monthlyIncomeRange,
+        isPep: me.isPep,
+        isUsPerson: me.isUsPerson,
+        beneficialOwnersCount: me.beneficialOwnersCount,
+        questionnaireCompleted: me.questionnaireCompleted,
+      },
+      kyc: {
+        status: me.kycStatus,
+        sumsubStatus: me.sumsubStatus,
+        identityStarted: me.identityStarted,
+        foxbitSubMemberSn: me.foxbitSubMemberSn,
+        foxbitKycLevel: me.foxbitKycLevel,
+        foxbitSyncedAt: me.foxbitSyncedAt,
+        foxbitEnvironment: me.foxbitEnvironment,
+      },
+      linkedAt: me.linkedAt,
+      collectionProvider: me.providers,
+      totals: byStatus,
+      collections: mine.slice(0, 50).map((c) => this.presentCollection(c)),
+      devices,
+      audit,
+    };
+  }
+
   /** Últimos cobros de todos los recaudadores (más recientes primero). */
   adminListCollections(limit = 200, status?: string) {
     const rows = [...this.collections.values()]

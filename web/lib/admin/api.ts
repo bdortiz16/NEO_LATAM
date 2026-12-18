@@ -29,6 +29,7 @@ import type {
   FxConfig,
   PixRouting,
   AdminCollector,
+  AdminCollectorDetail,
   AdminCollectorCollection,
   PixRoutingPatch,
   FxConfigInput,
@@ -118,6 +119,7 @@ export interface AdminApi {
   checkProvider(id: string): Promise<ProviderStatus>;
   pixRouting(): Promise<PixRouting>;
   collectors(): Promise<{ items: AdminCollector[] }>;
+  collector(id: string): Promise<AdminCollectorDetail>;
   collectorCollections(status?: string): Promise<{ items: AdminCollectorCollection[] }>;
   setCollectorBlocked(id: string, blocked: boolean, reason: string): Promise<AdminCollector>;
   updatePixRouting(patch: PixRoutingPatch, reason: string): Promise<PixRouting>;
@@ -320,6 +322,7 @@ export function createHttpApi(baseUrl: string): AdminApi {
     checkProvider: (id) => req("POST", `/admin/providers/${encodeURIComponent(id)}/check`),
     pixRouting: () => req("GET", "/admin/providers/pix-routing"),
     collectors: () => req("GET", "/admin/collectors"),
+    collector: (id) => req("GET", `/admin/collectors/${encodeURIComponent(id)}`),
     collectorCollections: (status) => req("GET", `/admin/collector-collections${qs({ status, limit: 300 })}`),
     setCollectorBlocked: (id, blocked, reason) =>
       req("PATCH", `/admin/collectors/${encodeURIComponent(id)}/block`, { blocked, reason }),

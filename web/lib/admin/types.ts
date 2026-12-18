@@ -858,3 +858,47 @@ export interface AdminCollectorCollection {
   failureReason: string | null;
   createdAt: string;
 }
+
+export interface AdminCollectorDetail extends AdminCollector {
+  linkedAt: string | null;
+  profile: {
+    firstName: string;
+    lastName: string;
+    language: string;
+    emailVerified: boolean;
+    birthDate: string | null;
+    taxIdMasked: string | null;
+    needsTaxId: boolean;
+    addressLine: string | null;
+    companyLegalName: string | null;
+    companyTradeName: string | null;
+    occupation: string | null;
+    sourceOfFunds: string | null;
+    monthlyIncomeRange: string | null;
+    isPep: boolean | null;
+    isUsPerson: boolean | null;
+    beneficialOwnersCount: number;
+    questionnaireCompleted: boolean;
+  };
+  kyc: {
+    status: string;
+    sumsubStatus: string;
+    identityStarted: boolean;
+    foxbitSubMemberSn: string | null;
+    foxbitKycLevel: string | null;
+    foxbitSyncedAt: string | null;
+    foxbitEnvironment: string | null;
+  };
+  totals: Record<string, { count: number; copMinor: number }>;
+  collections: AdminCollectorCollection[];
+  devices: Array<{
+    id: string;
+    name: string;
+    createdAt: string;
+    lastUsedAt: string | null;
+    revokedAt: string | null;
+    pushRegistered: boolean;
+    pushEnvironment: string | null;
+  }>;
+  audit: Array<{ at: string; action: string; actor: string; reason: string | null }>;
+}

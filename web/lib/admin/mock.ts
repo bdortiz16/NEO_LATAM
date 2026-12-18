@@ -40,6 +40,7 @@ import type {
   TimelineEvent,
   TreasurySnapshot,
   AdminCollector,
+  AdminCollectorDetail,
   AdminCollectorCollection,
 } from "./types";
 import { ApiError } from "./types";
@@ -1726,6 +1727,48 @@ export function createMockApi(): AdminApi {
       await latency();
       requireAuth();
       return { items: clone(mockCollectors()) };
+    },
+    async collector(id: string): Promise<AdminCollectorDetail> {
+      await latency();
+      requireAuth();
+      const c = mockCollectors().find((x) => x.userId === id);
+      if (!c) throw new ApiError(404, "NOT_FOUND", "Recaudador no encontrado");
+      const mine = mockCollectorCollections().filter((x) => x.collectorUserId === id);
+      const totals: AdminCollectorDetail["totals"] = {};
+      for (const m of mine) {
+        const t = (totals[m.status] ??= { count: 0, copMinor: 0 });
+        t.count += 1;
+        t.copMinor += m.copAmountMinor;
+      }
+      const [first, ...rest] = c.name.split(" ");
+      return clone({
+        ...c,
+        linkedAt: c.approvedAt,
+        profile: {
+          firstName: first,
+          lastName: rest.join(" "),
+          language: "pt",
+          emailVerified: true,
+          birthDate: "1990-04-12",
+          taxIdMasked: "***.***.***-12",
+          needsTaxId: false,
+          addressLine: "Av. Paulista 1000, São Paulo, SP",
+          companyLegalName: c.entityType === "company" ? c.name : null,
+          companyTradeName: null,
+          occupation: "Comerciante",
+          sourceOfFunds: "Ventas",
+          monthlyIncomeRange: "R$ 5.000 – 10.000",
+          isPep: false,
+          isUsPerson: false,
+          beneficialOwnersCount: 0,
+          questionnaireCompleted: true,
+        },
+        kyc: { status: c.kycStatus, sumsubStatus: c.kycStatus, identityStarted: true, foxbitSubMemberSn: null, foxbitKycLevel: null, foxbitSyncedAt: null, foxbitEnvironment: "production" },
+        totals,
+        collections: mine,
+        devices: [{ id: "dev_1", name: "iPhone de " + first, createdAt: c.createdAt, lastUsedAt: new Date().toISOString(), revokedAt: null, pushRegistered: true, pushEnvironment: "production" }],
+        audit: [{ at: c.approvedAt ?? c.createdAt, action: "collector.approved", actor: "empresa", reason: "Empresa aprobó recaudador" }],
+      });
     },
     async collectorCollections(status?: string) {
       await latency();

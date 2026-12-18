@@ -379,6 +379,10 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
     );
     return { items: services.collectors.adminListCollections(q.limit ?? 200, q.status || undefined) };
   });
+  app.get('/admin/collectors/:id', guard('dashboard:read'), async (req) => {
+    const { id } = parse(IdParam, req.params);
+    return services.collectors.adminGetCollector(id);
+  });
   app.patch('/admin/collectors/:id/block', guard('customers:freeze'), async (req) => {
     const { id } = parse(IdParam, req.params);
     const b = parse(z.object({ blocked: z.boolean(), reason: Reason }), req.body);
