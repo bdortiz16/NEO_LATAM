@@ -19,7 +19,7 @@
     "@fastify/cors": "^11.4.1",
     "@fastify/helmet": "^13.2.0",
     "@fastify/rate-limit": "^11.2.2",
-    "fastify": "^5.12.8",
+    "fastify": "^5.12.9",
     "jose": "^6.2.15",
     "jsonwebtoken": "^9.0.3",
     "node-rsa": "^2.0.0",
