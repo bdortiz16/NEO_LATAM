@@ -17,7 +17,7 @@
   "dependencies": {
     "@coinsenda/sdk": "file:vendor/coinsenda-sdk-1.9.0.tgz",
     "@fastify/cors": "^11.4.1",
-    "@fastify/helmet": "^13.2.0",
+    "@fastify/helmet": "^13.2.1",
     "@fastify/rate-limit": "^11.2.2",
     "fastify": "^5.12.8",
     "jose": "^6.2.15",
