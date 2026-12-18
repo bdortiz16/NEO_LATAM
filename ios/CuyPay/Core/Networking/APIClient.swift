@@ -809,6 +809,10 @@ actor APIClient: CuyPayAPI {
         try await send(try .post("/business/key", body: request))
     }
 
+    func deleteBusinessKey() async throws {
+        let _: RawJSON = try await send(.delete("/business/key"))
+    }
+
     func startBusinessBrebSendOtp() async throws -> BusinessBrebOtpChallenge {
         try await send(.post("/business/transfers/otp"))
     }

@@ -11,6 +11,8 @@ struct BusinessMainBrebReceiveView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var copied = false
+    @State private var confirmDelete = false
+    @State private var isDeleting = false
 
     // Crear llave
     @State private var newKind = "document"
@@ -76,6 +78,16 @@ struct BusinessMainBrebReceiveView: View {
         .navigationTitle("Cuenta Bre-B")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        .confirmationDialog(
+            "¿Eliminar tu llave Bre-B?",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Eliminar llave", role: .destructive) { Task { await deleteKey() } }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Tus clientes dejarán de poder pagarte con esta llave y su QR. Podrás crear una nueva cuando quieras.")
+        }
     }
 
     // MARK: Tarjetas
@@ -158,6 +170,21 @@ struct BusinessMainBrebReceiveView: View {
                         .background(Theme.blueSolid, in: Capsule())
                 }
             }
+
+            Button(role: .destructive) {
+                confirmDelete = true
+            } label: {
+                HStack(spacing: 6) {
+                    if isDeleting { ProgressView().controlSize(.small) } else { Image(systemName: "trash") }
+                    Text("Eliminar llave Bre-B")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.red)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+            .buttonStyle(.plain)
+            .disabled(isDeleting)
         }
         .padding(22)
         .frame(maxWidth: .infinity)
@@ -248,6 +275,20 @@ struct BusinessMainBrebReceiveView: View {
             key = try await app.api.createBusinessKey(
                 CreateBusinessKeyRequest(kind: newKind, value: newValue.trimmingCharacters(in: .whitespacesAndNewlines))
             )
+            await load()
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    private func deleteKey() async {
+        isDeleting = true
+        errorMessage = nil
+        defer { isDeleting = false }
+        do {
+            try await app.api.deleteBusinessKey()
+            key = nil
+            qrImage = nil
             await load()
         } catch {
             errorMessage = error.userMessage

@@ -185,6 +185,7 @@ protocol CuyPayAPI: Sendable {
     func resolveBusinessBrebTarget(value: String) async throws -> BusinessBrebTarget
     func businessQrs() async throws -> BusinessQrsResponse
     func createBusinessKey(_ request: CreateBusinessKeyRequest) async throws -> BusinessKeyDTO
+    func deleteBusinessKey() async throws
     func startBusinessBrebSendOtp() async throws -> BusinessBrebOtpChallenge
     func sendBusinessBreb(_ request: BusinessBrebSendRequest) async throws -> BusinessBrebSendResult
     func businessAccounts() async throws -> BusinessAccountsResponse
@@ -260,6 +261,7 @@ extension CuyPayAPI {
     func createBusinessDispersion(_ request: BusinessDispersionRequest) async throws -> BusinessDispersionItem { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func businessQrs() async throws -> BusinessQrsResponse { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func createBusinessKey(_ request: CreateBusinessKeyRequest) async throws -> BusinessKeyDTO { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
+    func deleteBusinessKey() async throws { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func resolveBusinessBrebTarget(value: String) async throws -> BusinessBrebTarget { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func startBusinessBrebSendOtp() async throws -> BusinessBrebOtpChallenge { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
     func sendBusinessBreb(_ request: BusinessBrebSendRequest) async throws -> BusinessBrebSendResult { throw APIError.server(status: 501, code: .providerError, message: "No disponible en modo demo", limit: nil) }
