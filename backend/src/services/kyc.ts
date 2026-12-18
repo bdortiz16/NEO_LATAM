@@ -21,7 +21,12 @@ export class KycService {
   constructor(private readonly d: ServiceDeps) {}
 
   get webhookSecret(): string {
-    return this.d.config.SUMSUB_WEBHOOK_SECRET ?? DEV_SUMSUB_WEBHOOK_SECRET;
+    if (this.d.config.SUMSUB_WEBHOOK_SECRET) return this.d.config.SUMSUB_WEBHOOK_SECRET;
+    // Sin secreto configurado en producción NO se acepta ningún webhook (el secreto de desarrollo es público).
+    if (this.d.config.NODE_ENV === 'production') {
+      throw new AppError('UNAUTHORIZED', 'Webhook de KYC no configurado');
+    }
+    return DEV_SUMSUB_WEBHOOK_SECRET;
   }
 
   private async getOrCreateApplicant(user: User): Promise<KycApplicant> {

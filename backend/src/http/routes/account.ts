@@ -1,3 +1,4 @@
+import { autoApproveKyc } from '../../lib/flags.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Container } from '../../container.js';
@@ -60,7 +61,7 @@ export function registerAccountRoutes(app: FastifyInstance, { deps, services }: 
   app.get('/me', auth, async (req) => {
     let user = await h.currentUser(req);
     if (user.accountType !== 'collector') {
-      if (process.env.AUTO_APPROVE_KYC === 'true' && user.kycStatus !== 'approved') {
+      if (autoApproveKyc() && user.kycStatus !== 'approved') {
         await services.kyc.applyStatus(user, 'approved', { applicantId: null, reviewAnswer: 'GREEN', rejectLabels: [], rejectType: null });
       } else if (user.kycStatus !== 'approved') {
         await services.kyc.reconcileFromProvider(user);

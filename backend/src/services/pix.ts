@@ -368,11 +368,13 @@ export class PixService {
     if (!Number.isInteger(input.amountBrlMinor) || input.amountBrlMinor < 500) {
       throw new AppError('VALIDATION_ERROR', 'El monto mínimo para recibir por PIX es R$ 5,00.', { field: 'amountBrlMinor' });
     }
-    const idem = input.idempotencyKey?.trim() || `neo_pix_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    let idem = input.idempotencyKey?.trim() || `neo_pix_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const existing = await this.d.repos.pixOrders.byIdempotencyKey(idem);
     if (existing && existing.userId === user.id) {
       return this.presentOrder(existing);
     }
+    // Clave ya usada por OTRO usuario: no se reenvía al proveedor (devolvería su orden); se genera una nueva.
+    if (existing) idem = `neo_pix_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
     const amountBrl = BigInt(input.amountBrlMinor);
     const quote = await this.quoteBrlToCop(amountBrl);

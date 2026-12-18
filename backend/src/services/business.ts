@@ -19,7 +19,8 @@ import { AppError } from '../lib/errors.js';
 import type { AuthService, AuthSessionResult } from './auth.js';
 import type { AdminContext, AuditService } from './admin/audit.js';
 import type { DepositService } from './deposits.js';
-import type { ServiceDeps } from './deps.js';
+import { KeyedMutex, type ServiceDeps } from './deps.js';
+import { assertNotFrozen } from './runtime-config.js';
 import type { LedgerService } from './ledger.js';
 
 const sha256Hex = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -118,6 +119,7 @@ export class BusinessService {
     private readonly ledger: LedgerService,
     private readonly deposits: DepositService,
     private readonly audit: AuditService,
+    private readonly mutex: KeyedMutex = new KeyedMutex(),
   ) {}
 
   // ───────────── Registro e ingreso ─────────────
@@ -1362,6 +1364,25 @@ export class BusinessService {
     if (!this.effectiveFeatures(user).sendBreb) {
       throw new AppError('FORBIDDEN', 'Los envíos por Bre-B no están habilitados para tu empresa.');
     }
+    await assertNotFrozen(this.d, user.id);
+    // Serializa por empresa: saldo + OTP + retención son check-then-act (sin esto, N requests simultáneas sobregiran).
+    return this.mutex.run(`biz_breb:${user.id}`, () => this.sendBrebLocked(user, input));
+  }
+
+  private async sendBrebLocked(
+    user: User & { business: NonNullable<User['business']> },
+    input: {
+      targetKey: string;
+      targetId?: string | null;
+      holderName: string;
+      amountMinor: bigint;
+      description?: string;
+      sourceAccountId?: string | null;
+      otpId: string;
+      code: string;
+      idempotencyKey?: string;
+    },
+  ) {
     if (!this.d.mono) throw new AppError('PROVIDER_ERROR', 'Envíos Bre-B no disponibles.', { provider: 'mono' });
     if (input.amountMinor < 100_00n) {
       throw new AppError('VALIDATION_ERROR', 'El monto mínimo de envío es $100 COP.');

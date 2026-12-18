@@ -53,6 +53,20 @@ export interface RouteHelpers {
   authRateLimit: { rateLimit: { max: number; timeWindow: number } };
 }
 
+/** Hostname exacto (o subdominio real) de las marcas; `evilneolatam.com` o `localhost.evil.com` NO pasan. */
+function isBrandHost(origin: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(origin);
+  } catch {
+    return false;
+  }
+  const h = u.hostname.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1') return true;
+  if (u.protocol !== 'https:') return false;
+  return ['neolatam.com', 'cuypay.com'].some((d) => h === d || h.endsWith(`.${d}`));
+}
+
 export async function buildApp(container: Container): Promise<FastifyInstance> {
   const { config, deps, services } = container;
   const app = Fastify({
@@ -90,10 +104,7 @@ export async function buildApp(container: Container): Promise<FastifyInstance> {
         const isWildcard = config.corsOrigins.includes('*') || config.adminOrigins.includes('*');
         const isBrandOrigin =
           !!origin &&
-          (origin.endsWith('neolatam.com') ||
-            origin.endsWith('cuypay.com') ||
-            origin.includes('localhost') ||
-            origin.includes('127.0.0.1'));
+          isBrandHost(origin);
         const allowed =
           isWildcard ||
           isBrandOrigin ||

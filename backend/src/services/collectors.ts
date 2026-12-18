@@ -25,7 +25,7 @@ import type { AdminContext, AuditService } from './admin/audit.js';
 import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { LedgerService } from './ledger.js';
 import type { PushNotificationService } from './push.js';
-import { getFxSettings, getPixRouting, resolvePixProvider, type PixProviderId } from './runtime-config.js';
+import { assertNotFrozen, getFxSettings, getPixRouting, resolvePixProvider, type PixProviderId } from './runtime-config.js';
 import { isIa2PayOrderPaid, normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -2393,14 +2393,19 @@ export class CollectorService {
     const now = this.d.clock.now();
     const idemKey = input.idempotencyKey?.trim() || `disp_${businessUser.id}_${now.getTime()}_${randomBytes(4).toString('hex')}`;
     const composite = `${businessUser.id}:${idemKey}`;
-    const existingId = this.dispersionByIdempotency.get(composite);
-    if (existingId) {
-      const existing = this.dispersions.get(existingId);
-      if (existing) return existing;
+    if (businessUser.business.status !== 'approved') {
+      throw new AppError('FORBIDDEN', 'Tu empresa no está habilitada para dispersar.');
     }
+    await assertNotFrozen(this.d, businessUser.id);
 
     const recaudoOwnerId = `${businessUser.id}:recaudo`;
     return this.mutex.run(`biz_disp:${businessUser.id}`, async () => {
+      // La idempotencia se consulta DENTRO del mutex: dos requests simultáneas con la misma clave no dispersan dos veces.
+      const existingId = this.dispersionByIdempotency.get(composite);
+      if (existingId) {
+        const existing = this.dispersions.get(existingId);
+        if (existing) return existing;
+      }
       const wallet = await this.ledger.wallet(recaudoOwnerId, 'COP');
       if (wallet.availableMinor < amountMinor) {
         throw new AppError('INSUFFICIENT_FUNDS', 'Saldo disponible insuficiente en el bolsillo Recaudo LATAM para realizar esta dispersión');

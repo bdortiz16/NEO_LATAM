@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { JWTVerifyGetKey } from 'jose';
 import { pino, type Logger } from 'pino';
 import type { AppConfig } from './config.js';
@@ -233,7 +234,12 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
             environment: config.FOXBIT_ENVIRONMENT,
             logger,
           })
-        : new MockFoxbitGateway(clock, config.FOXBIT_WEBHOOK_SECRET ?? 'foxbit-mock-webhook-secret');
+        : new MockFoxbitGateway(
+            clock,
+            config.FOXBIT_WEBHOOK_SECRET ??
+              // En producción el mock no debe tener un secreto público conocido (webhooks forjables).
+              (config.NODE_ENV === 'production' ? randomBytes(32).toString('hex') : 'foxbit-mock-webhook-secret'),
+          );
 
   const copDispersor: CopDispersorProvider = o.copDispersor ?? new UnconfiguredCopDispersorProvider();
 
@@ -301,7 +307,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
 
   const deposits = new DepositService(deps, ledger, limits, mutex);
   const authService = new AuthService(deps);
-  const business = new BusinessService(deps, authService, ledger, deposits, audit);
+  const business = new BusinessService(deps, authService, ledger, deposits, audit, mutex);
   const collectors = new CollectorService(deps, authService, audit, ledger, push, mutex);
   const transfers = new TransferService(deps, ledger, limits, beneficiaries, idempotency, mutex);
   transfers.onCollectionEvent = (evt) => business.handleCollectionWebhook(evt);

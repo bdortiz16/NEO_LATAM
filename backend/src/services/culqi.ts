@@ -183,11 +183,13 @@ export class CulqiService {
       throw new AppError('VALIDATION_ERROR', 'El monto debe estar entre S/ 6,00 y S/ 5.000,00 PEN.');
     }
 
-    const idem = (input.idempotencyKey?.trim() || `neo_pe_${randomUUID().replace(/-/g, '').slice(0, 16)}`).slice(0, 64);
+    let idem = (input.idempotencyKey?.trim() || `neo_pe_${randomUUID().replace(/-/g, '').slice(0, 16)}`).slice(0, 64);
     const existing = await this.d.repos.culqiOrders.byIdempotencyKey(idem);
     if (existing && existing.userId === user.id) {
       return this.presentOrder(existing);
     }
+    // Clave ya usada por OTRO usuario: se genera una nueva (no mezclar órdenes entre usuarios).
+    if (existing) idem = `neo_pe_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
     const now = this.d.clock.now();
     const id = newId('cul', now);

@@ -1,3 +1,4 @@
+import { autoApproveKyc } from '../lib/flags.js';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import type { Device, Otp, OtpChannel, SecurityTicket, User } from '../domain/types.js';
@@ -295,8 +296,8 @@ export class AuthService {
         firstName: cleanFirst,
         lastName: cleanLast,
         country: 'CO',
-        kycStatus: process.env.AUTO_APPROVE_KYC === 'true' ? 'approved' : 'not_started',
-        tier: process.env.AUTO_APPROVE_KYC === 'true' ? 'full' : 'basic',
+        kycStatus: autoApproveKyc() ? 'approved' : 'not_started',
+        tier: autoApproveKyc() ? 'full' : 'basic',
         passwordHash: input.password ? this.hashPassword(userId, input.password) : undefined,
         phoneVerifiedAt: now,
         emailVerifiedAt: null,
