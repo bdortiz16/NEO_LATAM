@@ -665,6 +665,8 @@ private struct NewSavingsBlockSheet: View {
     }
 
     private func createBlock() async {
+        // Evita doble bloqueo por doble toque (el backend no soporta idempotency key aquí).
+        guard !isSubmitting else { return }
         isSubmitting = true
         errorMessage = nil
         do {

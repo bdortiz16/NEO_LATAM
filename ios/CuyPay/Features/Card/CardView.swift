@@ -1,6 +1,7 @@
 import SwiftUI
 import PassKit
 import UIKit
+import UniformTypeIdentifiers
 
 /// Vista limpia y minimalista de Mi Tarjeta CuyPay (Visa virtual en COP con bolsillo independiente sin costo).
 /// Separa la tarjeta hero sin recortes, su bolsillo conectado a Bre-B, acciones rápidas,
@@ -1512,7 +1513,14 @@ struct CardView: View {
     }
 
     private func copyToPasteboard(_ value: String, id: String) {
-        UIPasteboard.general.string = value
+        // Datos sensibles: solo local (sin Handoff/Portapapeles universal) y expira en 60 s.
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: value]],
+            options: [
+                .localOnly: true,
+                .expirationDate: Date().addingTimeInterval(60),
+            ]
+        )
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.easeInOut(duration: 0.18)) {
             copiedField = id

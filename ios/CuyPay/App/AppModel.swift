@@ -120,6 +120,8 @@ final class AppModel {
         self.store = store
         store.onSessionExpired = { [weak self] in
             guard let self, self.route == .main else { return }
+            self.store.reset()
+            self.user = nil
             withAnimation(.smooth) {
                 self.route = .login
             }
@@ -392,17 +394,15 @@ final class AppModel {
         loginError = nil
         defer { isAuthenticating = false }
 
-        let context = LAContext()
-        var authError: NSError?
         let reason = "Ingresa a \(account.displayName) (\(account.roleLabel))"
-        let passed: Bool
-        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) {
-            passed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
-        } else {
-            passed = true
-        }
-        guard passed else {
+        switch await BiometricAuthenticator.authenticateDeviceOwner(reason: reason) {
+        case .passed:
+            break
+        case .failed:
             loginError = "Autenticación con Face ID cancelada."
+            return
+        case .unavailable:
+            loginError = BiometricAuthenticator.passcodeRequiredMessage
             return
         }
 
@@ -431,10 +431,13 @@ final class AppModel {
         }
     }
 
-    /// Vuelve al selector de cuentas guardadas SIN revocar las sesiones activas en el dispositivo.
+    /// Vuelve al selector de cuentas guardadas SIN revocar las sesiones guardadas en el dispositivo.
+    /// Sí descarta la sesión ACTIVA local (access token en memoria + refresh token activo del Keychain);
+    /// el refresh token de cada cuenta guardada permanece solo en el Keychain (`savedAccounts`).
     func openAccountSwitcher() async {
         if let user { rememberProfileHint(user) }
         didExplicitLogout = true
+        await api.clearLocalSession()
         await refreshSavedAccounts()
         store.reset()
         user = nil
@@ -448,11 +451,24 @@ final class AppModel {
         await refreshSavedAccounts()
     }
 
-    // MARK: - Salir a pantalla de cuentas (conserva sesiones guardadas para entrar con Face ID)
+    // MARK: - Salir a pantalla de cuentas (conserva cuentas guardadas para entrar con Face ID)
 
+    /// Cierra la sesión activa.
+    ///
+    /// - Siempre se descartan el access token en memoria y el refresh token activo del Keychain.
+    /// - Persona (con llave en el Secure Enclave): además se revoca la sesión en el servidor
+    ///   (`api.logout()` revoca la familia de refresh tokens). La cuenta guardada sigue disponible
+    ///   para el selector porque `switchToSavedAccount` renueva la sesión firmando un reto con Face ID.
+    /// - Empresa/Recaudador: no tienen llave de dispositivo; el re-ingreso con Face ID depende del
+    ///   refresh token guardado en `savedAccounts` (Keychain, `WhenUnlockedThisDeviceOnly`). Es una
+    ///   función deliberada de «cuentas guardadas», por lo que NO se revoca en servidor y solo se
+    ///   limpia la sesión activa. «Olvidar dispositivo» sí revoca y borra todo.
     func logout() async {
         if let user { rememberProfileHint(user) }
         didExplicitLogout = true
+        // No se revoca en servidor: el re-ingreso con Face ID de «cuentas guardadas» depende del refresh guardado.
+        // (La revocación real ocurre en «Olvidar dispositivo».)
+        await api.clearLocalSession()
         await refreshSavedAccounts()
         store.reset()
         user = nil

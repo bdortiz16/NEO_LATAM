@@ -161,6 +161,8 @@ final class AddBeneficiaryModel {
     }
 
     func confirm(_ resolution: AliasResolution, store: WalletStore) async {
+        // Evita doble inscripción por doble toque mientras ya se está verificando.
+        if case .verifying = phase { return }
         errorMessage = nil
         phase = .verifying(resolution)
         let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)

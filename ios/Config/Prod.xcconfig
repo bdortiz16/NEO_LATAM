@@ -1,6 +1,6 @@
 // Configuración Prod: backend real, sin modo mock, sin fallback de clave por software.
 CUYPAY_API_BASE_URL = https:/$()/api.cuypay.com/v1
-// ⚠️ PILOTO TESTFLIGHT: modo demo activo hasta desplegar el backend en api.cuypay.com.
+// Modo demo desactivado (CUYPAY_ALLOW_DEMO = NO): Release siempre usa el backend real.
 CUYPAY_API_MODE = live
 CUYPAY_ALLOW_DEMO = NO
 CUYPAY_ENVIRONMENT_NAME = Prod

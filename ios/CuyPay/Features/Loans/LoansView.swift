@@ -816,6 +816,8 @@ private struct ApplyLoanSheet: View {
     }
 
     private func submitSignedApplication(_ preview: LoanPreviewResponse) async {
+        // Evita doble envío mientras hay una solicitud en curso (el backend no soporta idempotency key aquí).
+        guard !isSigning else { return }
         isSigning = true
         errorMessage = nil
         do {
@@ -1128,6 +1130,8 @@ private struct PayLoanSheet: View {
     }
 
     private func performPayment() async {
+        // Evita doble cobro por doble toque (el backend no soporta idempotency key aquí).
+        guard !isSubmitting else { return }
         isSubmitting = true
         errorMessage = nil
         do {

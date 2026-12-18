@@ -12,7 +12,10 @@ struct CardSensitiveDetails: Equatable, Sendable {
 enum CardSecureDataExtractor {
     /// Obtiene y extrae PAN, fecha de vencimiento y CVC directamente en el cliente usando una sesión efímera sin caché.
     static func fetch(from url: URL, fallbackLastFour: String) async throws -> CardSensitiveDetails {
-        if url.path.contains("/look/demo") || url.host == "mock.cuypay.local" {
+        // El atajo demo solo existe en modo mock (DEBUG o piloto con CuyPayAllowDemo = YES):
+        // en producción (modo live) nunca se muestra una tarjeta falsa.
+        if AppEnvironment.current.isMock,
+           url.path.contains("/look/demo") || url.host == "mock.cuypay.local" {
             let suffix = fallbackLastFour.count == 4 && fallbackLastFour != "0000" ? fallbackLastFour : "4242"
             let raw = "459919007575\(suffix)"
             return CardSensitiveDetails(
@@ -20,6 +23,17 @@ enum CardSecureDataExtractor {
                 formattedPan: formatPan(raw),
                 expiry: "09/31",
                 cvv: "767"
+            )
+        }
+
+        // Los datos del PAN/CVV solo se piden por HTTPS y a un host válido.
+        // (No hay allowlist de dominio: el dominio real del emisor lo devuelve el proveedor y no es fijo en el repo.)
+        guard url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty else {
+            throw APIError.server(
+                status: 400,
+                code: .providerError,
+                message: "No fue posible consultar los datos seguros de tu tarjeta.",
+                limit: nil
             )
         }
 

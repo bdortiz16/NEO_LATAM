@@ -977,21 +977,21 @@ struct BusinessSendWizardView: View {
         }
     }
 
-    private func authenticate() async -> Bool {
-        let context = LAContext()
-        var authError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else { return true }
-        return (try? await context.evaluatePolicy(
-            .deviceOwnerAuthentication,
-            localizedReason: String(localized: "Autoriza este envío desde tu empresa")
-        )) ?? false
+    /// Autoriza con Face ID / código del dispositivo (fail-closed). Devuelve `nil` si pasó o el mensaje de error.
+    private func authenticate() async -> String? {
+        let reason = String(localized: "Autoriza este envío desde tu empresa")
+        switch await BiometricAuthenticator.authenticateDeviceOwner(reason: reason) {
+        case .passed: return nil
+        case .failed: return "Autenticación cancelada."
+        case .unavailable: return BiometricAuthenticator.passcodeRequiredMessage
+        }
     }
 
     private func confirmTapped() async {
         guard !isWorking else { return }
         errorMessage = nil
-        guard await authenticate() else {
-            errorMessage = "Autenticación cancelada."
+        if let authFailure = await authenticate() {
+            errorMessage = authFailure
             return
         }
         if account == .principal {

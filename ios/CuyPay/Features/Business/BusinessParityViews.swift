@@ -16,6 +16,13 @@ struct BusinessDispersionsTabView: View {
     @State private var isSending = false
     @State private var errorMessage: String?
     @State private var successMessage: String?
+    /// Idempotency key estable por intento: se conserva ante reintentos/dobles toques y se regenera
+    /// tras un envío exitoso o si el usuario cambia los datos del formulario.
+    @State private var attemptIdempotencyKey = "ios_disp_\(UUID().uuidString)"
+
+    private var formFingerprint: String {
+        "\(holderName)|\(destinationAccount)|\(amountInput)|\(reference)"
+    }
 
     private var parsedAmountMinor: Int64 {
         let clean = amountInput.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -150,6 +157,9 @@ struct BusinessDispersionsTabView: View {
             .navigationTitle("Recaudo LATAM")
             .navigationBarTitleDisplayMode(.inline)
             .task { await load() }
+            .onChange(of: formFingerprint) { _, _ in
+                attemptIdempotencyKey = "ios_disp_\(UUID().uuidString)"
+            }
     }
 
     private func load() async {
@@ -164,39 +174,39 @@ struct BusinessDispersionsTabView: View {
     }
 
     private func authenticateAndSend() async {
+        // Bloquea dobles toques ANTES del prompt biométrico.
+        guard !isSending else { return }
+        isSending = true
+        defer { isSending = false }
         errorMessage = nil
         successMessage = nil
 
-        // Exigir Face ID / Touch ID o código del dispositivo antes de dispersar fondos
-        let context = LAContext()
-        var authError: NSError?
-        let reason = "Autoriza esta transferencia empresarial en COP"
-        let passed: Bool
-        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) {
-            passed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
-        } else {
-            passed = true
-        }
-        guard passed else {
+        // Exigir Face ID / Touch ID o código del dispositivo antes de dispersar fondos (fail-closed).
+        switch await BiometricAuthenticator.authenticateDeviceOwner(reason: "Autoriza esta transferencia empresarial en COP") {
+        case .passed:
+            break
+        case .failed:
             errorMessage = "Autenticación biométrica o código cancelado."
+            return
+        case .unavailable:
+            errorMessage = BiometricAuthenticator.passcodeRequiredMessage
             return
         }
 
-        isSending = true
-        defer { isSending = false }
         do {
             let req = BusinessDispersionRequest(
                 destinationAccount: destinationAccount.trimmingCharacters(in: .whitespacesAndNewlines),
                 destinationHolderName: holderName.trimmingCharacters(in: .whitespacesAndNewlines),
                 amountCopMinor: parsedAmountMinor,
                 reference: reference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : reference.trimmingCharacters(in: .whitespacesAndNewlines),
-                idempotencyKey: "ios_disp_\(UUID().uuidString)"
+                idempotencyKey: attemptIdempotencyKey
             )
             let created = try await app.api.createBusinessDispersion(req)
             if created.status == "failed" {
                 errorMessage = created.failureReason ?? "No se pudo completar la dispersión."
             } else {
                 successMessage = "Transferencia enviada (\(created.status))."
+                attemptIdempotencyKey = "ios_disp_\(UUID().uuidString)"
                 holderName = ""
                 destinationAccount = ""
                 amountInput = ""
@@ -1052,6 +1062,7 @@ struct BusinessBeneficiariesView: View {
     }
 
     private func createBeneficiary() async {
+        guard !isSaving else { return }
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }

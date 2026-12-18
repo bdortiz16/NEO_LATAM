@@ -58,6 +58,19 @@ struct KeychainStore: Sendable {
         }
     }
 
+    /// Borra TODOS los items de este servicio (el Keychain sobrevive a la desinstalación de la app).
+    func deleteAll() throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.unexpectedStatus(status)
+        }
+    }
+
     // MARK: Strings
 
     func string(for account: String) throws -> String? {
