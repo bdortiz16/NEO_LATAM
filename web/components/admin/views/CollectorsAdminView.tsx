@@ -114,6 +114,7 @@ export function CollectorsAdminView() {
           <div className={s.filters}>
             <input
               className={s.input}
+              type="search"
               placeholder="Buscar por nombre, correo o empresa…"
               value={q}
               onChange={(e) => setQ(e.target.value)}

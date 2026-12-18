@@ -346,7 +346,7 @@ function Shell({
             <small>Back-office · {vertical === "empresas" ? "Empresas" : vertical === "recaudadores" ? "Recaudadores" : "Personas"}</small>
           </span>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4, margin: "0 12px 14px", padding: 3, borderRadius: 10, background: "#f1f4f9" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, margin: "0 12px 14px", padding: 3, borderRadius: 10, background: "#f1f4f9" }}>
           <button
             type="button"
             onClick={() => onSwitchVertical("personas")}
@@ -389,6 +389,7 @@ function Shell({
               fontSize: 12,
               fontWeight: 700,
               cursor: "pointer",
+              gridColumn: "1 / -1",
               background: vertical === "recaudadores" ? "#0f9d6b" : "transparent",
               color: vertical === "recaudadores" ? "#fff" : "#475569",
             }}
