@@ -139,7 +139,14 @@ export interface User {
   accountType?: AccountType;
   kycStatus: KycStatus;
   tier: Tier;
+  /** scrypt (`scrypt$N$r$p$salt$hash`) o, en cuentas antiguas, HMAC-SHA256 hex (se migra a scrypt en el login). */
   passwordHash?: string;
+  /** Bloqueo por cuenta tras fallos de contraseña/PIN (services/auth.ts). */
+  loginFailedAttempts?: number;
+  loginLockedUntil?: Date | null;
+  /** Bloqueo por cuenta tras fallos de códigos de step-up / recuperación de contraseña. */
+  stepUpFailedAttempts?: number;
+  stepUpLockedUntil?: Date | null;
   phoneVerifiedAt?: Date | null;
   emailVerifiedAt?: Date | null;
   /** Solo cuentas de empresa creadas desde la web o app (Neo Empresas). */

@@ -5,7 +5,10 @@ import { ALLOWED_LOAN_TERMS } from '../../domain/types.js';
 import { parse, type RouteHelpers } from '../app.js';
 
 const AmountMinorSchema = z
-  .union([z.number(), z.string()])
+  .union([
+    z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    z.string().trim().regex(/^\d{1,18}$/, 'Debe ser un entero positivo'),
+  ])
   .transform((v) => BigInt(v))
   .refine((v) => v > 0n, 'El monto debe ser mayor a cero');
 

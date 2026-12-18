@@ -21,8 +21,10 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
-      INSTANCE_ID: i-09bdb8b8aa495588f
-      BUCKET: cuypay-builds-433213575044
+      # El repo es PÚBLICO: todo log es público. Se leen solo de secretos (GitHub los enmascara).
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+      INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
+      BUCKET: ${{ secrets.AWS_DEPLOY_BUCKET }}
       DIAG_PUBLIC_KEY: |
         -----BEGIN PUBLIC KEY-----
         MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAx38urO8vftdCLcXI/QYY
@@ -39,10 +41,16 @@ jobs:
         aAjov7XIrAD9BT1M5Y3poaUCAwEAAQ==
         -----END PUBLIC KEY-----
     steps:
+      - name: Enmascarar identificadores de AWS en los logs
+        run: |
+          echo "::add-mask::$AWS_ROLE_ARN"
+          echo "::add-mask::$INSTANCE_ID"
+          echo "::add-mask::$BUCKET"
+          echo "::add-mask::$(printf '%s' "$AWS_ROLE_ARN" | cut -d: -f5)"
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          role-to-assume: arn:aws:iam::433213575044:role/GitHubActionsCuyPayDeployRole
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: us-east-2
       - name: Collect on EC2 (via SSM) → S3 privado
         env:
@@ -102,7 +110,7 @@ jobs:
           openssl pkeyutl -encrypt -pubin -inkey /tmp/pub.pem -pkeyopt rsa_padding_mode:oaep -in /tmp/k.bin -out out/key.enc
           shred -u /tmp/k.bin /tmp/diag.txt.gz
           ls -la out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: diag-encrypted
           path: out/

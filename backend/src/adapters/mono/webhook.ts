@@ -1,23 +1,45 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { MonoTransferState } from '../../ports/index.js';
 
+/** Tolerancia anti-replay para el timestamp `t=` de `Mono-Signature`. */
+export const MONO_WEBHOOK_TOLERANCE_MS = 5 * 60 * 1000;
+
+export interface MonoSignatureOptions {
+  /** Reloj inyectable (tests). Por defecto `Date.now()`. */
+  nowMs?: number;
+  toleranceMs?: number;
+}
+
+/** Interpreta `t=` como epoch en segundos, epoch en milisegundos o fecha ISO. `null` si no es interpretable. */
+function parseSignatureTimestampMs(raw: string): number | null {
+  const v = raw.trim();
+  if (/^\d+(\.\d+)?$/.test(v)) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return null;
+    return n >= 1e11 ? n : n * 1000;
+  }
+  const ms = Date.parse(v);
+  return Number.isNaN(ms) ? null : ms;
+}
+
 /**
  * Verifica el header `Mono-Signature` (HMAC-SHA256) sobre el cuerpo crudo del webhook.
  * Soporta formatos:
  *  - `<hex>`
  *  - `sha256=<hex>`
- *  - `v1=<hex>` o `t=<timestamp>,v1=<hex>` (verifica `rawBody` y `${t}.${rawBody}`)
+ *  - `v1=<hex>` o `t=<timestamp>,v1=<hex>` (verifica `rawBody` y `${t}.${rawBody}`; con `t=` rechaza si |now - t| > 5 min)
  */
 export function verifyMonoWebhookSignature(
   secret: string | ReadonlyArray<string | undefined> | undefined,
   rawBody: Buffer | undefined,
   signatureHeader: string | undefined,
+  opts: MonoSignatureOptions = {},
 ): boolean {
   // Varios secretos: el mismo endpoint recibe webhooks de Mono producción y de Mono sandbox,
   // y cada ambiente firma con su propio secreto.
   if (Array.isArray(secret)) {
     const unique = [...new Set(secret.map((s) => s?.trim()).filter((s): s is string => Boolean(s)))];
-    return unique.some((s) => verifyMonoWebhookSignature(s, rawBody, signatureHeader));
+    return unique.some((s) => verifyMonoWebhookSignature(s, rawBody, signatureHeader, opts));
   }
   const cleanSecret = (secret as string | undefined)?.trim();
   if (!cleanSecret || !rawBody || !signatureHeader) return false;
@@ -37,6 +59,12 @@ export function verifyMonoWebhookSignature(
       const v = part.slice(idx + 1).trim();
       if (k === 't') timestamp = v;
       if (k === 'v1' || k === 'sha256' || k === 'hmac-sha256') sigs.push(v);
+    }
+    // Anti-replay: si la firma trae timestamp `t=`, debe estar dentro de ±5 min. Sin timestamp se mantiene compatibilidad.
+    if (timestamp !== null) {
+      const tsMs = parseSignatureTimestampMs(timestamp);
+      const nowMs = opts.nowMs ?? Date.now();
+      if (tsMs === null || Math.abs(nowMs - tsMs) > (opts.toleranceMs ?? MONO_WEBHOOK_TOLERANCE_MS)) return false;
     }
     for (const sigHex of sigs) {
       if (timestamp) {

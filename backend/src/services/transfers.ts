@@ -4,7 +4,8 @@ import { presentTransaction, type TransactionJson } from '../domain/presenters.j
 import type { Transaction, User } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
 import { AppError, isAppError } from '../lib/errors.js';
-import type { MonoTransferState, WithdrawState } from '../ports/index.js';
+import { AMBIGUOUS_PROVIDER_REASON, AMBIGUOUS_REVIEW_AFTER_MS, isDefinitiveProviderRejection } from '../lib/provider-errors.js';
+import type { MonoTransferLookup, MonoTransferState, WithdrawState } from '../ports/index.js';
 import type { BeneficiaryService } from './beneficiaries.js';
 import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { IdempotencyService } from './idempotency.js';
@@ -215,6 +216,25 @@ export class TransferService {
           throw err;
         }
         const rawMsg = isAppError(err) ? err.message : (err as Error)?.message || 'mono_provider_error';
+        // Si la transacción ya salió de `pending` (p. ej. se liquidó y falló algo posterior) no se toca el hold.
+        if (txn.status !== 'pending') throw err;
+
+        if (!isDefinitiveProviderRejection(err)) {
+          // Resultado AMBIGUO (timeout / red / 5xx / 409 / error no tipado): Mono pudo haber ejecutado el pago.
+          // NO se libera la retención ni se marca failed: queda `pending` con el hold intacto y `syncPending`
+          // concilia consultando a Mono por external_id (= txn.id).
+          txn.failureReason = AMBIGUOUS_PROVIDER_REASON;
+          txn.updatedAt = this.d.clock.now();
+          await this.d.repos.transactions.update(txn);
+          await this.d.events.publish({ type: 'transaction.updated', txn: { ...txn } });
+          this.d.logger.error(
+            { txnId: txn.id, err: rawMsg },
+            'mono transfer outcome AMBIGUOUS: hold kept, transaction left pending for reconciliation',
+          );
+          return txn;
+        }
+
+        // Rechazo DEFINITIVO del proveedor (validación 4xx): el pago no se ejecutó → se revierte la retención.
         await this.fail(txn, rawMsg);
         this.d.logger.error({ txnId: txn.id, err: rawMsg }, 'mono transfer failed');
         const lower = rawMsg.toLowerCase();
@@ -463,7 +483,30 @@ export class TransferService {
         fresh.providerRef = parsed.transferId;
         await this.d.repos.transactions.update(fresh);
       }
-      await this.applyMonoTransferState(fresh, parsed.state, parsed.failureReason);
+      let state = parsed.state;
+      let reason = parsed.failureReason;
+      if (fresh.status === 'pending' && (state === 'failed' || state === 'canceled' || state === 'reversed') && this.d.mono) {
+        // Un `failed` del payload libera fondos: nunca se confía solo en el webhook (replay / payload manipulado /
+        // evento fuera de orden). Se confirma el estado REAL con un GET a Mono; si no se puede confirmar, no se libera
+        // (el job `syncPending` reintenta la conciliación).
+        const confirmed = await this.lookupMonoTransfer(fresh);
+        if (!confirmed) {
+          this.d.logger.warn(
+            { txnId: fresh.id, claimedState: state },
+            'mono webhook claims failure but real state could not be confirmed; hold kept, syncPending will reconcile',
+          );
+          return;
+        }
+        if (confirmed.state !== state) {
+          this.d.logger.warn(
+            { txnId: fresh.id, claimedState: state, realState: confirmed.state },
+            'mono webhook state differs from real Mono state; using the real one',
+          );
+        }
+        state = confirmed.state;
+        reason = confirmed.failureReason ?? reason;
+      }
+      await this.applyMonoTransferState(fresh, state, reason);
     });
 
     return { ok: true, kind: 'outgoing_transfer', matched: true };
@@ -479,16 +522,63 @@ export class TransferService {
     await this.d.events.publish({ type: 'transaction.updated', txn: { ...txn } });
   }
 
+  /** Elige el resultado de Mono por external_id: si hay uno `successful` prevalece (nunca se debe perder un pago ejecutado). */
+  private pickMonoLookup(list: MonoTransferLookup[]): MonoTransferLookup | null {
+    return list.find((l) => l.state === 'successful') ?? list[0] ?? null;
+  }
+
+  /** Consulta el estado REAL en Mono (por transferId y, si no aparece, por external_id = txn.id). `null` si no se pudo confirmar. */
+  private async lookupMonoTransfer(txn: Transaction): Promise<MonoTransferLookup | null> {
+    if (!this.d.mono) return null;
+    try {
+      if (txn.providerRef) {
+        const byId = await this.d.mono.getOutgoingTransfer(txn.providerRef);
+        if (byId) return byId;
+      }
+      return this.pickMonoLookup(await this.d.mono.listOutgoingTransfersByExternalId(txn.id));
+    } catch (err) {
+      this.d.logger.warn({ txnId: txn.id, err: (err as Error).message }, 'mono transfer lookup failed');
+      return null;
+    }
+  }
+
+  /**
+   * Transferencia en resultado ambiguo que Mono no reconoce tras 24 h: se marca para revisión manual (`flagged`)
+   * SIN liberar la retención (Mono podría haberla ejecutado tarde). Devuelve true si se marcó ahora.
+   */
+  private async flagStaleAmbiguous(txn: Transaction): Promise<boolean> {
+    if (txn.failureReason !== AMBIGUOUS_PROVIDER_REASON) return false;
+    if (this.d.clock.now().getTime() - txn.createdAt.getTime() < AMBIGUOUS_REVIEW_AFTER_MS) return false;
+    return this.mutex.run(txn.userId, async () => {
+      const fresh = await this.d.repos.transactions.byId(txn.id);
+      if (!fresh || fresh.status !== 'pending' || fresh.flagged) return false;
+      fresh.flagged = true;
+      fresh.updatedAt = this.d.clock.now();
+      await this.d.repos.transactions.update(fresh);
+      await this.d.events.publish({ type: 'transaction.updated', txn: { ...fresh } });
+      this.d.logger.error(
+        { txnId: fresh.id, userId: fresh.userId, providerRef: fresh.providerRef },
+        'ambiguous mono transfer not found at provider after 24h: flagged for MANUAL REVIEW (hold NOT released)',
+      );
+      return true;
+    });
+  }
+
   /** Job: consulta en Mono o Coinsenda los envíos que siguen pendientes. */
   async syncPending(): Promise<number> {
     let changed = 0;
     for (const txn of await this.d.repos.transactions.listPendingTransfers()) {
+      // Dispersión COP de Empresas con resultado ambiguo (`dsp_…`): NO es de Mono ni de Coinsenda → conciliación manual.
+      if (txn.failureReason === AMBIGUOUS_PROVIDER_REASON && txn.providerRef?.startsWith('dsp_')) continue;
       try {
         if (this.d.mono && !txn.providerRef?.startsWith('wd_')) {
           const lookup = txn.providerRef
-            ? await this.d.mono.getOutgoingTransfer(txn.providerRef)
-            : (await this.d.mono.listOutgoingTransfersByExternalId(txn.id))[0] ?? null;
-          if (!lookup) continue;
+            ? ((await this.d.mono.getOutgoingTransfer(txn.providerRef)) ?? this.pickMonoLookup(await this.d.mono.listOutgoingTransfersByExternalId(txn.id)))
+            : this.pickMonoLookup(await this.d.mono.listOutgoingTransfersByExternalId(txn.id));
+          if (!lookup) {
+            if (await this.flagStaleAmbiguous(txn)) changed++;
+            continue;
+          }
           await this.mutex.run(txn.userId, async () => {
             const fresh = await this.d.repos.transactions.byId(txn.id);
             if (!fresh || fresh.status !== 'pending') return;
@@ -514,6 +604,8 @@ export class TransferService {
         });
       } catch (err) {
         this.d.logger.warn({ txnId: txn.id, err: (err as Error).message }, 'transfer sync failed');
+        // Mono caído más de 24 h con un envío ambiguo: igualmente se escala a revisión manual (sin liberar).
+        await this.flagStaleAmbiguous(txn).catch(() => undefined);
       }
     }
     return changed;

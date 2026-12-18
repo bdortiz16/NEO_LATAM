@@ -27,6 +27,7 @@ export async function seedAdmin(container: Container) {
       name: config.ADMIN_SEED_NAME,
       password: config.ADMIN_SEED_PASSWORD,
       totpSecret: config.ADMIN_SEED_TOTP_SECRET,
+      retireEmails: (config.ADMIN_RETIRE_EMAILS ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
     });
     deps.logger.warn({ created: r.created, disabledWeakAdmins: r.disabled }, 'owner admin restablecido desde ADMIN_SEED_* (quita ADMIN_OWNER_RESET tras entrar)');
     return null;

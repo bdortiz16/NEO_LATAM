@@ -19,6 +19,7 @@ import { registerLoanRoutes } from './routes/loans.js';
 import { registerDevRoutes } from './routes/dev.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import type { AccountType } from '../providers/types.js';
+import { resolveTrustProxy } from './trusted-proxies.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -72,7 +73,9 @@ export async function buildApp(container: Container): Promise<FastifyInstance> {
   const app = Fastify({
     loggerInstance: deps.logger as FastifyBaseLogger,
     bodyLimit: 64 * 1024,
-    trustProxy: config.NODE_ENV === 'production',
+    // NO usar `true`: tomaría la IP más a la izquierda de X-Forwarded-For (la controla el cliente) y
+    // permitiría evadir el rate limit por IP. Lista de CIDR → req.ip = primera IP NO confiable desde la derecha.
+    trustProxy: resolveTrustProxy(config.NODE_ENV),
     genReqId: () => crypto.randomUUID(),
     // Detrás de Cloudflare/balanceador: el keep-alive del origen debe superar el idle del proxy
     // (Cloudflare reutiliza conexiones hasta 900 s); si Node cierra antes, el proxy responde

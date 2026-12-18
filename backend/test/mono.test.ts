@@ -238,7 +238,8 @@ describe('Mono directo · LiveMonoGateway (OAuth2, Targets, Outgoing Transfers, 
 
     const ts = '1733750000';
     const v1 = createHmac('sha256', secret).update(`${ts}.${raw.toString('utf8')}`).digest('hex');
-    expect(verifyMonoWebhookSignature(secret, raw, `t=${ts},v1=${v1}`)).toBe(true);
+    // El timestamp t= debe estar dentro de ±5 min (anti-replay): se fija el reloj en el instante firmado.
+    expect(verifyMonoWebhookSignature(secret, raw, `t=${ts},v1=${v1}`, { nowMs: Number(ts) * 1000 })).toBe(true);
 
     expect(verifyMonoWebhookSignature(secret, raw, 'deadbeef')).toBe(false);
     expect(verifyMonoWebhookSignature(secret, raw, undefined)).toBe(false);
@@ -365,6 +366,8 @@ describe('Mono directo · Flujo E2E de envíos Bre-B, webhooks y reconciliación
     const txn1 = tr1.body.id as string;
     const ref1 = (await env.container.deps.repos.transactions.byId(txn1))!.providerRef!;
 
+    // Un `failed` solo libera fondos si Mono (GET) confirma el estado real.
+    mono.setTransferState(ref1, 'failed', 'tx_breb_timeout');
     expect((await sendWebhook({ event: 'outgoing_transfer.failed', data: { id: ref1, external_id: txn1, state: 'failed', state_reason: 'tx_breb_timeout' } })).statusCode).toBe(200);
     let w1 = (await c1.call('GET', '/v1/wallets')).body.items;
     expect(w1[0]).toMatchObject({ balanceMinor: 30_000_000, availableMinor: 30_000_000, heldMinor: 0 });
@@ -389,7 +392,8 @@ describe('Mono directo · Flujo E2E de envíos Bre-B, webhooks y reconciliación
     const txn2 = tr2.body.id as string;
     const ref2 = (await env.container.deps.repos.transactions.byId(txn2))!.providerRef!;
 
-    // Llega failed -> recupera sus 10M
+    // Llega failed (confirmado por GET a Mono) -> recupera sus 10M
+    mono.setTransferState(ref2, 'failed', 'tx_breb_timeout');
     expect((await sendWebhook({ event: 'outgoing_transfer.failed', data: { id: ref2, external_id: txn2, state: 'failed', state_reason: 'tx_breb_timeout' } })).statusCode).toBe(200);
     // Usuario gasta 8M antes del webhook reapplied -> solo le quedan 2M
     const rSpend = await c2.call('POST', '/v1/beneficiaries/resolve', { alias: '3109876543' });
@@ -513,6 +517,8 @@ describe('Mono directo · Flujo E2E de envíos Bre-B, webhooks y reconciliación
     }
 
     // Webhook final failed con state_reason -> libera retención completa y guarda motivo exacto
+    // (solo tras confirmar con Mono por GET que el estado real es failed).
+    mono.setTransferState(providerRef, 'failed', 'tx_risk_control');
     const failWh = await postWh({
       event: 'outgoing_transfer.failed',
       data: { id: providerRef, external_id: txnId, state: 'failed', state_reason: 'tx_risk_control' },

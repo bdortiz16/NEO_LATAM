@@ -2,7 +2,7 @@ import type { SavingsBlock, SavingsConfig, SavingsRateTier, Transaction, User } 
 import { newId } from '../lib/clock.js';
 import { AppError } from '../lib/errors.js';
 import type { AdminContext, AuditService } from './admin/audit.js';
-import type { ServiceDeps } from './deps.js';
+import { KeyedMutex, type ServiceDeps } from './deps.js';
 import { requireKycApproved } from './kyc.js';
 import type { LedgerService, Leg } from './ledger.js';
 import { assertNotFrozen } from './runtime-config.js';
@@ -36,6 +36,7 @@ export class SavingsService {
     private readonly d: ServiceDeps,
     private readonly ledger: LedgerService,
     private readonly audit?: AuditService,
+    private readonly mutex: KeyedMutex = new KeyedMutex(),
   ) {}
 
   async getConfig(): Promise<SavingsConfig> {
@@ -118,7 +119,9 @@ export class SavingsService {
     requireKycApproved(user);
     await assertNotFrozen(this.d, user.id);
 
-    const config = await this.d.repos.savingsConfig.get();
+    // Serializa por usuario: evita sobregiro y creación de bolsillos duplicados ante requests concurrentes.
+    return this.mutex.run(user.id, async () => {
+      const config = await this.d.repos.savingsConfig.get();
     const tier = config.rates.find((r: SavingsRateTier) => r.termDays === termDays && r.enabled);
     if (!tier) {
       throw new AppError('VALIDATION_ERROR', `El plazo de ${termDays} días no está disponible en este momento`, { termDays });
@@ -214,12 +217,13 @@ export class SavingsService {
     await this.d.repos.transactions.create(txn);
     await this.d.events.publish({ type: 'transaction.created', txn });
 
-    this.d.logger.info(
-      { userId: user.id, blockId, termDays, principalMinor: principalMinor.toString(), lockedRate: tier.ratePercent },
-      'Bolsillo de ahorro constituido exitosamente',
-    );
+      this.d.logger.info(
+        { userId: user.id, blockId, termDays, principalMinor: principalMinor.toString(), lockedRate: tier.ratePercent },
+        'Bolsillo de ahorro constituido exitosamente',
+      );
 
-    return block;
+      return block;
+    });
   }
 
   async listAllBlocks(): Promise<SavingsBlock[]> {
@@ -340,7 +344,8 @@ export class SavingsService {
     if (amountMinor <= 0n) {
       throw new AppError('VALIDATION_ERROR', 'El monto a retirar debe ser mayor a cero');
     }
-    const available = await this.ledger.systemPoolBalance('savings_vault', 'COP');
+    return this.mutex.run('savings_vault:COP', async () => {
+      const available = await this.ledger.systemPoolBalance('savings_vault', 'COP');
     if (available < amountMinor) {
       throw new AppError(
         'INSUFFICIENT_FUNDS',
@@ -355,16 +360,17 @@ export class SavingsService {
       ],
       null,
     );
-    if (ctx && this.audit) {
-      await this.audit.record(ctx, {
-        action: 'savings.pool_withdraw',
-        targetType: 'savings_vault',
-        targetId: 'COP',
-        reason,
-        after: { amountMinor: amountMinor.toString() },
-      });
-    }
-    return this.getPoolSummary();
+      if (ctx && this.audit) {
+        await this.audit.record(ctx, {
+          action: 'savings.pool_withdraw',
+          targetType: 'savings_vault',
+          targetId: 'COP',
+          reason,
+          after: { amountMinor: amountMinor.toString() },
+        });
+      }
+      return this.getPoolSummary();
+    });
   }
 
   /** Admin devuelve/inyecta capital + rendimientos al Bolsillo Recaudo de Intereses / Ahorros. */
@@ -396,7 +402,8 @@ export class SavingsService {
    * `savings_escrow` para que a la fecha y hora exacta de vencimiento se reintegre automáticamente al cliente.
    */
   async fundBlockEscrow(ctx: AdminContext | null, blockId: string, reason: string) {
-    const b = await this.d.repos.savingsBlocks.byId(blockId);
+    return this.mutex.run(`savings_block:${blockId}`, async () => {
+      const b = await this.d.repos.savingsBlocks.byId(blockId);
     if (!b) throw new AppError('NOT_FOUND', 'Bolsillo de ahorro no encontrado');
     if (b.status !== 'active' && b.status !== 'maturing_soon') {
       throw new AppError('CONFLICT', 'Solo se puede fondear y bloquear un bolsillo activo');
@@ -441,14 +448,15 @@ export class SavingsService {
       });
     }
 
-    return {
-      blockId: b.id,
-      escrowStatus: b.escrowStatus,
-      escrowFundedAt: b.escrowFundedAt.toISOString(),
-      escrowFundedBy: b.escrowFundedBy,
-      totalPayoutMinor: b.totalPayoutMinor.toString(),
-      pool: await this.getPoolSummary(),
-    };
+      return {
+        blockId: b.id,
+        escrowStatus: b.escrowStatus,
+        escrowFundedAt: b.escrowFundedAt.toISOString(),
+        escrowFundedBy: b.escrowFundedBy,
+        totalPayoutMinor: b.totalPayoutMinor.toString(),
+        pool: await this.getPoolSummary(),
+      };
+    });
   }
 
   /** Bloquea en lote todos los bolsillos activos que vencen en menos de 72 horas y aún no están bloqueados. */
@@ -540,10 +548,15 @@ export class SavingsService {
     const all = await this.d.repos.savingsBlocks.listAll();
     let completedCount = 0;
 
-    for (const b of all) {
-      if ((b.status === 'active' || b.status === 'maturing_soon') && now.getTime() >= b.maturesAt.getTime()) {
+    for (const candidate of all) {
+      if ((candidate.status === 'active' || candidate.status === 'maturing_soon') && now.getTime() >= candidate.maturesAt.getTime()) {
         try {
-          const txId = newId('txn', now);
+          const paid = await this.mutex.run(`savings_block:${candidate.id}`, async () => {
+            const b = await this.d.repos.savingsBlocks.byId(candidate.id);
+            if (!b || (b.status !== 'active' && b.status !== 'maturing_soon') || now.getTime() < b.maturesAt.getTime()) {
+              return false;
+            }
+            const txId = newId('txn', now);
           if (b.escrowStatus === 'funded_locked') {
             // Reintegra directamente desde la Reserva Bloqueada 72h (savings_escrow -> user_available)
             await this.ledger.post(
@@ -594,13 +607,15 @@ export class SavingsService {
           await this.d.repos.transactions.create(txn);
           await this.d.events.publish({ type: 'transaction.created', txn });
 
-          completedCount++;
-          this.d.logger.info(
-            { blockId: b.id, userId: b.userId, totalPayout: b.totalPayoutMinor.toString() },
-            'Bolsillo de ahorro vencido y reintegrado automáticamente en hora exacta a la cuenta del cliente',
-          );
+            this.d.logger.info(
+              { blockId: b.id, userId: b.userId, totalPayout: b.totalPayoutMinor.toString() },
+              'Bolsillo de ahorro vencido y reintegrado automáticamente en hora exacta a la cuenta del cliente',
+            );
+            return true;
+          });
+          if (paid) completedCount++;
         } catch (err) {
-          this.d.logger.error({ err, blockId: b.id }, 'Error al procesar maduración de bolsillo de ahorro');
+          this.d.logger.error({ err, blockId: candidate.id }, 'Error al procesar maduración de bolsillo de ahorro');
         }
       }
     }

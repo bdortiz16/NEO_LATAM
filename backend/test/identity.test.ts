@@ -425,6 +425,7 @@ describe('Identidad bancaria: cierre de brechas y recuperación de contraseña',
     const c = await registerUser(env);
     await setPassword(c);
     const phone = await phoneOf(c);
+    env.clock.advanceSeconds(31); // throttle por celular: mín. 30 s entre envíos de OTP
     const otp = await post('/v1/auth/otp/request', { phone });
     const dev = new TestDevice();
     const blocked = await post('/v1/auth/register', {
@@ -452,6 +453,7 @@ describe('Identidad bancaria: cierre de brechas y recuperación de contraseña',
     const kycOnly = await registerUser(env);
     await approveKyc(env, kycOnly);
     const kycPhone = await phoneOf(kycOnly);
+    env.clock.advanceSeconds(31);
     const otp2 = await post('/v1/auth/otp/request', { phone: kycPhone });
     const blocked2 = await post('/v1/auth/register', {
       otpId: otp2.body.otpId,
@@ -468,10 +470,12 @@ describe('Identidad bancaria: cierre de brechas y recuperación de contraseña',
     expect(blocked2.body.error.code).toBe('ACCOUNT_EXISTS');
   });
 
-  it('forgot password: 404 si no existe; desde dispositivo conocido exige step-up + rostro, cambia clave y revoca refresh previos', async () => {
+  it('forgot password: respuesta uniforme si no existe; desde dispositivo conocido exige step-up + rostro, cambia clave y revoca refresh previos', async () => {
     env = await makeEnv({ SUMSUB_FACE_LEVEL_NAME: FACE_LEVEL });
     const unknown = await post('/v1/auth/password/forgot', { phone: '+573999999999', newPassword: 'Nueva-Clave-99' });
-    expect(unknown.status).toBe(404);
+    // No enumera usuarios: mismo 200 + estructura de step-up que una cuenta existente (sin OTP real).
+    expect(unknown.status).toBe(200);
+    expect(unknown.body.stepUp.ticketId).toMatch(/^lst_/);
 
     const c = await registerUser(env);
     await setPassword(c);
@@ -543,6 +547,7 @@ describe('Identidad bancaria: cierre de brechas y recuperación de contraseña',
 
     // 2) Desde dispositivo nuevo con rostro GREEN crea dispositivo nuevo con cooldown
     const newDev = new TestDevice();
+    env.clock.advanceSeconds(31); // throttle por celular: mín. 30 s entre solicitudes de recuperación
     const f2 = await post('/v1/auth/password/forgot', { phone, newPassword: 'Nueva-Clave-Ok', deviceName: 'iPhone 16', devicePublicKey: newDev.publicKeyX963 });
     const t2 = f2.body.stepUp.ticketId as string;
     await post('/v1/auth/login/step-up/verify', { ticketId: t2, phoneCode: '123456', emailCode: '123456' });

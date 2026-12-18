@@ -18,8 +18,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -33,7 +33,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build image
         run: docker build -t cuypay-backend:${{ github.sha }} backend
 
@@ -44,14 +44,36 @@ jobs:
     permissions:
       id-token: write
       contents: read
+    # El repositorio es PÚBLICO: todo log es público. Rol, bucket e instancia se leen solo de
+    # secretos de GitHub (enmascarados automáticamente en los logs).
+    env:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+      DEPLOY_BUCKET: ${{ secrets.AWS_DEPLOY_BUCKET }}
+      INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Enmascarar identificadores de AWS en los logs
+        run: |
+          echo "::add-mask::$AWS_ROLE_ARN"
+          echo "::add-mask::$DEPLOY_BUCKET"
+          echo "::add-mask::$INSTANCE_ID"
+          echo "::add-mask::$(printf '%s' "$AWS_ROLE_ARN" | cut -d: -f5)"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: backend/package-lock.json
-      - name: Build backend dist
+      # (a) Build SIN secretos: ningún secreto está en el entorno mientras corre npm/código de
+      # dependencias. --ignore-scripts evita ejecutar scripts de instalación de terceros
+      # (verificado: el build no necesita ninguno).
+      - name: Build backend dist (sin secretos)
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      # (b) Los secretos solo se usan aquí, en un paso que NO ejecuta npm ni código de
+      # dependencias (únicamente bash/echo/printf/awk/tar).
+      - name: Generar .env.runtime y empaquetar (solo bash, con secretos)
         working-directory: backend
         env:
           TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
@@ -84,13 +106,12 @@ jobs:
           ADMIN_SEED_PASSWORD: ${{ secrets.ADMIN_SEED_PASSWORD }}
           ADMIN_SEED_TOTP_SECRET: ${{ secrets.ADMIN_SEED_TOTP_SECRET }}
           ADMIN_OWNER_RESET: ${{ vars.ADMIN_OWNER_RESET }}
+          ADMIN_RETIRE_EMAILS: ${{ vars.ADMIN_RETIRE_EMAILS }}
           CULQI_BASE_URL: ${{ vars.CULQI_BASE_URL }}
           CULQI_PUBLIC_KEY: ${{ secrets.CULQI_PUBLIC_KEY }}
           CULQI_SECRET_KEY: ${{ secrets.CULQI_SECRET_KEY }}
           CULQI_PAYMENT_PAGE_BASE_URL: ${{ vars.CULQI_PAYMENT_PAGE_BASE_URL }}
         run: |
-          npm ci
-          npm run build
           rm -f .env.runtime
           touch .env.runtime
           chmod 600 .env.runtime
@@ -167,6 +188,7 @@ jobs:
             echo "ADMIN_SEED_PASSWORD=$ADMIN_SEED_PASSWORD" >> .env.runtime
             echo "ADMIN_SEED_TOTP_SECRET=$ADMIN_SEED_TOTP_SECRET" >> .env.runtime
             if [ "$ADMIN_OWNER_RESET" = "1" ]; then echo "ADMIN_OWNER_RESET=1" >> .env.runtime; fi
+            if [ -n "$ADMIN_RETIRE_EMAILS" ]; then echo "ADMIN_RETIRE_EMAILS=$ADMIN_RETIRE_EMAILS" >> .env.runtime; fi
           fi
           if [ -n "$APNS_KEY_ID" ] && [ -n "$APNS_PRIVATE_KEY" ]; then
             echo "APNS_KEY_ID=$APNS_KEY_ID" >> .env.runtime
@@ -189,34 +211,39 @@ jobs:
           tar -czf /tmp/backend-dist.tar.gz dist .env.runtime
           rm -f .env.runtime
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          role-to-assume: arn:aws:iam::433213575044:role/GitHubActionsCuyPayDeployRole
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: us-east-2
       - name: Upload and deploy to EC2 via SSM
         run: |
-          aws s3 cp /tmp/backend-dist.tar.gz s3://cuypay-builds-433213575044/backend-dist.tar.gz
-          PRESIGNED_URL=$(aws s3 presign s3://cuypay-builds-433213575044/backend-dist.tar.gz --expires-in 3600)
+          aws s3 cp /tmp/backend-dist.tar.gz "s3://$DEPLOY_BUCKET/backend-dist.tar.gz" --only-show-errors
+          PRESIGNED_URL=$(aws s3 presign "s3://$DEPLOY_BUCKET/backend-dist.tar.gz" --expires-in 3600)
+          # La URL prefirmada contiene el bucket y credenciales temporales: nunca debe verse en el log.
+          echo "::add-mask::$PRESIGNED_URL"
+          # Nota: ya no se imprime EC2_OUTBOUND_IP (el log es público). Para consultarla usa SSM
+          # Session Manager o el workflow cifrado ops-diagnostics.yml.
           CMD_ID=$(aws ssm send-command \
-            --instance-ids i-09bdb8b8aa495588f \
+            --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
-            --parameters "commands=[\"set -e\",\"mkdir -p /opt/cuypay\",\"docker cp cuypay-backend:/tmp/cuypay_store.json /opt/cuypay/cuypay_store.backup.json || true\",\"rm -rf /tmp/deploy-dist && mkdir -p /tmp/deploy-dist\",\"curl -fsSL '${PRESIGNED_URL}' -o /tmp/deploy-dist/backend-dist.tar.gz\",\"tar -xzf /tmp/deploy-dist/backend-dist.tar.gz -C /tmp/deploy-dist\",\"docker cp /tmp/deploy-dist/dist/. cuypay-backend:/app/dist/\",\"if [ -s /tmp/deploy-dist/.env.runtime ]; then docker cp /tmp/deploy-dist/.env.runtime cuypay-backend:/app/.env.runtime && docker exec -u 0 cuypay-backend chown cuypay:cuypay /app/.env.runtime && docker exec -u 0 cuypay-backend chmod 600 /app/.env.runtime; fi\",\"rm -rf /tmp/deploy-dist\",\"docker restart cuypay-backend\",\"for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fsS http://127.0.0.1:8080/health && break; sleep 3; done\",\"curl -fsSL http://127.0.0.1:8080/health\",\"echo EC2_OUTBOUND_IP=\$(curl -fsSL https://checkip.amazonaws.com)\"]" \
+            --parameters "commands=[\"set -e\",\"mkdir -p /opt/cuypay\",\"docker cp cuypay-backend:/tmp/cuypay_store.json /opt/cuypay/cuypay_store.backup.json || true\",\"rm -rf /tmp/deploy-dist && mkdir -p /tmp/deploy-dist\",\"curl -fsSL '${PRESIGNED_URL}' -o /tmp/deploy-dist/backend-dist.tar.gz\",\"tar -xzf /tmp/deploy-dist/backend-dist.tar.gz -C /tmp/deploy-dist\",\"docker cp /tmp/deploy-dist/dist/. cuypay-backend:/app/dist/\",\"if [ -s /tmp/deploy-dist/.env.runtime ]; then docker cp /tmp/deploy-dist/.env.runtime cuypay-backend:/app/.env.runtime && docker exec -u 0 cuypay-backend chown cuypay:cuypay /app/.env.runtime && docker exec -u 0 cuypay-backend chmod 600 /app/.env.runtime; fi\",\"rm -rf /tmp/deploy-dist\",\"docker restart cuypay-backend\",\"for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fsS http://127.0.0.1:8080/health && break; sleep 3; done\",\"curl -fsSL http://127.0.0.1:8080/health\"]" \
             --query "Command.CommandId" --output text)
           for i in $(seq 1 15); do
             sleep 3
-            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id i-09bdb8b8aa495588f --query "Status" --output text 2>/dev/null || echo "Pending")
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query "Status" --output text 2>/dev/null || echo "Pending")
             echo "SSM Status: $STATUS"
             if [ "$STATUS" = "Success" ]; then
-              aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id i-09bdb8b8aa495588f --query "StandardOutputContent" --output text | grep -E "EC2_OUTBOUND_IP=" || true
-              aws s3 rm s3://cuypay-builds-433213575044/backend-dist.tar.gz || true
+              aws s3 rm "s3://$DEPLOY_BUCKET/backend-dist.tar.gz" --only-show-errors || true
               exit 0
             fi
             if [ "$STATUS" = "Failed" ] || [ "$STATUS" = "Cancelled" ] || [ "$STATUS" = "TimedOut" ]; then
-              aws s3 rm s3://cuypay-builds-433213575044/backend-dist.tar.gz || true
-              aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id i-09bdb8b8aa495588f
+              aws s3 rm "s3://$DEPLOY_BUCKET/backend-dist.tar.gz" --only-show-errors || true
+              # Solo campos de diagnóstico (sin InstanceId/CommandId/etc. del volcado completo).
+              aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
+                --query "{Status:Status,StatusDetails:StatusDetails,ResponseCode:ResponseCode,StandardOutputContent:StandardOutputContent,StandardErrorContent:StandardErrorContent}"
               exit 1
             fi
           done
-          aws s3 rm s3://cuypay-builds-433213575044/backend-dist.tar.gz || true
+          aws s3 rm "s3://$DEPLOY_BUCKET/backend-dist.tar.gz" --only-show-errors || true
           exit 1
 

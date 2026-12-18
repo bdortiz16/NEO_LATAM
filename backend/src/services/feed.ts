@@ -73,4 +73,16 @@ export class DeviceService {
     await this.d.repos.devices.update(dev);
     return { registered: true as const };
   }
+
+  /** Borra el token push del dispositivo actual (logout / cambio de cuenta en la app). Idempotente. */
+  async unregisterPushToken(userId: string, deviceId: string) {
+    const dev = await this.d.repos.devices.byId(deviceId);
+    if (!dev || dev.userId !== userId) return { unregistered: false as const };
+    if (dev.pushToken || dev.pushEnvironment) {
+      dev.pushToken = null;
+      dev.pushEnvironment = null;
+      await this.d.repos.devices.update(dev);
+    }
+    return { unregistered: true as const };
+  }
 }

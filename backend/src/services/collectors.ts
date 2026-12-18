@@ -13,13 +13,14 @@ import type {
 import { newId } from '../lib/clock.js';
 import { assertDeliverableEmail } from '../lib/email-validator.js';
 import { AppError } from '../lib/errors.js';
+import { AMBIGUOUS_PROVIDER_REASON, isDefinitiveProviderRejection } from '../lib/provider-errors.js';
 import { applySpread, convertMinor, parseRate, rateToNumber, toSafeNumber } from '../lib/money.js';
 import {
   getCollectorCountryConfig,
   listSupportedCountries,
   resolveProvidersForAccount,
 } from '../providers/router.js';
-import type { OperationLegTrace, SupportedCountryCode } from '../providers/types.js';
+import type { CopDispersorPayoutResult, OperationLegTrace, SupportedCountryCode } from '../providers/types.js';
 import type { AuthService, AuthSessionResult } from './auth.js';
 import type { AdminContext, AuditService } from './admin/audit.js';
 import type { KeyedMutex, ServiceDeps } from './deps.js';
@@ -2417,19 +2418,87 @@ export class CollectorService {
 
       await this.ledger.hold(recaudoOwnerId, 'COP', amountMinor, txnId);
 
-      const res = await this.d.copDispersor.disperseCop({
-        idempotencyKey: idemKey,
-        companyUserId: businessUser.id,
-        amountMinor,
-        destinationAccount: input.destinationAccount.trim(),
-        destinationHolderName: input.destinationHolderName.trim(),
-        reference: ref,
-        rail: input.rail,
-        destinationBank: input.destinationBank?.trim() || undefined,
-        destinationAccountType: input.destinationAccountType,
-        destinationDocumentType: input.destinationDocumentType,
-        destinationDocumentNumber: input.destinationDocumentNumber?.trim() || undefined,
-      });
+      let res: CopDispersorPayoutResult;
+      try {
+        res = await this.d.copDispersor.disperseCop({
+          idempotencyKey: idemKey,
+          companyUserId: businessUser.id,
+          amountMinor,
+          destinationAccount: input.destinationAccount.trim(),
+          destinationHolderName: input.destinationHolderName.trim(),
+          reference: ref,
+          rail: input.rail,
+          destinationBank: input.destinationBank?.trim() || undefined,
+          destinationAccountType: input.destinationAccountType,
+          destinationDocumentType: input.destinationDocumentType,
+          destinationDocumentNumber: input.destinationDocumentNumber?.trim() || undefined,
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'provider_error';
+        if (isDefinitiveProviderRejection(err)) {
+          // Rechazo DEFINITIVO de validación del proveedor: nada se ejecutó → sigue el flujo `failed` (libera el hold).
+          res = { provider: this.d.copDispersor.providerId, providerReference: '', status: 'failed', failureReason: errMsg };
+        } else {
+          // Resultado AMBIGUO (timeout / red / 5xx / error no tipado): el proveedor pudo haber ejecutado la dispersión.
+          // NO se libera el hold (dinero gratis) ni se asume éxito: queda `pending` marcada para conciliación manual.
+          const ambiguousTxn: Transaction = {
+            id: txnId,
+            userId: businessUser.id,
+            type: 'transfer',
+            direction: 'out',
+            currency: 'COP',
+            amountMinor,
+            feeMinor: 0n,
+            status: 'pending',
+            title: input.destinationHolderName.trim(),
+            subtitle: `Dispersión COP · ${this.d.copDispersor.providerId}`,
+            description: ref,
+            conversion: null,
+            beneficiaryId: null,
+            quoteId: null,
+            providerRef: id,
+            flagged: true,
+            failureReason: AMBIGUOUS_PROVIDER_REASON,
+            createdAt: now,
+            updatedAt: now,
+          };
+          await this.d.repos.transactions.create(ambiguousTxn);
+          const ambiguousView: BusinessDispersionView = {
+            id,
+            companyUserId: businessUser.id,
+            amountMinor: toSafeNumber(amountMinor),
+            currency: 'COP',
+            destinationAccount: input.destinationAccount.trim(),
+            destinationHolderName: input.destinationHolderName.trim(),
+            reference: ref,
+            rail: input.rail,
+            destinationBank: input.destinationBank?.trim() || undefined,
+            provider: this.d.copDispersor.providerId,
+            providerReference: null,
+            status: 'pending',
+            failureReason: AMBIGUOUS_PROVIDER_REASON,
+            transactionId: ambiguousTxn.id,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+          };
+          this.dispersions.set(id, ambiguousView);
+          this.dispersionByIdempotency.set(composite, id);
+          this.d.logger.error(
+            { dispersionId: id, txnId, companyUserId: businessUser.id, provider: this.d.copDispersor.providerId, err: errMsg },
+            'cop dispersion outcome AMBIGUOUS: hold kept, registered as pending + flagged for manual reconciliation',
+          );
+          await this.recordUserAudit(
+            businessUser,
+            'business.cop_dispersion_ambiguous',
+            'business_dispersion',
+            id,
+            `Resultado ambiguo del dispersor (${errMsg}); retención conservada, requiere conciliación manual`,
+            null,
+            ambiguousView,
+          );
+          return ambiguousView;
+        }
+      }
 
       if (res.status === 'failed') {
         await this.ledger.releaseHold(recaudoOwnerId, 'COP', amountMinor, txnId);
@@ -2576,13 +2645,15 @@ export class CollectorService {
       let matched: CollectorCollection | null = null;
       if (reqId) {
         const colId = this.collectionByProviderReq.get(reqId);
-        if (colId) matched = this.collections.get(colId) ?? null;
+        const candidate = colId ? (this.collections.get(colId) ?? null) : null;
+        if (candidate && candidate.provider === 'foxbit') matched = candidate;
       }
       if (!matched && sn) {
         const users = await this.d.repos.users.listAll();
         const collector = users.find((u) => u.collector?.foxbitSubMemberSn === sn);
         if (collector) {
           for (const col of this.collections.values()) {
+            if (col.provider !== 'foxbit') continue;
             if (col.collectorUserId !== collector.id) continue;
             if (col.status !== 'pending' && col.status !== 'pending_settlement') continue;
             if (amountMinor !== null && col.originalAmountMinor !== amountMinor) continue;

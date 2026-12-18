@@ -302,6 +302,10 @@ actor APIClient: CuyPayAPI {
         let _: RegisterPushTokenResponse = try await send(.post("/me/push-token", body: body))
     }
 
+    func unregisterPushToken() async throws {
+        let _: EmptyResponse = try await send(.delete("/me/push-token"))
+    }
+
     // MARK: - KYC
 
     func sumsubToken() async throws -> SumsubTokenResponse {

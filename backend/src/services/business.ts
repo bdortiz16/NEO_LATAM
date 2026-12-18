@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -16,6 +16,7 @@ import {
 import { newId } from '../lib/clock.js';
 import { assertDeliverableEmail } from '../lib/email-validator.js';
 import { AppError } from '../lib/errors.js';
+import { AMBIGUOUS_PROVIDER_REASON, isDefinitiveProviderRejection } from '../lib/provider-errors.js';
 import type { AuthService, AuthSessionResult } from './auth.js';
 import type { AdminContext, AuditService } from './admin/audit.js';
 import type { DepositService } from './deposits.js';
@@ -1240,8 +1241,10 @@ export class BusinessService {
     if (!fromId || !toId || fromId === toId) {
       throw new AppError('VALIDATION_ERROR', 'El origen y el destino deben ser cuentas distintas.');
     }
+    await assertNotFrozen(this.d, user.id);
 
-    const allKeys = await this.d.repos.brebKeys.listByUser(user.id);
+    return this.mutex.run(user.id, async () => {
+      const allKeys = await this.d.repos.brebKeys.listByUser(user.id);
     const subAccounts = allKeys.filter((k) => k.provider === 'mono' && k.purpose === 'sub_account');
     const balOf = (k: BrebKey) => {
       const c = k.collectedMinor ?? 0n;
@@ -1304,12 +1307,13 @@ export class BusinessService {
     };
     await this.d.repos.transactions.create(txn);
     this.d.logger.info({ userId: user.id, fromId, toId, amountMinor: input.amountMinor.toString() }, 'business internal balance moved');
-    return {
-      moved: true,
-      transaction: this.presentPayment(txn),
-      from: fromSub ? this.presentBrebAccount(fromSub) : null,
-      to: toSub ? this.presentBrebAccount(toSub) : null,
-    };
+      return {
+        moved: true,
+        transaction: this.presentPayment(txn),
+        from: fromSub ? this.presentBrebAccount(fromSub) : null,
+        to: toSub ? this.presentBrebAccount(toSub) : null,
+      };
+    });
   }
 
   // ───────────── Fase 2: Envíos de dinero por Bre-B (Mono) ─────────────
@@ -1366,7 +1370,7 @@ export class BusinessService {
     }
     await assertNotFrozen(this.d, user.id);
     // Serializa por empresa: saldo + OTP + retención son check-then-act (sin esto, N requests simultáneas sobregiran).
-    return this.mutex.run(`biz_breb:${user.id}`, () => this.sendBrebLocked(user, input));
+    return this.mutex.run(user.id, () => this.sendBrebLocked(user, input));
   }
 
   private async sendBrebLocked(
@@ -1471,14 +1475,33 @@ export class BusinessService {
       await this.d.repos.transactions.update(txn);
       return this.presentPayment(txn);
     } catch (err) {
-      if (txn.status === 'pending' && !txn.providerRef) {
+      if (txn.status !== 'pending') throw err;
+      if (!txn.providerRef && isDefinitiveProviderRejection(err)) {
+        // Rechazo DEFINITIVO (validación 4xx del proveedor): el pago no se ejecutó → se libera la retención.
         await this.ledger.releaseHold(user.id, 'COP', input.amountMinor, txn.id).catch(() => undefined);
         txn.status = 'failed';
         txn.failureReason = err instanceof Error ? err.message : 'provider_error';
         txn.updatedAt = this.d.clock.now();
         await this.d.repos.transactions.update(txn);
+        throw err;
       }
-      throw err;
+      // Resultado AMBIGUO (timeout / red / 5xx / error no tipado, o fallo posterior a que Mono aceptara el pago):
+      // el pago pudo ejecutarse → NO se libera la retención ni se marca failed. Queda `pending` con el hold intacto y
+      // `TransferService.syncPending` concilia con Mono por external_id (= txn.id): successful → liquida; failed → libera;
+      // sin rastro tras 24 h → `flagged` para revisión manual.
+      txn.failureReason = AMBIGUOUS_PROVIDER_REASON;
+      txn.updatedAt = this.d.clock.now();
+      await this.d.repos.transactions.update(txn).catch(() => undefined);
+      this.d.logger.error(
+        { txnId: txn.id, userId: user.id, providerRef: txn.providerRef, err: err instanceof Error ? err.message : String(err) },
+        'business Bre-B send outcome AMBIGUOUS: hold kept, transaction left pending for reconciliation',
+      );
+      if (sourceAccount) {
+        // Conservador: el monto se considera gastado mientras no se concilie (evita reutilizar el saldo si el pago salió).
+        sourceAccount.spentMinor = (sourceAccount.spentMinor ?? 0n) + input.amountMinor;
+        await this.d.repos.brebKeys.update(sourceAccount).catch(() => undefined);
+      }
+      return this.presentPayment(txn);
     }
   }
 
@@ -1516,7 +1539,9 @@ export class BusinessService {
     if (input.amountMinor < 1_000_00n) {
       throw new AppError('VALIDATION_ERROR', 'El saldo inicial mínimo para una tarjeta es $1.000 COP.');
     }
-    const wallet = await this.ledger.wallet(user.id, 'COP');
+    await assertNotFrozen(this.d, user.id);
+    return this.mutex.run(user.id, async () => {
+      const wallet = await this.ledger.wallet(user.id, 'COP');
     if (wallet.availableMinor < input.amountMinor) {
       throw new AppError('INSUFFICIENT_FUNDS', 'Saldo disponible insuficiente en COP para asignar a la tarjeta.');
     }
@@ -1609,11 +1634,12 @@ export class BusinessService {
         .syncCardSpendingLimit({ providerCardId: card.providerCardId, allowedAmountMinor: input.amountMinor })
         .catch(() => undefined);
     }
-    this.d.logger.info(
-      { userId: user.id, cardId: card.id, recipientName, amountMinor: input.amountMinor.toString(), providerSaleId: card.providerSaleId ?? null },
-      'business client card issued with allocated balance',
-    );
-    return this.presentCard(card);
+      this.d.logger.info(
+        { userId: user.id, cardId: card.id, recipientName, amountMinor: input.amountMinor.toString(), providerSaleId: card.providerSaleId ?? null },
+        'business client card issued with allocated balance',
+      );
+      return this.presentCard(card);
+    });
   }
 
   async fundClientCard(user: User, cardId: string, amountMinor: bigint) {
@@ -1624,7 +1650,9 @@ export class BusinessService {
     if (amountMinor < 1_000_00n) {
       throw new AppError('VALIDATION_ERROR', 'El monto mínimo de recarga es $1.000 COP.');
     }
-    const card = await this.d.repos.cards.byId(cardId);
+    await assertNotFrozen(this.d, user.id);
+    return this.mutex.run(user.id, async () => {
+      const card = await this.d.repos.cards.byId(cardId);
     if (!card || card.userId !== user.id) throw new AppError('NOT_FOUND', 'Tarjeta no encontrada.');
     if (card.status === 'canceled') {
       throw new AppError('CONFLICT', 'No puedes recargar una tarjeta cancelada.');
@@ -1662,12 +1690,13 @@ export class BusinessService {
     card.allocatedMinor = (card.allocatedMinor ?? 0n) + amountMinor;
     card.updatedAt = now;
     await this.d.repos.cards.update(card);
-    if (this.d.coinsenda.syncCardSpendingLimit) {
-      await this.d.coinsenda
-        .syncCardSpendingLimit({ providerCardId: card.providerCardId, allowedAmountMinor: card.allocatedMinor })
-        .catch(() => undefined);
-    }
-    return this.presentCard(card);
+      if (this.d.coinsenda.syncCardSpendingLimit) {
+        await this.d.coinsenda
+          .syncCardSpendingLimit({ providerCardId: card.providerCardId, allowedAmountMinor: card.allocatedMinor })
+          .catch(() => undefined);
+      }
+      return this.presentCard(card);
+    });
   }
 
   async setClientCardState(user: User, cardId: string, nextState: 'active' | 'frozen' | 'canceled') {
@@ -1675,7 +1704,10 @@ export class BusinessService {
     if (user.business.status !== 'approved' || !this.effectiveFeatures(user).issueCards) {
       throw new AppError('FORBIDDEN', 'La gestión de tarjetas no está habilitada para tu empresa.');
     }
-    const card = await this.d.repos.cards.byId(cardId);
+    await assertNotFrozen(this.d, user.id);
+    // Serializa por empresa: dos cancelaciones simultáneas NO pueden devolver dos veces el saldo asignado.
+    return this.mutex.run(user.id, async () => {
+      const card = await this.d.repos.cards.byId(cardId);
     if (!card || card.userId !== user.id) throw new AppError('NOT_FOUND', 'Tarjeta no encontrada.');
     if (card.status === 'canceled') throw new AppError('CONFLICT', 'La tarjeta ya está cancelada.');
 
@@ -1713,9 +1745,10 @@ export class BusinessService {
         card.allocatedMinor = 0n;
       }
     }
-    card.updatedAt = now;
-    await this.d.repos.cards.update(card);
-    return this.presentCard(card);
+      card.updatedAt = now;
+      await this.d.repos.cards.update(card);
+      return this.presentCard(card);
+    });
   }
 
   async getClientCardLookUrl(user: User, cardId: string) {
@@ -1990,7 +2023,14 @@ export class BusinessService {
   /** Endpoint del hardware / puente MQTT: reporta señal y recoge comandos pendientes (voz o QR en pantalla). */
   async hardwarePoll(serialNumber: string, token: string, ackCommandId?: string) {
     const dev = await this.d.repos.businessDevices.bySerial(serialNumber);
-    if (!dev || dev.deviceToken !== token) throw new AppError('UNAUTHORIZED', 'Dispositivo no autorizado.');
+    const tokenOk =
+      Boolean(dev) &&
+      (() => {
+        const a = Buffer.from(dev!.deviceToken, 'utf8');
+        const b = Buffer.from(token, 'utf8');
+        return a.length === b.length && timingSafeEqual(a, b);
+      })();
+    if (!dev || !tokenOk) throw new AppError('UNAUTHORIZED', 'Dispositivo no autorizado.');
     if (dev.status === 'blocked') throw new AppError('FORBIDDEN', 'Dispositivo bloqueado.');
     const now = this.d.clock.now();
     dev.lastSeenAt = now;

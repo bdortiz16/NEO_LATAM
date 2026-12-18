@@ -134,6 +134,12 @@ export function registerAccountRoutes(app: FastifyInstance, { deps, services }: 
     );
   });
 
+  // Desregistra el push del dispositivo actual (la app lo llama al cerrar sesión / cambiar de cuenta).
+  app.delete('/me/push-token', auth, async (req, reply) => {
+    await services.devices.unregisterPushToken(req.auth!.userId, req.auth!.deviceId);
+    return reply.status(204).send();
+  });
+
   app.get('/wallets', auth, async (req) => {
     const q = parse(WalletsQuery, req.query ?? {});
     const wantsSync = q.sync === '1' || q.sync === 'true';

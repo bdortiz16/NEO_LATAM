@@ -65,7 +65,7 @@ export type StreamStatus = "connecting" | "open" | "error" | "closed";
 
 export interface AdminApi {
   readonly mode: "mock" | "live";
-  login(email: string, password: string): Promise<{ mfaToken: string; mfaRequired: true; expiresIn: number }>;
+  login(email: string, password: string): Promise<{ mfaToken: string; mfaRequired: true; expiresIn: number; emailSent?: boolean; maskedEmail?: string | null }>;
   mfa(mfaToken: string, code: string): Promise<{ accessToken: string; expiresIn: number; admin: Admin }>;
   logout(): Promise<void>;
   me(): Promise<Admin>;

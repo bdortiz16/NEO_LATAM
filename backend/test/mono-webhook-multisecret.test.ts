@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { parseMonoWebhookEvent, verifyMonoWebhookSignature } from '../src/adapters/mono/webhook.js';
 
 describe('verifyMonoWebhookSignature con varios secretos (prod + sandbox)', () => {
+  // t= se valida contra el reloj (±5 min, anti-replay): se fija «ahora» en el instante firmado.
+  const AT_SIGNING_TIME = { nowMs: 1797010000 * 1000 };
   const body = Buffer.from(JSON.stringify({ event: 'collection.paid', data: { id: 'col_1' } }));
   const sign = (secret: string) => {
     const t = '1797010000';
@@ -10,13 +12,13 @@ describe('verifyMonoWebhookSignature con varios secretos (prod + sandbox)', () =
   };
 
   it('acepta la firma de cualquiera de los secretos configurados', () => {
-    expect(verifyMonoWebhookSignature(['prod_secret', 'sandbox_secret'], body, sign('sandbox_secret'))).toBe(true);
-    expect(verifyMonoWebhookSignature(['prod_secret', 'sandbox_secret'], body, sign('prod_secret'))).toBe(true);
+    expect(verifyMonoWebhookSignature(['prod_secret', 'sandbox_secret'], body, sign('sandbox_secret'), AT_SIGNING_TIME)).toBe(true);
+    expect(verifyMonoWebhookSignature(['prod_secret', 'sandbox_secret'], body, sign('prod_secret'), AT_SIGNING_TIME)).toBe(true);
   });
 
   it('rechaza firmas de secretos desconocidos e ignora secretos vacíos', () => {
-    expect(verifyMonoWebhookSignature(['prod_secret', undefined, ''], body, sign('otro'))).toBe(false);
-    expect(verifyMonoWebhookSignature([undefined], body, sign('otro'))).toBe(false);
+    expect(verifyMonoWebhookSignature(['prod_secret', undefined, ''], body, sign('otro'), AT_SIGNING_TIME)).toBe(false);
+    expect(verifyMonoWebhookSignature([undefined], body, sign('otro'), AT_SIGNING_TIME)).toBe(false);
   });
 });
 

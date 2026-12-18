@@ -46,7 +46,22 @@ export interface CulqiChargeResult {
   userMessage: string | null;
   paymentMethod: 'yape' | 'card';
   payerLabel: string;
+  /**
+   * `true` = cargo real (llave live), `false` = cargo de prueba (llave sk_test_), `null` = no distinguible.
+   * Se deduce de `livemode` (si Culqi lo envía) o del prefijo del id (`chr_live_` / `chr_test_`).
+   */
+  livemode?: boolean | null;
   raw?: unknown;
+}
+
+/** ¿El objeto de Culqi (cargo/orden) es de prueba o real? `null` si no es distinguible. */
+export function detectCulqiLivemode(id: string | null | undefined, raw?: unknown): boolean | null {
+  const lm = (raw as { livemode?: unknown } | null | undefined)?.livemode;
+  if (typeof lm === 'boolean') return lm;
+  const s = String(id ?? '');
+  if (/^[a-z]{3}_live_/.test(s)) return true;
+  if (/^[a-z]{3}_test_/.test(s)) return false;
+  return null;
 }
 
 export interface CulqiGateway {
@@ -215,6 +230,7 @@ export class LiveCulqiGateway implements CulqiGateway {
       userMessage: typeof outcome.user_message === 'string' ? outcome.user_message : null,
       paymentMethod: isYape ? 'yape' : 'card',
       payerLabel,
+      livemode: detectCulqiLivemode(String(data.id ?? ''), data),
       raw: data,
     };
   }
@@ -258,6 +274,7 @@ export class MockCulqiGateway implements CulqiGateway {
       userMessage: 'Su compra ha sido exitosa.',
       paymentMethod: isYape ? 'yape' : 'card',
       payerLabel: isYape ? 'Yape · 999***999' : 'Visa •••• 4242',
+      livemode: false,
     };
   }
 

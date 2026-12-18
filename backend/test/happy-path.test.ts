@@ -185,6 +185,7 @@ describe('flujo completo (happy path)', () => {
 
   it('re-registro con el mismo teléfono vincula un nuevo dispositivo a la misma cuenta', async () => {
     const a = await registerUser(env, { phone: '+573005550000' });
+    env.clock.advanceSeconds(31); // throttle de OTP por celular: mín. 30 s entre envíos
     const b = await registerUser(env, { phone: '+573005550000' });
     expect(b.session.userId).toBe(a.session.userId);
     expect(b.session.deviceId).not.toBe(a.session.deviceId);
@@ -196,7 +197,7 @@ describe('flujo completo (happy path)', () => {
     try {
       const codes: number[] = [];
       for (let i = 0; i < 4; i++) {
-        codes.push((await limited.app.inject({ method: 'POST', url: '/v1/auth/otp/request', payload: { phone: '+573001112233' } })).statusCode);
+        codes.push((await limited.app.inject({ method: 'POST', url: '/v1/auth/otp/request', payload: { phone: `+57300111223${i}` } })).statusCode);
       }
       expect(codes).toEqual([200, 200, 200, 429]);
     } finally {

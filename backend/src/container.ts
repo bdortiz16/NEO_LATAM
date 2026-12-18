@@ -279,7 +279,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
   push.start();
   const providers = new ProviderHealthService(deps);
   const treasury = new TreasuryService(deps, audit);
-  const savings = new SavingsService(deps, ledger, audit);
+  const savings = new SavingsService(deps, ledger, audit, mutex);
   const loans = new LoansService(deps, ledger, mutex, audit);
   const cards = new CardService(deps, ledger, idempotency, mutex);
   const pix = new PixService(deps, ledger, limits, audit, mutex);
@@ -306,7 +306,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
   };
 
   const deposits = new DepositService(deps, ledger, limits, mutex);
-  const authService = new AuthService(deps);
+  const authService = new AuthService(deps, mutex);
   const business = new BusinessService(deps, authService, ledger, deposits, audit, mutex);
   const collectors = new CollectorService(deps, authService, audit, ledger, push, mutex);
   const transfers = new TransferService(deps, ledger, limits, beneficiaries, idempotency, mutex);

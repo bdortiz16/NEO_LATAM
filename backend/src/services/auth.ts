@@ -7,7 +7,8 @@ import { p256PublicKeyFromX963, sha256Hex, verifyP256Der } from '../lib/crypto.j
 import { assertDeliverableEmail, isPlaceholderEmail } from '../lib/email-validator.js';
 import { AppError } from '../lib/errors.js';
 import { sameName } from '../lib/names.js';
-import type { ServiceDeps } from './deps.js';
+import { hashPassword as scryptHash, isScryptHash, verifyPassword as scryptVerify, verifyPasswordSync } from '../lib/password.js';
+import { KeyedMutex, type ServiceDeps } from './deps.js';
 import { FACE_MISMATCH_MESSAGE, FACE_PENDING_MESSAGE, FaceVerifier, IDENTITY_LOCKED_MESSAGE, isFaceRequired } from './identity.js';
 import { assertNotFrozen } from './runtime-config.js';
 
@@ -55,6 +56,15 @@ export const STEP_UP_MAX_ATTEMPTS = 5;
 /** Envío inicial + 3 reenvíos. */
 export const STEP_UP_MAX_SENDS = 4;
 export const STEP_UP_RESEND_COOLDOWN_MS = 30_000;
+/** Bloqueo por cuenta: tras N fallos de contraseña/PIN (o de códigos del step-up) la cuenta se bloquea LOCK_MS. */
+export const LOGIN_MAX_FAILED_ATTEMPTS = 5;
+export const LOGIN_LOCK_MS = 15 * 60_000;
+/** Throttle de envíos de OTP por celular (costo SMS/WhatsApp): máx. por hora y separación mínima entre envíos. */
+export const OTP_SEND_MAX_PER_HOUR = 5;
+export const OTP_SEND_MIN_INTERVAL_MS = 30_000;
+const OTP_SEND_WINDOW_MS = 3_600_000;
+/** Tope de entradas de los mapas en memoria (anti-crecimiento por claves controladas por el atacante). */
+const MEMORY_MAP_CAP = 10_000;
 const STEP_UP_EXPIRED_MESSAGE = 'Tu verificación venció. Por seguridad, inicia sesión de nuevo.';
 const ACCOUNT_EXISTS_MESSAGE = 'Ya tienes una cuenta con este celular. Ingresa con tu contraseña o recupérala.';
 
@@ -62,7 +72,18 @@ export class AuthService {
   private readonly jwtKey: Uint8Array;
   private readonly face: FaceVerifier;
 
-  constructor(private readonly d: ServiceDeps) {
+  /** Envíos de OTP por celular (marcas de tiempo, ms). En memoria del proceso: con varias instancias, mover a Redis/PostgreSQL. */
+  private readonly otpSends = new Map<string, number[]>();
+  /** Fallos de login de celulares inexistentes: misma política de bloqueo que cuentas reales (no enumerar usuarios). */
+  private readonly unknownLogins = new Map<string, { fails: number; lockedUntil: number }>();
+  /** Tickets señuelo de recuperación para celulares inexistentes (misma forma de respuesta que un ticket real). */
+  private readonly decoyTickets = new Map<string, { attempts: number; sends: number; lastSentAt: number; expiresAt: number }>();
+  private dummyHash: Promise<string> | null = null;
+
+  constructor(
+    private readonly d: ServiceDeps,
+    private readonly mutex: KeyedMutex = new KeyedMutex(),
+  ) {
     this.jwtKey = new TextEncoder().encode(d.config.JWT_SECRET);
     this.face = new FaceVerifier(d);
   }
@@ -71,8 +92,92 @@ export class AuthService {
     return createHmac('sha256', this.d.config.JWT_SECRET).update(`${otpId}:${code}`).digest('hex');
   }
 
+  /** Esquema ANTIGUO (HMAC-SHA256 hex). Solo para verificar hashes heredados y para flujos síncronos de Empresas/recaudadores. */
   private hashPassword(userId: string, password: string): string {
     return createHmac('sha256', this.d.config.JWT_SECRET).update(`${userId}:${password}`).digest('hex');
+  }
+
+  /** Hash para contraseñas NUEVAS o cambiadas: scrypt con sal propia (`scrypt$N$r$p$salt$hash`, lib/password.ts). */
+  private newPasswordHash(password: string): Promise<string> {
+    return scryptHash(password);
+  }
+
+  private legacyMatches(userId: string, stored: string, password: string): boolean {
+    const expected = Buffer.from(stored, 'hex');
+    const actual = Buffer.from(this.hashPassword(userId, password), 'hex');
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  }
+
+  /** Costo de una verificación scrypt contra un hash señuelo (igualar tiempos de rutas sin hash scrypt real). */
+  private async dummyScryptVerify(password: string): Promise<void> {
+    this.dummyHash ??= scryptHash('cuypay-dummy-password-for-timing');
+    await scryptVerify(password, await this.dummyHash);
+  }
+
+  /**
+   * Verifica la contraseña guardada aceptando ambos formatos (scrypt nuevo o HMAC antiguo).
+   * Todos los caminos fallidos cuestan ~1 scrypt para no filtrar el formato ni la existencia de la cuenta por tiempo.
+   */
+  private async verifyStoredPassword(user: User, password: string): Promise<boolean> {
+    const stored = user.passwordHash;
+    if (!stored) return false;
+    if (isScryptHash(stored)) return scryptVerify(password, stored);
+    const ok = this.legacyMatches(user.id, stored, password);
+    if (!ok) await this.dummyScryptVerify(password);
+    return ok;
+  }
+
+  private lockedError(untilMs: number): AppError {
+    const retryAfterSeconds = Math.max(1, Math.ceil((untilMs - this.d.clock.now().getTime()) / 1000));
+    return new AppError(
+      'RATE_LIMITED',
+      `Demasiados intentos fallidos. Intenta de nuevo en ${Math.ceil(retryAfterSeconds / 60)} min o recupera tu contraseña.`,
+      { retryAfterSeconds },
+    );
+  }
+
+  /** Lee-modifica-escribe el usuario bajo el mutex de contadores (relee para no pisar otros cambios). */
+  private async mutateUser(userId: string, fn: (u: User) => void): Promise<User | null> {
+    const u = await this.d.repos.users.byId(userId);
+    if (!u) return null;
+    fn(u);
+    await this.d.repos.users.update(u);
+    return u;
+  }
+
+  private withUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+    return this.mutex.run(`authctr:${userId}`, fn);
+  }
+
+  private trimMap<V>(m: Map<string, V>): void {
+    while (m.size > MEMORY_MAP_CAP) {
+      const first = m.keys().next();
+      if (first.done) break;
+      m.delete(first.value);
+    }
+  }
+
+  /**
+   * Throttle de envíos de OTP por celular (`key` = celular, o `forgot:<celular>` para la recuperación): mínimo 30 s entre envíos y máximo 5 por hora.
+   * Sincrónico (sin awaits entre chequeo y registro) → atómico dentro del proceso.
+   * Se aplica igual exista o no la cuenta (no enumera usuarios).
+   */
+  private consumeOtpSendSlot(key: string): void {
+    const nowMs = this.d.clock.now().getTime();
+    const recent = (this.otpSends.get(key) ?? []).filter((t) => nowMs - t < OTP_SEND_WINDOW_MS);
+    const last = recent[recent.length - 1];
+    if (last !== undefined && nowMs - last < OTP_SEND_MIN_INTERVAL_MS) {
+      const retryAfterSeconds = Math.ceil((OTP_SEND_MIN_INTERVAL_MS - (nowMs - last)) / 1000);
+      throw new AppError('RATE_LIMITED', 'Espera unos segundos antes de pedir un nuevo código.', { retryAfterSeconds });
+    }
+    if (recent.length >= OTP_SEND_MAX_PER_HOUR) {
+      const retryAfterSeconds = Math.ceil((recent[0]! + OTP_SEND_WINDOW_MS - nowMs) / 1000);
+      throw new AppError('RATE_LIMITED', 'Superaste el número de códigos por hora. Intenta de nuevo más tarde.', { retryAfterSeconds });
+    }
+    recent.push(nowMs);
+    this.otpSends.delete(key); // reinserta al final: el recorte elimina primero los más antiguos
+    this.otpSends.set(key, recent);
+    this.trimMap(this.otpSends);
   }
 
   private generatePhoneOtpCode(): string {
@@ -113,6 +218,7 @@ export class AuthService {
   // ───────────── OTP (WhatsApp / SMS / Correo) ─────────────
 
   async requestOtp(phone: string) {
+    this.consumeOtpSendSlot(phone);
     const now = this.d.clock.now();
     const id = newId('otp', now);
     const code = this.generatePhoneOtpCode();
@@ -144,44 +250,47 @@ export class AuthService {
     };
   }
 
-  private async validateOtpCode(otp: Otp, code: string): Promise<Otp> {
-    const now = this.d.clock.now();
-    if (otp.consumedAt || otp.expiresAt <= now || otp.attempts >= this.d.config.OTP_MAX_ATTEMPTS) {
-      throw new AppError('OTP_INVALID', 'Código de verificación inválido o vencido');
-    }
-
-    if (otp.verificationMode === 'twilio_verify' && !otp.verifiedAt) {
-      const approved = this.d.otp.verifyExternal ? await this.d.otp.verifyExternal(otp.phone, code) : false;
-      if (!approved) {
-        otp.attempts += 1;
-        await this.d.repos.otps.update(otp);
-        throw new AppError('OTP_INVALID', 'Código de verificación inválido o vencido', {
+  /**
+   * Valida un OTP. El intento se cuenta y se guarda ANTES de comparar, y todo se serializa por id de OTP:
+   * adivinar en paralelo no evade el límite (cada petición ve el contador ya incrementado por la anterior).
+   * Si el código es correcto, el intento se devuelve (solo cuentan los fallos).
+   */
+  private validateOtpCode(otpRef: Otp, code: string): Promise<Otp> {
+    return this.mutex.run(`otp:${otpRef.id}`, async () => {
+      const otp = (await this.d.repos.otps.byId(otpRef.id)) ?? otpRef;
+      const now = this.d.clock.now();
+      if (otp.consumedAt || otp.expiresAt <= now || otp.attempts >= this.d.config.OTP_MAX_ATTEMPTS) {
+        throw new AppError('OTP_INVALID', 'Código de verificación inválido o vencido');
+      }
+      const invalid = () =>
+        new AppError('OTP_INVALID', 'Código de verificación inválido o vencido', {
           attemptsLeft: Math.max(0, this.d.config.OTP_MAX_ATTEMPTS - otp.attempts),
         });
-      }
-      // Fijamos el hash verificado para permitir que el paso final de registro consuma este mismo OTP sin doble consulta a Twilio Verify.
-      otp.verifiedAt = now;
-      otp.codeHash = this.hashOtp(otp.id, code);
-      otp.verificationMode = 'local';
-      await this.d.repos.otps.update(otp);
-      return otp;
-    }
 
-    const a = Buffer.from(otp.codeHash, 'hex');
-    const b = Buffer.from(this.hashOtp(otp.id, code), 'hex');
-    if (a.length !== b.length || !timingSafeEqual(a, b)) {
       otp.attempts += 1;
       await this.d.repos.otps.update(otp);
-      throw new AppError('OTP_INVALID', 'Código de verificación inválido o vencido', {
-        attemptsLeft: Math.max(0, this.d.config.OTP_MAX_ATTEMPTS - otp.attempts),
-      });
-    }
 
-    if (!otp.verifiedAt) {
-      otp.verifiedAt = now;
+      if (otp.verificationMode === 'twilio_verify' && !otp.verifiedAt) {
+        const approved = this.d.otp.verifyExternal ? await this.d.otp.verifyExternal(otp.phone, code) : false;
+        if (!approved) throw invalid();
+        // Fijamos el hash verificado para permitir que el paso final de registro consuma este mismo OTP sin doble consulta a Twilio Verify.
+        otp.attempts -= 1;
+        otp.verifiedAt = now;
+        otp.codeHash = this.hashOtp(otp.id, code);
+        otp.verificationMode = 'local';
+        await this.d.repos.otps.update(otp);
+        return otp;
+      }
+
+      const a = Buffer.from(otp.codeHash, 'hex');
+      const b = Buffer.from(this.hashOtp(otp.id, code), 'hex');
+      if (a.length !== b.length || !timingSafeEqual(a, b)) throw invalid();
+
+      otp.attempts -= 1;
+      if (!otp.verifiedAt) otp.verifiedAt = now;
       await this.d.repos.otps.update(otp);
-    }
-    return otp;
+      return otp;
+    });
   }
 
   private async verifyOtp(otpId: string, phone: string, code: string): Promise<Otp> {
@@ -260,7 +369,7 @@ export class AuthService {
         userChanged = true;
       }
       if (input.password) {
-        user.passwordHash = this.hashPassword(user.id, input.password);
+        user.passwordHash = await this.newPasswordHash(input.password);
         userChanged = true;
       }
       if (!AuthService.isPlaceholderEmail(rawEmail) && normalizedEmail !== user.email) {
@@ -298,7 +407,7 @@ export class AuthService {
         country: 'CO',
         kycStatus: autoApproveKyc() ? 'approved' : 'not_started',
         tier: autoApproveKyc() ? 'full' : 'basic',
-        passwordHash: input.password ? this.hashPassword(userId, input.password) : undefined,
+        passwordHash: input.password ? await this.newPasswordHash(input.password) : undefined,
         phoneVerifiedAt: now,
         emailVerifiedAt: null,
         createdAt: now,
@@ -506,17 +615,17 @@ export class AuthService {
     }
 
     const requestedEmail = input.email?.trim().toLowerCase();
-    if (requestedEmail && requestedEmail !== user.email.toLowerCase() && otp.email && otp.email.toLowerCase() !== requestedEmail) {
+    if (requestedEmail && requestedEmail !== user.email.toLowerCase() && (!otp.email || otp.email.toLowerCase() !== requestedEmail)) {
       throw new AppError('OTP_INVALID', 'El código ingresado no corresponde al nuevo correo electrónico.');
     }
 
     // Antes de consumir el código: un nombre bloqueado no debe quemar el OTP.
     AuthService.assertNameEditable(user, input);
-    await this.validateOtpCode(otp, input.otpCode);
+    const verifiedOtp = await this.validateOtpCode(otp, input.otpCode);
 
     const now = this.d.clock.now();
-    otp.consumedAt = now;
-    await this.d.repos.otps.update(otp);
+    verifiedOtp.consumedAt = now;
+    await this.d.repos.otps.update(verifiedOtp);
 
     const updated = await this.applyProfileFields(user, {
       firstName: input.firstName,
@@ -673,6 +782,77 @@ export class AuthService {
   // ───────────── Login con contraseña ─────────────
 
   /**
+   * Verifica la contraseña con bloqueo por cuenta (N fallos → LOCK_MS; el contador se reinicia con un éxito).
+   * Debe ejecutarse dentro de `withUserLock(userId)`. Un hash HMAC antiguo válido se migra a scrypt en el acto.
+   * Devuelve el usuario fresco (con contadores/hash actualizados).
+   */
+  private async verifyPasswordWithLockout(userId: string, password: string, wrong: () => AppError): Promise<User> {
+    const first = await this.d.repos.users.byId(userId);
+    if (!first || !first.passwordHash) throw wrong();
+    const lockedUntil = first.loginLockedUntil ? new Date(first.loginLockedUntil).getTime() : 0;
+    if (lockedUntil > this.d.clock.now().getTime()) throw this.lockedError(lockedUntil);
+
+    const ok = await this.verifyStoredPassword(first, password);
+    const now = this.d.clock.now();
+
+    if (!ok) {
+      let lockUntilMs = 0;
+      await this.mutateUser(userId, (u) => {
+        const expired = u.loginLockedUntil && new Date(u.loginLockedUntil).getTime() <= now.getTime();
+        const fails = (expired ? 0 : u.loginFailedAttempts ?? 0) + 1;
+        if (fails >= LOGIN_MAX_FAILED_ATTEMPTS) {
+          lockUntilMs = now.getTime() + LOGIN_LOCK_MS;
+          u.loginFailedAttempts = 0;
+          u.loginLockedUntil = new Date(lockUntilMs);
+        } else {
+          u.loginFailedAttempts = fails;
+          u.loginLockedUntil = null;
+        }
+      });
+      if (lockUntilMs) {
+        this.d.logger.warn({ security: 'login_locked', userId }, 'password attempts exhausted: account locked');
+        throw this.lockedError(lockUntilMs);
+      }
+      throw wrong();
+    }
+
+    // Éxito: reinicia contadores y re-hashea a scrypt si el hash guardado es del esquema antiguo.
+    const needsRehash = !isScryptHash(first.passwordHash);
+    const newHash = needsRehash ? await this.newPasswordHash(password) : null;
+    const dirty = needsRehash || Boolean(first.loginFailedAttempts) || Boolean(first.loginLockedUntil);
+    if (!dirty) return first;
+    const fresh = await this.mutateUser(userId, (u) => {
+      u.loginFailedAttempts = 0;
+      u.loginLockedUntil = null;
+      if (newHash && u.passwordHash === first.passwordHash) {
+        u.passwordHash = newHash;
+        u.updatedAt = now;
+      }
+    });
+    return fresh ?? first;
+  }
+
+  /** Login con celular inexistente: mismo tiempo, mismo error y mismo bloqueo por celular que una cuenta real. */
+  private async rejectUnknownLogin(phone: string, password: string): Promise<never> {
+    const nowMs = this.d.clock.now().getTime();
+    let entry = this.unknownLogins.get(phone);
+    if (entry && entry.lockedUntil > nowMs) throw this.lockedError(entry.lockedUntil);
+    if (entry && entry.lockedUntil !== 0) entry = undefined; // bloqueo vencido
+    await this.dummyScryptVerify(password);
+    const fails = (entry?.fails ?? 0) + 1;
+    this.unknownLogins.delete(phone);
+    if (fails >= LOGIN_MAX_FAILED_ATTEMPTS) {
+      const lockedUntil = nowMs + LOGIN_LOCK_MS;
+      this.unknownLogins.set(phone, { fails: 0, lockedUntil });
+      this.trimMap(this.unknownLogins);
+      throw this.lockedError(lockedUntil);
+    }
+    this.unknownLogins.set(phone, { fails, lockedUntil: 0 });
+    this.trimMap(this.unknownLogins);
+    throw new AppError('UNAUTHORIZED', 'Celular o contraseña incorrectos');
+  }
+
+  /**
    * Login con contraseña. Dispositivo conocido (llave pública activa) → sesión inmediata.
    * Dispositivo nuevo o sin llave → NO se crea dispositivo ni sesión: se abre un step-up (lst_) con
    * código al celular (WhatsApp/SMS) + código al correo y, si aplica, verificación con rostro (Sumsub).
@@ -683,21 +863,21 @@ export class AuthService {
     deviceName?: string;
     devicePublicKey?: string;
   }): Promise<PasswordLoginResult> {
-    const user = await this.d.repos.users.byPhone(input.phone);
-    if (!user) {
-      throw new AppError('UNAUTHORIZED', 'Celular o contraseña incorrectos');
-    }
+    const found = await this.d.repos.users.byPhone(input.phone);
+    // Celular inexistente: mismo costo (scrypt señuelo), mismo error y mismo bloqueo que una contraseña errónea.
+    if (!found) await this.rejectUnknownLogin(input.phone, input.password);
+    const knownId = found!.id;
+
+    let user: User = found!;
     let pendingPasswordHash: string | null = null;
-    if (!user.passwordHash) {
+    if (!found!.passwordHash) {
       // Migración suave: si el usuario se registró antes del soporte de contraseña, la fijamos en este
       // primer login — pero solo cuando el dispositivo está demostrado (conocido o step-up completo).
-      pendingPasswordHash = this.hashPassword(user.id, input.password);
+      pendingPasswordHash = await this.newPasswordHash(input.password);
     } else {
-      const expectedHash = Buffer.from(user.passwordHash, 'hex');
-      const actualHash = Buffer.from(this.hashPassword(user.id, input.password), 'hex');
-      if (expectedHash.length !== actualHash.length || !timingSafeEqual(expectedHash, actualHash)) {
-        throw new AppError('UNAUTHORIZED', 'Celular o contraseña incorrectos');
-      }
+      user = await this.withUserLock(knownId, () =>
+        this.verifyPasswordWithLockout(knownId, input.password, () => new AppError('UNAUTHORIZED', 'Celular o contraseña incorrectos')),
+      );
     }
     await assertNotFrozen(this.d, user.id);
 
@@ -738,11 +918,15 @@ export class AuthService {
     deviceName?: string;
     devicePublicKey?: string;
   }): Promise<StepUpChallenge> {
+    // Respuesta uniforme: el throttle por celular y el costo de hashear aplican igual exista o no la cuenta.
+    this.consumeOtpSendSlot(`forgot:${input.phone}`);
     const user = await this.d.repos.users.byPhone(input.phone);
-    if (!user) {
-      throw new AppError('NOT_FOUND', 'No encontramos una cuenta con ese celular.');
-    }
+    const pendingPasswordHash = await this.newPasswordHash(input.newPassword);
+    if (!user) return this.decoyStepUp(input.phone);
     await assertNotFrozen(this.d, user.id);
+    // Cuenta con códigos de recuperación agotados: se responde igual que si no existiera (sin enviar nada).
+    const stepUpLock = user.stepUpLockedUntil ? new Date(user.stepUpLockedUntil).getTime() : 0;
+    if (stepUpLock > this.d.clock.now().getTime()) return this.decoyStepUp(input.phone);
 
     const trimmedPubKey = input.devicePublicKey?.trim() || null;
     if (trimmedPubKey) p256PublicKeyFromX963(trimmedPubKey);
@@ -751,8 +935,43 @@ export class AuthService {
       purpose: 'password_reset',
       deviceName: input.deviceName,
       devicePublicKey: trimmedPubKey,
-      pendingPasswordHash: this.hashPassword(user.id, input.newPassword),
+      pendingPasswordHash,
     });
+  }
+
+  private maskedFakeEmail(phone: string): string {
+    const digest = createHmac('sha256', this.d.config.JWT_SECRET).update(`decoy-email:${phone}`).digest();
+    const letter = (b: number) => String.fromCharCode(97 + (b % 26));
+    return `${letter(digest[0]!)}${letter(digest[1]!)}•••${letter(digest[2]!)}@gmail.com`;
+  }
+
+  /** Ticket señuelo (celular sin cuenta): misma estructura que un step-up real, sin OTP ni envío. */
+  private decoyStepUp(phone: string): StepUpChallenge {
+    const now = this.d.clock.now();
+    const id = newId('lst', now);
+    const expiresAt = new Date(now.getTime() + STEP_UP_TTL_MS);
+    this.decoyTickets.set(id, { attempts: 0, sends: 1, lastSentAt: now.getTime(), expiresAt: expiresAt.getTime() });
+    this.trimMap(this.decoyTickets);
+    const requiresEmail = Boolean(this.d.emailOtp?.isConfigured);
+    return {
+      ticketId: id,
+      phoneMasked: AuthService.maskPhone(phone),
+      emailMasked: requiresEmail ? this.maskedFakeEmail(phone) : '',
+      requiresFace: false,
+      requiresEmail,
+      expiresAt,
+    };
+  }
+
+  /** Devuelve el ticket señuelo vigente, null si no es señuelo; lanza STEP_UP_EXPIRED si venció. */
+  private decoyEntry(ticketId: string) {
+    const e = this.decoyTickets.get(ticketId);
+    if (!e) return null;
+    if (e.expiresAt <= this.d.clock.now().getTime()) {
+      this.decoyTickets.delete(ticketId);
+      throw new AppError('STEP_UP_EXPIRED', STEP_UP_EXPIRED_MESSAGE);
+    }
+    return e;
   }
 
   // ───────────── Step-up de dispositivo nuevo / recuperación ─────────────
@@ -767,6 +986,8 @@ export class AuthService {
     input: { purpose?: 'login' | 'password_reset'; deviceName?: string; devicePublicKey: string | null; pendingPasswordHash: string | null },
   ): Promise<StepUpChallenge> {
     const now = this.d.clock.now();
+    const stepUpLock = user.stepUpLockedUntil ? new Date(user.stepUpLockedUntil).getTime() : 0;
+    if (stepUpLock > now.getTime()) throw this.lockedError(stepUpLock);
     const purpose = input.purpose ?? 'login';
     const ticket: SecurityTicket = {
       id: newId('lst', now),
@@ -917,7 +1138,31 @@ export class AuthService {
   }
 
   async verifyStepUp(input: { ticketId: string; phoneCode: string; emailCode?: string }): Promise<StepUpVerifyResult> {
-    const { ticket: t, user } = await this.loadStepUp(input.ticketId);
+    const decoy = this.decoyEntry(input.ticketId);
+    if (decoy) return this.verifyDecoyStepUp(input.ticketId, decoy);
+    // Serializado por ticket: los intentos paralelos no pueden evadir el límite de STEP_UP_MAX_ATTEMPTS.
+    return this.mutex.run(`su:${input.ticketId}`, () => this.verifyStepUpLocked(input));
+  }
+
+  /** Mismo comportamiento observable que un ticket real con códigos incorrectos. */
+  private verifyDecoyStepUp(ticketId: string, decoy: { attempts: number }): never {
+    if (decoy.attempts >= STEP_UP_MAX_ATTEMPTS) {
+      this.decoyTickets.delete(ticketId);
+      throw new AppError('STEP_UP_EXPIRED', STEP_UP_EXPIRED_MESSAGE);
+    }
+    decoy.attempts += 1;
+    if (decoy.attempts >= STEP_UP_MAX_ATTEMPTS) {
+      this.decoyTickets.delete(ticketId);
+      throw new AppError('STEP_UP_EXPIRED', 'Superaste los intentos permitidos. Por seguridad, inicia sesión de nuevo.');
+    }
+    throw new AppError('OTP_INVALID', 'Los códigos no son correctos. Revisa el código del celular y el de tu correo.', {
+      attemptsLeft: STEP_UP_MAX_ATTEMPTS - decoy.attempts,
+    });
+  }
+
+  private async verifyStepUpLocked(input: { ticketId: string; phoneCode: string; emailCode?: string }): Promise<StepUpVerifyResult> {
+    const { ticket: t, user: loadedUser } = await this.loadStepUp(input.ticketId);
+    let user = loadedUser;
     if (t.status === 'codes_ok') {
       // Reintento idempotente tras validar los códigos: se entrega un token facial nuevo.
       if (!t.requiresFace) throw new AppError('STEP_UP_EXPIRED', STEP_UP_EXPIRED_MESSAGE);
@@ -928,23 +1173,42 @@ export class AuthService {
       await this.burnStepUp(t);
       throw new AppError('STEP_UP_EXPIRED', STEP_UP_EXPIRED_MESSAGE);
     }
+    const lockedUntil = user.stepUpLockedUntil ? new Date(user.stepUpLockedUntil).getTime() : 0;
+    if (lockedUntil > this.d.clock.now().getTime()) throw this.lockedError(lockedUntil);
+
+    // El intento se cuenta y se guarda ANTES de comparar los códigos (si el proceso muere o hay concurrencia, no se evade).
+    t.attempts += 1;
+    t.updatedAt = this.d.clock.now();
+    await this.d.repos.securityTickets.update(t);
 
     const phoneOtp = await this.checkStepUpCode(t.phoneOtpId, input.phoneCode);
     const emailOtp = t.requiresEmail ? await this.checkStepUpCode(t.emailOtpId, input.emailCode) : null;
     const ok = Boolean(phoneOtp) && (!t.requiresEmail || Boolean(emailOtp));
     const now = this.d.clock.now();
     if (!ok) {
-      t.attempts += 1;
-      t.updatedAt = now;
-      if (t.attempts >= STEP_UP_MAX_ATTEMPTS) {
+      const lockUntilMs = await this.recordStepUpFailure(user.id);
+      // Si este fallo activó el bloqueo de la cuenta, el ticket también se quema (mismo error que al agotar sus 5 intentos;
+      // los siguientes tickets/verificaciones reciben RATE_LIMITED hasta que venza el bloqueo).
+      if (lockUntilMs || t.attempts >= STEP_UP_MAX_ATTEMPTS) {
         await this.burnStepUp(t);
         this.d.logger.warn({ security: 'step_up_locked', userId: user.id, ticketId: t.id }, 'step-up attempts exhausted');
         throw new AppError('STEP_UP_EXPIRED', 'Superaste los intentos permitidos. Por seguridad, inicia sesión de nuevo.');
       }
-      await this.d.repos.securityTickets.update(t);
       throw new AppError('OTP_INVALID', 'Los códigos no son correctos. Revisa el código del celular y el de tu correo.', {
         attemptsLeft: STEP_UP_MAX_ATTEMPTS - t.attempts,
       });
+    }
+
+    // Éxito: el intento no fue un fallo; se reinicia el contador de la cuenta.
+    t.attempts -= 1;
+    if (user.stepUpFailedAttempts || user.stepUpLockedUntil) {
+      user =
+        (await this.withUserLock(user.id, () =>
+          this.mutateUser(user.id, (u) => {
+            u.stepUpFailedAttempts = 0;
+            u.stepUpLockedUntil = null;
+          }),
+        )) ?? user;
     }
 
     for (const otp of [phoneOtp, emailOtp]) {
@@ -964,7 +1228,32 @@ export class AuthService {
     return { kind: 'face', face: { ticketId: t.id, token: f.token, levelName: f.levelName } };
   }
 
+  /** Cuenta un fallo de códigos de step-up/recuperación por usuario (entre tickets). Devuelve el fin del bloqueo si se activó. */
+  private recordStepUpFailure(userId: string): Promise<number> {
+    return this.withUserLock(userId, async () => {
+      const now = this.d.clock.now();
+      let lockUntilMs = 0;
+      await this.mutateUser(userId, (u) => {
+        const expired = u.stepUpLockedUntil && new Date(u.stepUpLockedUntil).getTime() <= now.getTime();
+        const fails = (expired ? 0 : u.stepUpFailedAttempts ?? 0) + 1;
+        if (fails >= LOGIN_MAX_FAILED_ATTEMPTS) {
+          lockUntilMs = now.getTime() + LOGIN_LOCK_MS;
+          u.stepUpFailedAttempts = 0;
+          u.stepUpLockedUntil = new Date(lockUntilMs);
+        } else {
+          u.stepUpFailedAttempts = fails;
+          u.stepUpLockedUntil = null;
+        }
+      });
+      if (lockUntilMs) this.d.logger.warn({ security: 'step_up_account_locked', userId }, 'step-up code attempts exhausted: account locked');
+      return lockUntilMs;
+    });
+  }
+
   private async loadFaceStepUp(ticketId: string) {
+    if (this.decoyEntry(ticketId)) {
+      throw new AppError('VALIDATION_ERROR', 'Primero confirma los códigos enviados a tu celular y a tu correo.');
+    }
     const r = await this.loadStepUp(ticketId);
     if (r.ticket.status !== 'codes_ok' || !r.ticket.requiresFace) {
       throw new AppError('VALIDATION_ERROR', 'Primero confirma los códigos enviados a tu celular y a tu correo.');
@@ -990,6 +1279,22 @@ export class AuthService {
   }
 
   async resendStepUp(ticketId: string): Promise<void> {
+    const decoy = this.decoyEntry(ticketId);
+    if (decoy) {
+      const nowMs = this.d.clock.now().getTime();
+      if (decoy.sends >= STEP_UP_MAX_SENDS) {
+        throw new AppError('RATE_LIMITED', 'Superaste el número de reenvíos. Por seguridad, inicia sesión de nuevo.');
+      }
+      const elapsed = nowMs - decoy.lastSentAt;
+      if (elapsed < STEP_UP_RESEND_COOLDOWN_MS) {
+        throw new AppError('RATE_LIMITED', 'Espera unos segundos antes de pedir nuevos códigos.', {
+          retryAfterSeconds: Math.ceil((STEP_UP_RESEND_COOLDOWN_MS - elapsed) / 1000),
+        });
+      }
+      decoy.sends += 1;
+      decoy.lastSentAt = nowMs;
+      return;
+    }
     const { ticket: t, user } = await this.loadStepUp(ticketId);
     if (t.status !== 'pending') throw new AppError('VALIDATION_ERROR', 'Los códigos ya fueron confirmados.');
     const now = this.d.clock.now();
@@ -1028,6 +1333,11 @@ export class AuthService {
     const isReset = t.purpose === 'password_reset';
     if (isReset && t.pendingPasswordHash) {
       user.passwordHash = t.pendingPasswordHash;
+      // Quien recupera la contraseña demostró control del celular/correo: se levanta el bloqueo por intentos fallidos.
+      user.loginFailedAttempts = 0;
+      user.loginLockedUntil = null;
+      user.stepUpFailedAttempts = 0;
+      user.stepUpLockedUntil = null;
       user.updatedAt = now;
       await this.d.repos.users.update(user);
       // Cierra sesiones previas antes de emitir la nueva.
@@ -1109,19 +1419,20 @@ export class AuthService {
   async changePassword(userId: string, input: { currentPassword?: string; newPassword: string }): Promise<void> {
     const user = await this.d.repos.users.byId(userId);
     if (!user) throw new AppError('NOT_FOUND', 'Usuario no encontrado');
-    if (user.passwordHash) {
-      if (!input.currentPassword) {
-        throw new AppError('VALIDATION_ERROR', 'Ingresa tu contraseña actual para cambiarla');
-      }
-      const expectedHash = Buffer.from(user.passwordHash, 'hex');
-      const actualHash = Buffer.from(this.hashPassword(user.id, input.currentPassword), 'hex');
-      if (expectedHash.length !== actualHash.length || !timingSafeEqual(expectedHash, actualHash)) {
-        throw new AppError('UNAUTHORIZED', 'La contraseña actual no es correcta');
-      }
+    if (user.passwordHash && !input.currentPassword) {
+      throw new AppError('VALIDATION_ERROR', 'Ingresa tu contraseña actual para cambiarla');
     }
-    user.passwordHash = this.hashPassword(user.id, input.newPassword);
-    user.updatedAt = this.d.clock.now();
-    await this.d.repos.users.update(user);
+    const newHash = await this.newPasswordHash(input.newPassword);
+    await this.withUserLock(userId, async () => {
+      // La contraseña actual cuenta para el mismo bloqueo por cuenta que el login (una sesión robada no puede adivinarla).
+      if (user.passwordHash) {
+        await this.verifyPasswordWithLockout(userId, input.currentPassword!, () => new AppError('UNAUTHORIZED', 'La contraseña actual no es correcta'));
+      }
+      await this.mutateUser(userId, (u) => {
+        u.passwordHash = newHash;
+        u.updatedAt = this.d.clock.now();
+      });
+    });
   }
 
   // ───────────── Login por desafío ─────────────
@@ -1222,11 +1533,11 @@ export class AuthService {
     return this.hashPassword(userId, password);
   }
 
+  /** Síncrono (lo usan Neo Empresas/recaudadores): acepta el hash antiguo HMAC y el scrypt (variante síncrona). */
   checkPassword(user: User, password: string): boolean {
     if (!user.passwordHash) return false;
-    const expected = Buffer.from(user.passwordHash, 'hex');
-    const actual = Buffer.from(this.hashPassword(user.id, password), 'hex');
-    return expected.length === actual.length && timingSafeEqual(expected, actual);
+    if (isScryptHash(user.passwordHash)) return verifyPasswordSync(password, user.passwordHash);
+    return this.legacyMatches(user.id, user.passwordHash, password);
   }
 
   /** Envía un código de 6 dígitos al correo del usuario (Resend). */
@@ -1267,24 +1578,28 @@ export class AuthService {
 
   /** Verifica y consume un código de correo. Máximo 5 intentos. */
   async consumeEmailCode(otpId: string, code: string, purpose: 'email_verify' | 'login_step_up'): Promise<Otp> {
-    const otp = await this.d.repos.otps.byId(otpId);
-    const now = this.d.clock.now();
-    if (!otp || otp.purpose !== purpose || otp.channel !== 'email' || otp.consumedAt) {
-      throw new AppError('OTP_INVALID', 'Código inválido o vencido');
-    }
-    if (otp.expiresAt.getTime() < now.getTime()) throw new AppError('OTP_INVALID', 'El código venció. Pide uno nuevo.');
-    if (otp.attempts >= 5) throw new AppError('OTP_INVALID', 'Demasiados intentos. Pide un código nuevo.');
-    const expected = Buffer.from(otp.codeHash, 'hex');
-    const actual = Buffer.from(this.hashOtp(otp.id, code.trim()), 'hex');
-    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+    return this.mutex.run(`otp:${otpId}`, async () => {
+      const otp = await this.d.repos.otps.byId(otpId);
+      const now = this.d.clock.now();
+      if (!otp || otp.purpose !== purpose || otp.channel !== 'email' || otp.consumedAt) {
+        throw new AppError('OTP_INVALID', 'Código inválido o vencido');
+      }
+      if (otp.expiresAt.getTime() < now.getTime()) throw new AppError('OTP_INVALID', 'El código venció. Pide uno nuevo.');
+      if (otp.attempts >= 5) throw new AppError('OTP_INVALID', 'Demasiados intentos. Pide un código nuevo.');
+      // Intento contado y guardado ANTES de comparar (atómico por OTP).
       otp.attempts += 1;
       await this.d.repos.otps.update(otp);
-      throw new AppError('OTP_INVALID', 'Código incorrecto');
-    }
-    otp.consumedAt = now;
-    otp.verifiedAt = now;
-    await this.d.repos.otps.update(otp);
-    return otp;
+      const expected = Buffer.from(otp.codeHash, 'hex');
+      const actual = Buffer.from(this.hashOtp(otp.id, code.trim()), 'hex');
+      if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+        throw new AppError('OTP_INVALID', 'Código incorrecto');
+      }
+      otp.attempts -= 1;
+      otp.consumedAt = now;
+      otp.verifiedAt = now;
+      await this.d.repos.otps.update(otp);
+      return otp;
+    });
   }
 
   /** Envía un código OTP al correo durante el registro por invitación (aún sin userId). */
@@ -1319,22 +1634,25 @@ export class AuthService {
 
   /** Verifica el código de correo de invitación (lo marca verificado para consumirlo al enviar el formulario). */
   async verifyInviteEmailCode(otpId: string, email: string, code: string): Promise<void> {
-    const otp = await this.d.repos.otps.byId(otpId);
-    const now = this.d.clock.now();
-    if (!otp || otp.purpose !== 'email_verify' || otp.channel !== 'email' || otp.consumedAt || otp.email !== email) {
-      throw new AppError('OTP_INVALID', 'Código de correo inválido o vencido');
-    }
-    if (otp.expiresAt.getTime() < now.getTime()) throw new AppError('OTP_INVALID', 'El código venció. Pide uno nuevo.');
-    if (otp.attempts >= 5) throw new AppError('OTP_INVALID', 'Demasiados intentos. Pide un código nuevo.');
-    const expected = Buffer.from(otp.codeHash, 'hex');
-    const actual = Buffer.from(this.hashOtp(otp.id, code.trim()), 'hex');
-    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+    await this.mutex.run(`otp:${otpId}`, async () => {
+      const otp = await this.d.repos.otps.byId(otpId);
+      const now = this.d.clock.now();
+      if (!otp || otp.purpose !== 'email_verify' || otp.channel !== 'email' || otp.consumedAt || otp.email !== email) {
+        throw new AppError('OTP_INVALID', 'Código de correo inválido o vencido');
+      }
+      if (otp.expiresAt.getTime() < now.getTime()) throw new AppError('OTP_INVALID', 'El código venció. Pide uno nuevo.');
+      if (otp.attempts >= 5) throw new AppError('OTP_INVALID', 'Demasiados intentos. Pide un código nuevo.');
       otp.attempts += 1;
       await this.d.repos.otps.update(otp);
-      throw new AppError('OTP_INVALID', 'Código de correo incorrecto');
-    }
-    otp.verifiedAt = now;
-    await this.d.repos.otps.update(otp);
+      const expected = Buffer.from(otp.codeHash, 'hex');
+      const actual = Buffer.from(this.hashOtp(otp.id, code.trim()), 'hex');
+      if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+        throw new AppError('OTP_INVALID', 'Código de correo incorrecto');
+      }
+      otp.attempts -= 1;
+      otp.verifiedAt = now;
+      await this.d.repos.otps.update(otp);
+    });
   }
 
   /** Envía un código OTP al celular (WhatsApp/SMS/Twilio Verify) durante el registro por invitación. */
@@ -1370,31 +1688,30 @@ export class AuthService {
 
   /** Verifica el código de celular de invitación (soporta Twilio Verify y código local). */
   async verifyInvitePhoneCode(otpId: string, phone: string, code: string): Promise<void> {
-    const otp = await this.d.repos.otps.byId(otpId);
-    const now = this.d.clock.now();
-    if (!otp || otp.purpose !== 'auth' || otp.consumedAt || otp.phone !== phone) {
-      throw new AppError('OTP_INVALID', 'Código de celular inválido o vencido');
-    }
-    if (otp.expiresAt.getTime() < now.getTime()) throw new AppError('OTP_INVALID', 'El código venció. Pide uno nuevo.');
-    if (otp.attempts >= 5) throw new AppError('OTP_INVALID', 'Demasiados intentos. Pide un código nuevo.');
-    if (otp.verificationMode === 'twilio_verify' && !otp.verifiedAt) {
-      const approved = this.d.otp.verifyExternal ? await this.d.otp.verifyExternal(otp.phone, code.trim()) : false;
-      if (!approved) {
-        otp.attempts += 1;
-        await this.d.repos.otps.update(otp);
-        throw new AppError('OTP_INVALID', 'Código de celular incorrecto');
+    await this.mutex.run(`otp:${otpId}`, async () => {
+      const otp = await this.d.repos.otps.byId(otpId);
+      const now = this.d.clock.now();
+      if (!otp || otp.purpose !== 'auth' || otp.consumedAt || otp.phone !== phone) {
+        throw new AppError('OTP_INVALID', 'Código de celular inválido o vencido');
       }
-    } else if (!otp.verifiedAt) {
-      const expected = Buffer.from(otp.codeHash, 'hex');
-      const actual = Buffer.from(this.hashOtp(otp.id, code.trim()), 'hex');
-      if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
-        otp.attempts += 1;
-        await this.d.repos.otps.update(otp);
-        throw new AppError('OTP_INVALID', 'Código de celular incorrecto');
+      if (otp.expiresAt.getTime() < now.getTime()) throw new AppError('OTP_INVALID', 'El código venció. Pide uno nuevo.');
+      if (otp.attempts >= 5) throw new AppError('OTP_INVALID', 'Demasiados intentos. Pide un código nuevo.');
+      otp.attempts += 1;
+      await this.d.repos.otps.update(otp);
+      if (otp.verificationMode === 'twilio_verify' && !otp.verifiedAt) {
+        const approved = this.d.otp.verifyExternal ? await this.d.otp.verifyExternal(otp.phone, code.trim()) : false;
+        if (!approved) throw new AppError('OTP_INVALID', 'Código de celular incorrecto');
+      } else if (!otp.verifiedAt) {
+        const expected = Buffer.from(otp.codeHash, 'hex');
+        const actual = Buffer.from(this.hashOtp(otp.id, code.trim()), 'hex');
+        if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+          throw new AppError('OTP_INVALID', 'Código de celular incorrecto');
+        }
       }
-    }
-    otp.verifiedAt = now;
-    await this.d.repos.otps.update(otp);
+      otp.attempts -= 1;
+      otp.verifiedAt = now;
+      await this.d.repos.otps.update(otp);
+    });
   }
 
   /** Confirma que un OTP de invitación fue verificado para ese correo/celular y lo consume. */

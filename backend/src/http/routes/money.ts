@@ -153,11 +153,14 @@ export function registerMoneyRoutes(app: FastifyInstance, { deps, services }: Co
   });
 
   // ── Link público de pago Perú (https://www.neolatam.com/pagar/?id=...) ──
-  app.get('/public/culqi/orders/:id', async (req) => {
+  // Rutas públicas sin sesión: rate limit estricto por IP (req.ip es la IP real vía trustProxy con CIDR de confianza).
+  const publicCulqiGetLimit = { config: { rateLimit: { max: 60, timeWindow: 60_000 } } };
+  const publicCulqiChargeLimit = { config: { rateLimit: { max: 6, timeWindow: 60_000 } } };
+  app.get('/public/culqi/orders/:id', publicCulqiGetLimit, async (req) => {
     const { id } = parse(z.object({ id: Id }), req.params);
     return services.culqi.getPublicOrder(id);
   });
-  app.post('/public/culqi/orders/:id/charge', async (req) => {
+  app.post('/public/culqi/orders/:id/charge', publicCulqiChargeLimit, async (req) => {
     const { id } = parse(z.object({ id: Id }), req.params);
     const b = parse(
       z.object({

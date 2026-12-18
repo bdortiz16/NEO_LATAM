@@ -437,6 +437,8 @@ final class AppModel {
     func openAccountSwitcher() async {
         if let user { rememberProfileHint(user) }
         didExplicitLogout = true
+        // Desregistra el push de este dispositivo mientras aún hay access token (best-effort).
+        try? await api.unregisterPushToken()
         await api.clearLocalSession()
         await refreshSavedAccounts()
         store.reset()
@@ -468,6 +470,8 @@ final class AppModel {
         didExplicitLogout = true
         // No se revoca en servidor: el re-ingreso con Face ID de «cuentas guardadas» depende del refresh guardado.
         // (La revocación real ocurre en «Olvidar dispositivo».)
+        // Sí se desregistra el push de este dispositivo (best-effort) mientras aún hay access token.
+        try? await api.unregisterPushToken()
         await api.clearLocalSession()
         await refreshSavedAccounts()
         store.reset()

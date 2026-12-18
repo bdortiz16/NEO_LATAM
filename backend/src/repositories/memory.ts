@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { newId } from '../lib/clock.js';
 import type {
   AmlCheck,
@@ -173,10 +173,16 @@ export function createMemoryRepositories(): Repositories {
         pixOrders: Array.from(pixOrders.entries()),
         culqiOrders: Array.from(culqiOrders.entries()),
       };
-      writeFileSync(
-        STORE_PATH,
-        JSON.stringify(data, (_key, val) => (typeof val === 'bigint' ? val.toString() + 'n' : val), 2)
-      );
+      const payload = JSON.stringify(data, (_key, val) => (typeof val === 'bigint' ? val.toString() + 'n' : val), 2);
+      const tmpPath = `${STORE_PATH}.${process.pid}.tmp`;
+      writeFileSync(tmpPath, payload, { mode: 0o600 });
+      try {
+        chmodSync(tmpPath, 0o600);
+      } catch {
+        // Sistemas de archivos sin POSIX chmod
+      }
+      // Escritura atómica: un reinicio/crash a mitad de escritura no corrompe el snapshot anterior.
+      renameSync(tmpPath, STORE_PATH);
     } catch (err) {
       console.error('Failed to save store to STORE_PATH:', err);
     }
@@ -185,6 +191,11 @@ export function createMemoryRepositories(): Repositories {
   const load = () => {
     if (!STORE_PATH || !existsSync(STORE_PATH)) return;
     try {
+      try {
+        chmodSync(STORE_PATH, 0o600);
+      } catch {
+        // noop
+      }
       const text = readFileSync(STORE_PATH, 'utf8');
       const data = JSON.parse(text, (_k, v) => {
         if (typeof v === 'string') {
@@ -228,8 +239,16 @@ export function createMemoryRepositories(): Repositories {
       if (data.businessDevices) for (const [k, v] of data.businessDevices) businessDevices.set(k, v);
       if (data.pixOrders) for (const [k, v] of data.pixOrders) pixOrders.set(k, v);
       if (data.culqiOrders) for (const [k, v] of data.culqiOrders) culqiOrders.set(k, v);
-    } catch {
-      // ignore
+    } catch (err) {
+      // No descartar en silencio un snapshot corrupto: respaldarlo antes de que un save() posterior lo pise.
+      const backupPath = `${STORE_PATH}.corrupt-${Date.now()}`;
+      try {
+        copyFileSync(STORE_PATH, backupPath);
+        chmodSync(backupPath, 0o600);
+        console.error(`CRITICAL: Failed to load ${STORE_PATH}; corrupt snapshot backed up to ${backupPath}:`, err);
+      } catch (bakErr) {
+        console.error(`CRITICAL: Failed to load ${STORE_PATH} and could not back it up:`, err, bakErr);
+      }
     }
   };
   load();

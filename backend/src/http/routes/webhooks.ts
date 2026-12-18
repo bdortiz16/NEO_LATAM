@@ -27,7 +27,8 @@ export function registerWebhookRoutes(app: FastifyInstance, { services, deps }: 
    * Responde 200 a verificaciones de disponibilidad (GET) y registra notificaciones entrantes (POST).
    */
   app.get('/webhooks/ia2pay', async () => ({ ok: true, service: 'neo-ia2pay-webhook' }));
-  app.post('/webhooks/ia2pay', async (req) => {
+  // Rate limit por IP: el webhook es público y dispara consultas a Ia2Pay (una por request).
+  app.post('/webhooks/ia2pay', { config: { rateLimit: { max: 60, timeWindow: 60_000 } } }, async (req) => {
     const secret = process.env.IA2PAY_WEBHOOK_SECRET?.trim();
     const header = (name: string) => {
       const v = req.headers[name];
@@ -36,7 +37,15 @@ export function registerWebhookRoutes(app: FastifyInstance, { services, deps }: 
     const sig = header('x-signature') ?? header('x-ia2pay-signature') ?? header('x-webhook-signature');
     const raw = (req as { rawBody?: Buffer }).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
 
-    if (secret && sig) {
+    // Con secreto configurado la firma es OBLIGATORIA (falta o inválida → 401).
+    // Sin secreto (IA2PAY_WEBHOOK_SECRET aún no configurado en producción) NO es fail-closed: se procesa, pero el
+    // payload solo sirve para localizar UNA orden (un único order_id por request) cuyo estado real se consulta
+    // siempre a la API de Ia2Pay antes de acreditar; el payload nunca decide el pago.
+    if (secret) {
+      if (!sig) {
+        logger.warn({ hasSig: false }, 'ia2pay webhook missing signature');
+        throw new AppError('UNAUTHORIZED', 'Firma de webhook Ia2Pay requerida');
+      }
       const expected = createHmac('sha256', secret).update(raw).digest('hex');
       const provided = sig.replace(/^sha256=/i, '').trim().toLowerCase();
       const ok =

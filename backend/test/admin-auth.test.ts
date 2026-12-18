@@ -69,6 +69,27 @@ describe('Admin auth', () => {
     expect(await loginWith(env, a.email, a.password, a.totpSecret)).toBeTruthy();
   });
 
+  it('MFA: el código llega por correo, es de un solo uso y el TOTP sigue valiendo', async () => {
+    const a = await adminLogin(env, 'support');
+    env.clock.advanceSeconds(30);
+    const mail = env.container.deps.emailOtp as unknown as { sent: { email: string; code: string; purpose: string }[] };
+    const before = mail.sent.length;
+    const l = await env.app.inject({ method: 'POST', url: '/v1/admin/auth/login', payload: { email: a.email, password: a.password } });
+    expect(l.json().emailSent).toBe(true);
+    expect(l.json().maskedEmail).toContain('@');
+    const sent = mail.sent.slice(before).find((m) => m.email === a.email);
+    expect(sent?.code).toMatch(/^\d{6}$/);
+    const ok = await env.app.inject({ method: 'POST', url: '/v1/admin/auth/mfa', payload: { mfaToken: l.json().mfaToken, code: sent!.code } });
+    expect(ok.statusCode).toBe(200);
+    // El mismo token ya no sirve (un solo uso).
+    const again = await env.app.inject({ method: 'POST', url: '/v1/admin/auth/mfa', payload: { mfaToken: l.json().mfaToken, code: sent!.code } });
+    expect(again.statusCode).toBe(401);
+    // Un código de otro desafío no vale.
+    const l2 = await env.app.inject({ method: 'POST', url: '/v1/admin/auth/login', payload: { email: a.email, password: a.password } });
+    const wrong = await env.app.inject({ method: 'POST', url: '/v1/admin/auth/mfa', payload: { mfaToken: l2.json().mfaToken, code: sent!.code } });
+    expect(wrong.statusCode).toBe(401);
+  });
+
   it('token de cliente no sirve en /admin y token admin no sirve en la API de clientes', async () => {
     const a = await adminLogin(env, 'owner');
     const r = await env.app.inject({ method: 'GET', url: '/v1/me', headers: { authorization: `Bearer ${a.token}` } });

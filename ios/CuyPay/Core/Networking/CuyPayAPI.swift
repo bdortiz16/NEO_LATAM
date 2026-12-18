@@ -36,6 +36,8 @@ protocol CuyPayAPI: Sendable {
     func requestContactOTP(_ request: ContactOTPRequest) async throws -> ContactOTPResponse
     func confirmContactUpdate(_ request: ConfirmContactUpdateRequest) async throws -> User
     func registerPushToken(_ token: String, environment: String) async throws
+    /// Borra del servidor el token push de ESTE dispositivo (se llama antes de cerrar la sesión local).
+    func unregisterPushToken() async throws
 
     // MARK: KYC
     func sumsubToken() async throws -> SumsubTokenResponse
@@ -322,6 +324,8 @@ extension CuyPayAPI {
         _ = token
         _ = environment
     }
+
+    func unregisterPushToken() async throws {}
 }
 
 /// Textos del diálogo de Face ID para cada operación firmada.

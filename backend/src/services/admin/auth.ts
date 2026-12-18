@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import type { AdminRole, AdminUser } from '../../domain/admin.js';
 import { newId } from '../../lib/clock.js';
@@ -20,6 +20,13 @@ interface MfaChallenge {
   attempts: number;
   ip: string | null;
   userAgent: string | null;
+  /** sha256(mfaToken:código) del código enviado por correo (un solo uso). */
+  emailCodeHash?: string;
+}
+
+function maskEmail(email: string): string {
+  const [u = '', d = ''] = email.split('@');
+  return `${u.slice(0, 2)}${'*'.repeat(Math.max(1, u.length - 2))}@${d}`;
 }
 
 export interface AdminClaims {
@@ -90,8 +97,28 @@ export class AdminAuthService {
     const token = randomBytes(32).toString('base64url');
     // Limpieza oportunista.
     for (const [k, v] of this.mfa) if (v.expiresAt <= now.getTime()) this.mfa.delete(k);
-    this.mfa.set(sha(token), { adminId: admin.id, expiresAt: now.getTime() + MFA_TTL_MS, attempts: 0, ip, userAgent });
-    return { mfaToken: token, mfaRequired: true as const, expiresIn: MFA_TTL_MS / 1000 };
+    const challenge: MfaChallenge = { adminId: admin.id, expiresAt: now.getTime() + MFA_TTL_MS, attempts: 0, ip, userAgent };
+    // Código de un solo uso por correo (además del TOTP, que sigue valiendo como respaldo).
+    let emailSent = false;
+    if (this.d.emailOtp?.isConfigured) {
+      const emailCode = String(randomInt(0, 1_000_000)).padStart(6, '0');
+      challenge.emailCodeHash = sha(`${token}:${emailCode}`);
+      try {
+        await this.d.emailOtp.sendEmailOtp({ email: admin.email, code: emailCode, purpose: 'login', firstName: admin.name });
+        emailSent = true;
+      } catch (err) {
+        challenge.emailCodeHash = undefined;
+        this.d.logger.warn({ err, adminId: admin.id }, 'no se pudo enviar el código MFA por correo; solo TOTP');
+      }
+    }
+    this.mfa.set(sha(token), challenge);
+    return {
+      mfaToken: token,
+      mfaRequired: true as const,
+      expiresIn: MFA_TTL_MS / 1000,
+      emailSent,
+      maskedEmail: emailSent ? maskEmail(admin.email) : null,
+    };
   }
 
   async verifyMfa(mfaToken: string, code: string, ip: string | null, userAgent: string | null) {
@@ -109,15 +136,22 @@ export class AdminAuthService {
     }
 
     const cleanCode = code.trim();
-    const step = verifyTotp(admin.totpSecret, cleanCode, now);
+    const emailOk =
+      !!ch.emailCodeHash &&
+      (() => {
+        const a = Buffer.from(ch.emailCodeHash!, 'hex');
+        const b = Buffer.from(sha(`${mfaToken}:${cleanCode}`), 'hex');
+        return a.length === b.length && timingSafeEqual(a, b);
+      })();
+    const step = emailOk ? null : verifyTotp(admin.totpSecret, cleanCode, now);
 
-    if (step === null || (admin.lastTotpStep !== null && step <= admin.lastTotpStep)) {
+    if (!emailOk && (step === null || (admin.lastTotpStep !== null && step <= admin.lastTotpStep))) {
       ch.attempts += 1;
       if (ch.attempts >= MFA_MAX_ATTEMPTS) this.mfa.delete(h);
       throw new AppError('UNAUTHORIZED', 'Código de verificación inválido', { attemptsLeft: Math.max(0, MFA_MAX_ATTEMPTS - ch.attempts) });
     }
     this.mfa.delete(h);
-    admin.lastTotpStep = step;
+    if (step !== null) admin.lastTotpStep = step;
     admin.failedLoginCount = 0;
     admin.lockedUntil = null;
     admin.lastLoginAt = now;
@@ -202,7 +236,7 @@ export class AdminAuthService {
    * fija contraseña y TOTP del owner indicado (lo crea si no existe) y deshabilita cualquier otro
    * admin que todavía use una contraseña/TOTP de desarrollo conocida (públicas en el repositorio).
    */
-  async resetOwnerFromEnv(input: { email: string; name: string; password: string; totpSecret: string }): Promise<{ created: boolean; disabled: string[] }> {
+  async resetOwnerFromEnv(input: { email: string; name: string; password: string; totpSecret: string; retireEmails?: string[] }): Promise<{ created: boolean; disabled: string[] }> {
     const now = this.d.clock.now();
     const email = input.email.trim().toLowerCase();
     let admin = await this.d.repos.adminUsers.byEmail(email);
@@ -224,9 +258,10 @@ export class AdminAuthService {
     const KNOWN_DEFAULT_PASSWORDS = ['CuyPay-Admin-Dev-2026!', 'Admin2026*', 'CuyPay2026*', 'admin123456'];
     const KNOWN_DEFAULT_TOTP = 'CUYPAYDEVADMINTOTPSECRET234567AB';
     const disabled: string[] = [];
+    const retire = new Set((input.retireEmails ?? []).map((e) => e.trim().toLowerCase()));
     for (const other of await this.d.repos.adminUsers.list()) {
       if (other.id === admin.id || other.status === 'disabled') continue;
-      let weak = other.totpSecret === KNOWN_DEFAULT_TOTP;
+      let weak = other.totpSecret === KNOWN_DEFAULT_TOTP || retire.has(other.email.toLowerCase());
       for (const pw of KNOWN_DEFAULT_PASSWORDS) {
         if (!weak && (await verifyPassword(pw, other.passwordHash))) weak = true;
       }

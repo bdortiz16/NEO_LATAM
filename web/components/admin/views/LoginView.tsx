@@ -22,6 +22,7 @@ export function LoginView() {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [mfaToken, setMfaToken] = useState("");
+  const [maskedEmail, setMaskedEmail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -33,6 +34,7 @@ export function LoginView() {
     try {
       const r = await api.login(email.trim(), password);
       setMfaToken(r.mfaToken);
+      setMaskedEmail(r.emailSent ? (r.maskedEmail ?? null) : null);
       setStep("mfa");
       setPassword("");
     } catch (ex) {
@@ -105,9 +107,13 @@ export function LoginView() {
         ) : (
           <form onSubmit={submitMfa} className={s.stack}>
             <h1>Verificación en dos pasos</h1>
-            <p className={s.muted}>Escribe el código de 6 dígitos de tu app autenticadora para {email}.</p>
+            <p className={s.muted}>
+              {maskedEmail
+                ? `Te enviamos un código de 6 dígitos a ${maskedEmail}. También sirve el de tu app autenticadora.`
+                : `Escribe el código de 6 dígitos de tu app autenticadora para ${email}.`}
+            </p>
             <label className={s.field}>
-              <span>Código TOTP</span>
+              <span>{maskedEmail ? "Código de verificación" : "Código TOTP"}</span>
               <input
                 id="login-totp"
                 className={cx(s.input, s.otp)}

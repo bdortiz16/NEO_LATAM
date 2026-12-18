@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { normalizeCulqiOrderState } from '../adapters/culqi/index.js';
+import { detectCulqiLivemode, normalizeCulqiOrderState } from '../adapters/culqi/index.js';
 import type { CulqiOrder, CulqiPaymentMethod, Transaction, User } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
 import { AppError } from '../lib/errors.js';
@@ -31,7 +31,36 @@ export class CulqiService {
     private readonly ledger: LedgerService,
     private readonly limits: LimitsService,
     private readonly mutex: KeyedMutex,
-  ) {}
+  ) {
+    if (this.isProduction() && this.secretKeyIsTest()) {
+      d.logger.error(
+        { provider: 'culqi' },
+        'CULQI_SECRET_KEY es una llave de PRUEBA (sk_test_) con NODE_ENV=production: los cobros de Culqi NO son reales y NO se acreditarán COP. Configura sk_live_ y pk_live_.',
+      );
+    }
+  }
+
+  private isProduction(): boolean {
+    return this.d.config.NODE_ENV === 'production';
+  }
+
+  private secretKeyIsTest(): boolean {
+    return Boolean(this.d.config.CULQI_SECRET_KEY?.trim().startsWith('sk_test_'));
+  }
+
+  /**
+   * En producción nunca se acredita COP desde cargos/órdenes de Culqi hechos con llave de PRUEBA (no hay dinero real).
+   * Se distingue por: llave secreta `sk_test_`, `livemode:false` del cargo, o prefijo `chr_test_` / `ord_test_` de los ids.
+   */
+  private isTestMoneyInProduction(order: CulqiOrder, charge: { chargeId?: string | null; livemode?: boolean | null }): boolean {
+    if (!this.isProduction()) return false;
+    return (
+      this.secretKeyIsTest() ||
+      charge.livemode === false ||
+      detectCulqiLivemode(charge.chargeId) === false ||
+      detectCulqiLivemode(order.providerOrderId) === false
+    );
+  }
 
   /** Consulta tasa de mercado real PEN → COP (open.er-api.com) con caché de 10 min. */
   async getPenMarketRate(): Promise<{ rateScaled: bigint; updatedAt: Date; live: boolean }> {
@@ -302,11 +331,20 @@ export class CulqiService {
     return this.presentPublicOrder(o);
   }
 
-  /** Procesa un token generado en Culqi Checkout (Yape o Tarjeta) y acredita COP inmediatamente. */
+  /**
+   * Procesa un token generado en Culqi Checkout (Yape o Tarjeta) y acredita COP inmediatamente.
+   * Serializado por orden (mutex por orderId): dos requests paralelas con tokens distintos NO pueden cobrar dos veces
+   * (la segunda espera, relee la orden ya `completed` y responde sin cobrar).
+   */
   async chargePublicOrder(id: string, input: { tokenId: string; email: string }) {
     if (!this.d.culqi) {
       throw new AppError('PROVIDER_ERROR', 'La pasarela de Perú (Culqi) no está configurada.', { provider: 'culqi' });
     }
+    return this.mutex.run(`culqi_order:${id}`, () => this.chargePublicOrderLocked(id, input));
+  }
+
+  private async chargePublicOrderLocked(id: string, input: { tokenId: string; email: string }) {
+    const culqi = this.d.culqi!;
     let o = await this.d.repos.culqiOrders.byId(id);
     if (!o) throw new AppError('NOT_FOUND', 'Link de pago no encontrado.');
     if (this.shouldSyncOrder(o)) {
@@ -323,7 +361,7 @@ export class CulqiService {
       throw new AppError('CONFLICT', 'Este link de pago ha expirado.', { status: 'expired' });
     }
 
-    const charge = await this.d.culqi.createCharge({
+    const charge = await culqi.createCharge({
       amountPenMinor: Number(o.amountPenMinor),
       email: input.email.trim(),
       sourceId: input.tokenId.trim(),
@@ -339,6 +377,17 @@ export class CulqiService {
       throw new AppError('PROVIDER_ERROR', charge.userMessage || 'El pago no fue aprobado por Culqi.', {
         provider: 'culqi',
         outcomeType: charge.outcomeType,
+      });
+    }
+
+    if (this.isTestMoneyInProduction(o, charge)) {
+      this.d.logger.error(
+        { orderId: o.id, chargeId: charge.chargeId, livemode: charge.livemode ?? null },
+        'culqi TEST charge received in production: NOT crediting COP',
+      );
+      throw new AppError('PROVIDER_ERROR', 'Este cobro se hizo con una llave de prueba y no puede acreditarse en producción.', {
+        provider: 'culqi',
+        code: 'culqi_test_charge_in_production',
       });
     }
 
@@ -388,6 +437,12 @@ export class CulqiService {
     return this.mutex.run(order.userId, async () => {
       const freshOrder = (await this.d.repos.culqiOrders.byId(order.id)) ?? order;
       if (freshOrder.status === 'completed' && freshOrder.transactionId) return freshOrder;
+
+      if (this.isTestMoneyInProduction(freshOrder, { chargeId: meta.chargeId })) {
+        // Orden pagada con llave de prueba (p. ej. ord_test_…): no es dinero real → no se acredita COP en producción.
+        this.d.logger.error({ orderId: freshOrder.id, providerOrderId: freshOrder.providerOrderId }, 'culqi TEST order paid in production: NOT crediting COP');
+        return freshOrder;
+      }
 
       const user = await this.d.repos.users.byId(freshOrder.userId);
       if (!user) return freshOrder;

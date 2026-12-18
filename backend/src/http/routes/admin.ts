@@ -613,7 +613,10 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
 
   // ───────────── Bolsillo de Ahorros (Recaudo + Reserva 72h + Reintegro Hora Exacta) ─────────────
   const BigIntAmount = z
-    .union([z.number(), z.string()])
+    .union([
+      z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      z.string().trim().regex(/^\d{1,18}$/, 'Debe ser un entero positivo'),
+    ])
     .transform((v) => BigInt(v))
     .refine((v) => v > 0n, 'El monto debe ser mayor a cero');
 
@@ -631,19 +634,24 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
 
   app.put('/admin/savings/config', guard('treasury:write'), async (req) => {
     const b = parse(
-      z.object({
-        rates: z.array(
-          z.object({
-            termDays: z.number().int().positive(),
-            ratePercent: z.number().positive(),
-            enabled: z.boolean(),
-          }),
+      z
+        .object({
+          rates: z.array(
+            z.object({
+              termDays: z.number().int().positive(),
+              ratePercent: z.number().positive(),
+              enabled: z.boolean(),
+            }),
+          ),
+          contractTerms: z.string().optional(),
+          minAmountMinor: BigIntAmount.optional(),
+          maxAmountMinor: BigIntAmount.optional(),
+          reason: Reason,
+        })
+        .refine(
+          (v) => v.minAmountMinor === undefined || v.maxAmountMinor === undefined || v.maxAmountMinor >= v.minAmountMinor,
+          'El monto máximo debe ser mayor o igual al mínimo',
         ),
-        contractTerms: z.string().optional(),
-        minAmountMinor: z.union([z.number(), z.string()]).transform((v) => BigInt(v)).optional(),
-        maxAmountMinor: z.union([z.number(), z.string()]).transform((v) => BigInt(v)).optional(),
-        reason: Reason,
-      }),
       req.body,
     );
     const updated = await admin.savings.updateConfig(b.rates, b.contractTerms, b.minAmountMinor, b.maxAmountMinor, req.admin?.email);
@@ -735,8 +743,8 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
           .optional(),
         usuryCeilingEaPercent: z.number().positive().optional(),
         moratoryRateEaPercent: z.number().positive().optional(),
-        minAmountMinor: z.union([z.number(), z.string()]).transform((v) => BigInt(v)).optional(),
-        maxAmountMinor: z.union([z.number(), z.string()]).transform((v) => BigInt(v)).optional(),
+        minAmountMinor: BigIntAmount.optional(),
+        maxAmountMinor: BigIntAmount.optional(),
         reason: Reason,
       }),
       req.body,
