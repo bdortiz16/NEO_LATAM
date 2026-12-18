@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isIa2PayOrderPaid, normalizeIa2PayOrderStatus, type Ia2PayOrder } from '../adapters/ia2pay/index.js';
+import { isIa2PayRemoteOrderPaid, normalizeIa2PayOrderStatus, type Ia2PayOrder } from '../adapters/ia2pay/index.js';
 import { presentTransaction } from '../domain/presenters.js';
 import type { PixKey, PixKeyType, PixOrder, Transaction, User } from '../domain/types.js';
 import { newId } from '../lib/clock.js';
@@ -457,24 +457,39 @@ export class PixService {
 
   /** Última vez que el job de fondo consultó cada orden (limita las consultas a Ia2Pay: 30/min). */
   private readonly lastBackgroundCheck = new Map<string, number>();
+  private readonly lastUserSync = new Map<string, number>();
 
   /**
    * Conciliación en segundo plano: consulta a Ia2Pay las órdenes pendientes aunque el cliente haya cerrado la app
    * (y aunque el webhook no llegue). Al acreditar se publica `transaction.created` → push al dispositivo.
-   * Órdenes de la última hora: cada ≤15 s; más antiguas: cada 2 min. Máximo 4 consultas por ejecución.
+   * Prioriza órdenes abiertas/en proceso sobre canceladas y usa round-robin por menos recientemente revisada
+   * para evitar inanición cuando existen múltiples órdenes en la última hora.
    */
-  async reconcilePendingOrders(maxChecks = 4): Promise<number> {
+  async reconcilePendingOrders(maxChecks = 6): Promise<number> {
     if (!this.d.ia2pay) return 0;
     const nowMs = this.d.clock.now().getTime();
-    const pending = (await this.d.repos.pixOrders.listAll())
+    const all = await this.d.repos.pixOrders.listAll();
+    const pending = all
       .filter((o) => this.shouldSyncOrder(o) && nowMs - o.createdAt.getTime() < 24 * 60 * 60 * 1000)
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      .sort((a, b) => {
+        const pa = a.status === 'open' || a.status === 'processing' ? 0 : 1;
+        const pb = b.status === 'open' || b.status === 'processing' ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        return (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0);
+      });
     let credited = 0;
     let checks = 0;
     for (const o of pending) {
       if (checks >= maxChecks) break;
       const ageMs = nowMs - o.createdAt.getTime();
-      const minGap = ageMs < 60 * 60_000 ? 12_000 : 120_000;
+      const minGap =
+        o.status === 'canceled'
+          ? 120_000
+          : ageMs < 20 * 60_000
+            ? 5_000
+            : ageMs < 60 * 60_000
+              ? 15_000
+              : 120_000;
       if (nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) < minGap) continue;
       this.lastBackgroundCheck.set(o.id, nowMs);
       checks += 1;
@@ -485,7 +500,49 @@ export class PixService {
         this.d.logger.warn({ pixOrderId: o.id, err: (err as Error).message }, 'ia2pay background reconcile failed');
       }
     }
+
+    // Backfill en segundo plano de payers[] / transaction_hash para órdenes recién completadas (máx. 2 por ciclo, nunca reacredita).
+    let backfillChecks = 0;
+    const needsMeta = all
+      .filter(
+        (o) =>
+          o.status === 'completed' &&
+          !o.payerName &&
+          !o.endToEndId &&
+          !o.transactionHash &&
+          nowMs - o.createdAt.getTime() < 30 * 60_000,
+      )
+      .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
+    for (const o of needsMeta) {
+      if (backfillChecks >= 2 || checks >= maxChecks + 2) break;
+      if (nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) < 30_000) continue;
+      this.lastBackgroundCheck.set(o.id, nowMs);
+      backfillChecks += 1;
+      checks += 1;
+      await this.syncIa2PayOrder(o).catch(() => undefined);
+    }
+
     return credited;
+  }
+
+  /** Conciliación oportunista acotada en tiempo para el usuario actual (al consultar /wallets o /transactions). */
+  async reconcileUserPendingOrders(userId: string, minIntervalMs = 3_000, maxWaitMs = 1_800): Promise<void> {
+    if (!this.d.ia2pay) return;
+    const nowMs = this.d.clock.now().getTime();
+    if (nowMs - (this.lastUserSync.get(userId) ?? 0) < minIntervalMs) return;
+    const pending = (await this.d.repos.pixOrders.listByUser(userId))
+      .filter((o) => (o.status === 'open' || o.status === 'processing') && nowMs - o.createdAt.getTime() < 24 * 60 * 60 * 1000)
+      .slice(0, 3);
+    if (pending.length === 0) return;
+    this.lastUserSync.set(userId, nowMs);
+    const task = Promise.allSettled(pending.map((o) => this.syncIa2PayOrder(o))).then(() => undefined);
+    await Promise.race([
+      task,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, maxWaitMs);
+        t.unref?.();
+      }),
+    ]);
   }
 
   async listOrders(userId: string) {
@@ -551,17 +608,25 @@ export class PixService {
     const nextStatus = normalizeIa2PayOrderStatus(remote.status);
     if (nextStatus !== order.status) {
       this.d.logger.info(
-        { pixOrderId: order.id, providerOrderId: order.providerOrderId, remoteStatus: remote.status, normalized: nextStatus },
+        {
+          pixOrderId: order.id,
+          providerOrderId: order.providerOrderId,
+          remoteStatus: remote.status,
+          normalized: nextStatus,
+          payersCount: remote.payers.length,
+          hasTxHash: Boolean(remote.transactionHash),
+        },
         'ia2pay order status observed',
       );
     }
-    // Solo se acredita con un estado que confirma el pago (lista cerrada): «payment confirmed», «retrieving crypto» o «completed».
-    // Cualquier otro estado (incluso desconocido) NO acredita.
-    if (!isIa2PayOrderPaid(remote.status)) {
+    // Acredita solo cuando el pago está confirmado: estado de lista cerrada («payment confirmed», «retrieving crypto»,
+    // «completed») o estado «processing» acompañado de un end_to_end_id real del Banco Central de Brasil en payers[].
+    if (!isIa2PayRemoteOrderPaid(remote)) {
+      const metaChanged = PixService.applyIa2PayMetadata(order, remote);
       // Si el usuario canceló localmente, mantenemos 'canceled' (un pago real llega por la rama de acreditación).
-      const shouldUpdate = order.status === 'canceled' ? false : nextStatus !== order.status && nextStatus !== 'completed';
-      if (shouldUpdate) {
-        order.status = nextStatus;
+      const shouldUpdateStatus = order.status === 'canceled' ? false : nextStatus !== order.status && nextStatus !== 'completed';
+      if (shouldUpdateStatus || metaChanged) {
+        if (shouldUpdateStatus) order.status = nextStatus;
         order.updatedAt = this.d.clock.now();
         await this.d.repos.pixOrders.update(order);
       }
@@ -782,8 +847,7 @@ export class PixService {
           e.action === 'treasury.fx_update' ||
           e.action === 'provider.pix_routing_update',
       )
-      .slice(-200)
-      .reverse()
+      .slice(0, 200)
       .map((e) => ({
         id: e.id,
         at: e.at.toISOString(),

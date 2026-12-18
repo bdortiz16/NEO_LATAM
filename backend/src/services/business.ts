@@ -249,6 +249,14 @@ export class BusinessService {
 
   async overview(user: User) {
     this.requireBusiness(user);
+    // Conciliación oportunista acotada (máx. 1,5 s, con throttle por empresa) para que el saldo Bre-B refleje abonos recientes al abrir/refrescar.
+    await Promise.race([
+      this.syncUserKey(user).catch(() => undefined),
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1_500);
+        t.unref?.();
+      }),
+    ]);
     const [wallet, recaudoWallet, key, fees] = await Promise.all([
       this.ledger.wallet(user.id, 'COP'),
       this.ledger.wallet(`${user.id}:recaudo`, 'COP'),

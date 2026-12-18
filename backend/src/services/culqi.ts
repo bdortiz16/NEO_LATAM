@@ -277,6 +277,61 @@ export class CulqiService {
     return this.presentOrder(order);
   }
 
+  private readonly lastBackgroundCheck = new Map<string, number>();
+  private readonly lastUserSync = new Map<string, number>();
+
+  /** Conciliación en segundo plano de links/QR de Perú (Culqi) pendientes, incluso con la app cerrada. */
+  async reconcilePendingOrders(maxChecks = 4): Promise<number> {
+    if (!this.d.culqi) return 0;
+    const nowMs = this.d.clock.now().getTime();
+    const candidates = (await this.d.repos.culqiOrders.listAll())
+      .filter((o) => this.shouldSyncOrder(o) && nowMs - o.createdAt.getTime() < 24 * 60 * 60 * 1000);
+    // Prioridad: abiertas antes que canceladas; dentro de cada grupo, round-robin por menos recientemente revisada.
+    candidates.sort((a, b) => {
+      const pa = a.status === 'open' ? 0 : 1;
+      const pb = b.status === 'open' ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0);
+    });
+    let credited = 0;
+    let checks = 0;
+    for (const o of candidates) {
+      if (checks >= maxChecks) break;
+      const ageMs = nowMs - o.createdAt.getTime();
+      const minGap = o.status === 'canceled' ? 120_000 : ageMs < 20 * 60_000 ? 8_000 : ageMs < 60 * 60_000 ? 20_000 : 120_000;
+      if (nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) < minGap) continue;
+      this.lastBackgroundCheck.set(o.id, nowMs);
+      checks += 1;
+      try {
+        const synced = await this.syncCulqiOrder(o);
+        if (synced.status === 'completed' && o.status !== 'completed') credited += 1;
+      } catch (err) {
+        this.d.logger.warn({ culqiOrderId: o.id, err: (err as Error).message }, 'culqi background reconcile failed');
+      }
+    }
+    return credited;
+  }
+
+  /** Conciliación oportunista acotada en tiempo para el usuario actual (al consultar /wallets o /transactions). */
+  async reconcileUserPendingOrders(userId: string, minIntervalMs = 3_000, maxWaitMs = 1_500): Promise<void> {
+    if (!this.d.culqi) return;
+    const nowMs = this.d.clock.now().getTime();
+    if (nowMs - (this.lastUserSync.get(userId) ?? 0) < minIntervalMs) return;
+    const pending = (await this.d.repos.culqiOrders.listByUser(userId))
+      .filter((o) => o.status === 'open' && nowMs - o.createdAt.getTime() < 24 * 60 * 60 * 1000)
+      .slice(0, 3);
+    if (pending.length === 0) return;
+    this.lastUserSync.set(userId, nowMs);
+    const task = Promise.allSettled(pending.map((o) => this.syncCulqiOrder(o))).then(() => undefined);
+    await Promise.race([
+      task,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, maxWaitMs);
+        t.unref?.();
+      }),
+    ]);
+  }
+
   async listOrders(userId: string) {
     const orders = await this.d.repos.culqiOrders.listByUser(userId);
     const out = [];

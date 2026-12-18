@@ -36,6 +36,7 @@ final class WalletStore {
 
     private var activeUserId: String?
     private var isLiveRefreshing = false
+    private var needsAnotherLiveRefresh = false
 
     init(api: any CuyPayAPI) {
         self.api = api
@@ -153,10 +154,20 @@ final class WalletStore {
     /// Sincronización silenciosa en vivo (sin parpadeo ni esqueletos de carga):
     /// actualiza saldo disponible, movimientos entrantes, ahorros y créditos automáticamente.
     func refreshLiveState(allowHaptic: Bool = true) async {
-        guard !isLoading, !isLiveRefreshing else { return }
+        if isLiveRefreshing {
+            needsAnotherLiveRefresh = true
+            return
+        }
+        guard !isLoading else { return }
         isLiveRefreshing = true
-        defer { isLiveRefreshing = false }
+        repeat {
+            needsAnotherLiveRefresh = false
+            await performLiveRefreshPass(allowHaptic: allowHaptic)
+        } while needsAnotherLiveRefresh && !Task.isCancelled && !isLoading
+        isLiveRefreshing = false
+    }
 
+    private func performLiveRefreshPass(allowHaptic: Bool) async {
         let api = self.api
         async let walletsTask = api.wallets(syncDeposits: true)
         async let transactionsTask = api.transactions(currency: nil, limit: 30, cursor: nil)
@@ -409,5 +420,6 @@ final class WalletStore {
         errorMessage = nil
         unreadNotificationsCount = 0
         activeUserId = nil
+        needsAnotherLiveRefresh = false
     }
 }

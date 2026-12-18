@@ -110,6 +110,8 @@ export class AdminCustomerService {
         lastUsedAt: x.lastUsedAt?.toISOString() ?? null,
         revoked: Boolean(x.revokedAt),
         revokedAt: x.revokedAt?.toISOString() ?? null,
+        pushRegistered: Boolean(x.pushToken),
+        pushEnvironment: x.pushEnvironment ?? null,
       })),
       beneficiaries: await Promise.all(bens.map((b) => p.beneficiaryJson(b))),
       recentTransactions: await Promise.all(txns.map((t) => p.transaction(t))),

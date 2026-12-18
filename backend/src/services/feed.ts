@@ -67,10 +67,13 @@ export class DeviceService {
     if (!dev || dev.userId !== userId || dev.revokedAt) {
       throw new AppError('NOT_FOUND', 'Dispositivo no encontrado');
     }
-    dev.pushToken = token.trim();
+    const cleanToken = token.trim().toLowerCase();
+    await this.d.repos.devices.clearPushTokenExcept?.(cleanToken, deviceId);
+    dev.pushToken = cleanToken;
     dev.pushEnvironment = environment;
     dev.lastUsedAt = this.d.clock.now();
     await this.d.repos.devices.update(dev);
+    this.d.logger.info({ userId, deviceId, environment }, 'APNs push token registered');
     return { registered: true as const };
   }
 

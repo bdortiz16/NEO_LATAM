@@ -291,6 +291,19 @@ export function createMemoryRepositories(): Repositories {
       async listByUser(userId) {
         return [...devices.values()].filter((d) => d.userId === userId).map(clone);
       },
+      async clearPushTokenExcept(pushToken, keepDeviceId) {
+        const target = pushToken.trim().toLowerCase();
+        let cleared = 0;
+        for (const d of devices.values()) {
+          if (d.id !== keepDeviceId && d.pushToken && d.pushToken.trim().toLowerCase() === target) {
+            d.pushToken = null;
+            d.pushEnvironment = null;
+            cleared += 1;
+          }
+        }
+        if (cleared > 0) save();
+        return cleared;
+      },
     },
     otps: {
       async create(o) {
@@ -394,6 +407,9 @@ export function createMemoryRepositories(): Repositories {
       },
       async listActive() {
         return [...brebKeys.values()].filter((k) => k.status === 'active' && k.type !== 'national_id').map(clone);
+      },
+      async listPending() {
+        return [...brebKeys.values()].filter((k) => k.status === 'pending' && k.type !== 'national_id').map(clone);
       },
       async byProviderKeyId(pid) {
         return opt(find(brebKeys, (k) => k.providerKeyId === pid));

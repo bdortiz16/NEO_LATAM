@@ -126,15 +126,19 @@ struct CuyPayVoucherCard: View {
         case .savings: return "Neo · Bolsillo de Ahorro"
         case .loan: return "Neo · Créditos"
         default:
+            let sub = transaction.subtitle ?? ""
             if transaction.conversion?.fromCurrency == .brl
                 || transaction.title.localizedCaseInsensitiveContains("pix")
-                || transaction.subtitle.localizedCaseInsensitiveContains("pix") {
+                || sub.localizedCaseInsensitiveContains("pix") {
                 return "PIX · Brasil"
             }
-            if transaction.conversion?.fromCurrency == .pen
-                || transaction.subtitle.localizedCaseInsensitiveContains("culqi")
-                || transaction.subtitle.localizedCaseInsensitiveContains("yape")
-                || transaction.subtitle.localizedCaseInsensitiveContains("perú") {
+            if transaction.title.localizedCaseInsensitiveContains("culqi")
+                || transaction.title.localizedCaseInsensitiveContains("perú")
+                || sub.localizedCaseInsensitiveContains("culqi")
+                || sub.localizedCaseInsensitiveContains("yape")
+                || sub.localizedCaseInsensitiveContains("plin")
+                || sub.localizedCaseInsensitiveContains("perú")
+                || sub.localizedCaseInsensitiveContains("s/") {
                 return "Perú · Culqi"
             }
             return "Bre-B"

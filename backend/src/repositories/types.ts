@@ -64,6 +64,8 @@ export interface DeviceRepo {
   update(d: Device): Promise<void>;
   byId(id: string): Promise<Device | null>;
   listByUser(userId: string): Promise<Device[]>;
+  /** Limpia este token push de cualquier otro dispositivo (evita duplicados o fugas entre cuentas en el mismo iPhone). */
+  clearPushTokenExcept?(pushToken: string, keepDeviceId: string): Promise<number>;
 }
 
 export interface OtpRepo {
@@ -106,6 +108,7 @@ export interface BrebKeyRepo {
   byUser(userId: string): Promise<BrebKey | null>;
   listByUser(userId: string): Promise<BrebKey[]>;
   listActive(): Promise<BrebKey[]>;
+  listPending?(): Promise<BrebKey[]>;
   byProviderKeyId(providerKeyId: string): Promise<BrebKey | null>;
   byAlias(alias: string): Promise<BrebKey | null>;
   byId(id: string): Promise<BrebKey | null>;

@@ -142,9 +142,11 @@ struct ReceiveView: View {
             .task(id: activePixOrder?.id) {
                 guard selectedTab == .brl, let orderId = activePixOrder?.id else { return }
                 while !Task.isCancelled, selectedTab == .brl, activePixOrder?.id == orderId, activePixOrder?.status.isPending == true {
-                    try? await Task.sleep(for: .seconds(6))
+                    try? await Task.sleep(for: .seconds(3))
                     guard !Task.isCancelled else { break }
-                    await pollActivePixOrder(id: orderId, silent: true)
+                    if !app.isPrivacyCoverVisible && !app.isLocked {
+                        await pollActivePixOrder(id: orderId, silent: true)
+                    }
                 }
             }
             .task(id: peruAmountText) {
@@ -156,9 +158,30 @@ struct ReceiveView: View {
             .task(id: activePeruOrder?.id) {
                 guard selectedTab == .pen, let orderId = activePeruOrder?.id else { return }
                 while !Task.isCancelled, selectedTab == .pen, activePeruOrder?.id == orderId, activePeruOrder?.status.isPending == true {
-                    try? await Task.sleep(for: .seconds(5))
+                    try? await Task.sleep(for: .seconds(3))
                     guard !Task.isCancelled else { break }
-                    await pollActivePeruOrder(id: orderId, silent: true)
+                    if !app.isPrivacyCoverVisible && !app.isLocked {
+                        await pollActivePeruOrder(id: orderId, silent: true)
+                    }
+                }
+            }
+            .onChange(of: app.liveRefreshTrigger) { _, _ in
+                Task {
+                    switch selectedTab {
+                    case .brl:
+                        if let order = activePixOrder, order.status.isPending {
+                            await pollActivePixOrder(id: order.id, silent: true)
+                        }
+                        await loadPixOrders()
+                    case .pen:
+                        if let order = activePeruOrder, order.status.isPending {
+                            await pollActivePeruOrder(id: order.id, silent: true)
+                        }
+                        await loadPeruOrders()
+                    case .cop:
+                        await store.refreshBrebKey()
+                        await store.refreshLiveState()
+                    }
                 }
             }
             .sensoryFeedback(.success, trigger: createdCount)
@@ -1619,10 +1642,26 @@ struct ReceiveView: View {
     private func loadPeruOrders() async {
         do {
             let list = try await app.api.peruOrders()
-            peruOrders = list
-            peruOrdersLoaded = true
-            if let open = list.first(where: { $0.status.isPending }), activePeruOrder == nil, peruPaidJustNow == nil {
-                activePeruOrder = open
+            var completedNow = false
+            withAnimation(.snappy) {
+                peruOrders = list
+                peruOrdersLoaded = true
+                if let current = activePeruOrder, let refreshed = list.first(where: { $0.id == current.id }) {
+                    if refreshed.status == .completed {
+                        peruPaidJustNow = refreshed
+                        activePeruOrder = nil
+                        completedNow = true
+                    } else if refreshed.status.isPending {
+                        activePeruOrder = refreshed
+                    } else {
+                        activePeruOrder = nil
+                    }
+                } else if let open = list.first(where: { $0.status.isPending }), activePeruOrder == nil, peruPaidJustNow == nil {
+                    activePeruOrder = open
+                }
+            }
+            if completedNow {
+                await store.refreshAfterMovement()
             }
         } catch {
             if !peruOrdersLoaded { errorMessage = error.userMessage }

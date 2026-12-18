@@ -9,7 +9,9 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
     static let shared = DepositNotificationManager()
 
     private(set) var apnsTokenHex: String?
+    private(set) var lastRegistrationError: String?
     var onTokenReceived: (@MainActor (String) -> Void)?
+    var onPushReceived: (@MainActor () -> Void)?
     private var isConfigured = false
 
     static var apnsEnvironment: String {
@@ -41,8 +43,13 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
     func handleDeviceToken(_ deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         guard !hex.isEmpty else { return }
+        lastRegistrationError = nil
         apnsTokenHex = hex
         onTokenReceived?(hex)
+    }
+
+    func handleRegistrationFailure(_ error: any Error) {
+        lastRegistrationError = error.localizedDescription
     }
 
     func notifyIncomingDeposit(_ txn: WalletTransaction) {
@@ -88,6 +95,18 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        await MainActor.run {
+            DepositNotificationManager.shared.onPushReceived?()
+        }
+        return [.banner, .list, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        await MainActor.run {
+            DepositNotificationManager.shared.onPushReceived?()
+        }
     }
 }

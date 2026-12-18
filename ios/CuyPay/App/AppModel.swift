@@ -32,6 +32,10 @@ final class AppModel {
     var user: User?
     var isAuthenticating = false
     var loginError: String?
+    /// Señal reactiva que se incrementa al volver a primer plano, desbloquear o recibir una notificación push:
+    /// cualquier vista activa (Personas, Recibir PIX/Perú, Empresas, Recaudadores) refresca al instante.
+    var liveRefreshTrigger: Int = 0
+    private var lastRegisteredPushKey: String?
 
     /// Ocultar montos (ojo tachado): se persiste con `@AppStorage(AppModel.hideAmountsKey)` en las vistas.
     nonisolated static let hideAmountsKey = "hideAmounts"
@@ -122,6 +126,7 @@ final class AppModel {
             guard let self, self.route == .main else { return }
             self.store.reset()
             self.user = nil
+            self.lastRegisteredPushKey = nil
             withAnimation(.smooth) {
                 self.route = .login
             }
@@ -140,10 +145,16 @@ final class AppModel {
         }
         let model = AppModel(environment: environment, api: api, deviceKeys: keys)
         sharedForBackgroundRefresh = model
-        DepositNotificationManager.shared.onTokenReceived = { [weak model] token in
+        DepositNotificationManager.shared.onTokenReceived = { [weak model] _ in
             guard let model, model.user != nil else { return }
             Task {
-                try? await model.api.registerPushToken(token, environment: DepositNotificationManager.apnsEnvironment)
+                await model.ensurePushTokenRegistered()
+            }
+        }
+        DepositNotificationManager.shared.onPushReceived = { [weak model] in
+            guard let model else { return }
+            Task {
+                await model.triggerLiveRefreshFromPush()
             }
         }
         return model
@@ -333,10 +344,41 @@ final class AppModel {
         return nil
     }
 
+    /// Garantiza que el token APNs de este iPhone quede registrado para el usuario actual (reintenta si falló antes).
+    func ensurePushTokenRegistered() async {
+        guard let userId = user?.id else { return }
+        await DepositNotificationManager.shared.requestAuthorizationAndRegister()
+        guard let token = DepositNotificationManager.shared.apnsTokenHex, !token.isEmpty else { return }
+        let key = "\(userId):\(token)"
+        guard lastRegisteredPushKey != key else { return }
+        do {
+            try await api.registerPushToken(token, environment: DepositNotificationManager.apnsEnvironment)
+            lastRegisteredPushKey = key
+        } catch {
+            // Se volverá a intentar al volver a primer plano o al llegar un nuevo token.
+        }
+    }
+
+    static func handleRemotePushRefresh() async {
+        await sharedForBackgroundRefresh?.triggerLiveRefreshFromPush()
+    }
+
+    /// Llamado al recibir una notificación push (primer plano, tap o wake silencioso `content-available`).
+    func triggerLiveRefreshFromPush() async {
+        guard let currentUser = user, route == .main else { return }
+        liveRefreshTrigger &+= 1
+        let isPerson = (currentUser.accountType == nil || currentUser.accountType == "person")
+        if isPerson {
+            await store.refreshLiveState(allowHaptic: false)
+        }
+        await refreshUser()
+    }
+
     /// Se llama tras login o registro exitoso.
     func didAuthenticate(_ user: User) {
         self.user = user
         self.didExplicitLogout = false
+        self.lastRegisteredPushKey = nil
         rememberProfileHint(user)
         let isPerson = (user.accountType == nil || user.accountType == "person")
         if isPerson {
@@ -347,15 +389,16 @@ final class AppModel {
         loginError = nil
         isLocked = false
         backgroundedAt = nil
+        liveRefreshTrigger &+= 1
         withAnimation(.smooth) { route = .main }
+        // Registramos el token push en paralelo e inmediatamente (sin esperar a refreshAll).
+        Task {
+            await ensurePushTokenRegistered()
+        }
         Task {
             await refreshSavedAccounts()
             if isPerson {
                 await store.refreshAll()
-            }
-            await DepositNotificationManager.shared.requestAuthorizationAndRegister()
-            if let token = DepositNotificationManager.shared.apnsTokenHex {
-                try? await api.registerPushToken(token, environment: DepositNotificationManager.apnsEnvironment)
             }
         }
     }
@@ -437,6 +480,7 @@ final class AppModel {
     func openAccountSwitcher() async {
         if let user { rememberProfileHint(user) }
         didExplicitLogout = true
+        lastRegisteredPushKey = nil
         // Desregistra el push de este dispositivo mientras aún hay access token (best-effort).
         try? await api.unregisterPushToken()
         await api.clearLocalSession()
@@ -468,6 +512,7 @@ final class AppModel {
     func logout() async {
         if let user { rememberProfileHint(user) }
         didExplicitLogout = true
+        lastRegisteredPushKey = nil
         // No se revoca en servidor: el re-ingreso con Face ID de «cuentas guardadas» depende del refresh guardado.
         // (La revocación real ocurre en «Olvidar dispositivo».)
         // Sí se desregistra el push de este dispositivo (best-effort) mientras aún hay access token.
@@ -483,6 +528,7 @@ final class AppModel {
 
     /// Olvida este dispositivo: borra la clave del Secure Enclave y todos los tokens.
     func forgetDevice() async {
+        lastRegisteredPushKey = nil
         try? await api.logout()
         await api.forgetDevice()
         try? deviceKeys.deleteKey()
@@ -508,8 +554,13 @@ final class AppModel {
             if isLocked && !isBiometricPrompt && !isUnlocking {
                 Task { await unlock() }
             } else if route == .main {
+                liveRefreshTrigger &+= 1
+                let isPerson = (user?.accountType == nil || user?.accountType == "person")
                 Task {
-                    await store.refreshLiveState()
+                    await ensurePushTokenRegistered()
+                    if isPerson {
+                        await store.refreshLiveState()
+                    }
                     await refreshUser()
                 }
             }
@@ -538,7 +589,15 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(1250))
             withAnimation(.smooth(duration: 0.4)) { isLocked = false }
             isUnlocking = false
-            Task { await store.refreshAll() }
+            liveRefreshTrigger &+= 1
+            let isPerson = (user?.accountType == nil || user?.accountType == "person")
+            Task {
+                await ensurePushTokenRegistered()
+                if isPerson {
+                    await store.refreshAll()
+                }
+                await refreshUser()
+            }
         }
     }
 }

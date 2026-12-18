@@ -58,6 +58,26 @@ export class DepositService {
       let credited = 0;
       let skipped = 0;
 
+      // Activa en segundo plano llaves Mono que siguen en estado 'pending' para empezar a recibir abonos sin esperar a que abran la app.
+      if (this.d.mono?.getCollection && this.d.repos.brebKeys.listPending) {
+        const pendingMono = (await this.d.repos.brebKeys.listPending()).filter(
+          (k) => k.provider === 'mono' && Boolean(k.providerKeyId),
+        );
+        for (const k of pendingMono) {
+          try {
+            const col = await this.d.mono.getCollection(k.providerKeyId);
+            if (col && col.keyValue && col.enabled && (col.state === 'ready' || col.state === 'paid')) {
+              k.alias = col.keyValue;
+              k.status = 'active';
+              await this.d.repos.brebKeys.update(k);
+              this.d.logger.info({ userId: k.userId, collectionId: k.providerKeyId, alias: k.alias }, 'mono breb key activated in background');
+            }
+          } catch {
+            // Mejor esfuerzo
+          }
+        }
+      }
+
       const activeKeys = await this.d.repos.brebKeys.listActive();
       const monoKeys = activeKeys.filter((k) => k.provider === 'mono' && Boolean(k.providerKeyId));
       const legacyCoinsendaKeys = activeKeys.filter((k) => k.provider !== 'mono' && Boolean(k.providerKeyId));

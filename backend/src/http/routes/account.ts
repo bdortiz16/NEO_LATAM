@@ -144,7 +144,12 @@ export function registerAccountRoutes(app: FastifyInstance, { deps, services }: 
     const q = parse(WalletsQuery, req.query ?? {});
     const wantsSync = q.sync === '1' || q.sync === 'true';
     if (deps.config.PROVIDERS_MODE === 'live' || wantsSync) {
-      await services.deposits.pollIfStale(wantsSync ? 2_500 : 4_000);
+      const minGap = wantsSync ? 2_500 : 4_000;
+      await Promise.all([
+        services.deposits.pollIfStale(minGap),
+        services.pix.reconcileUserPendingOrders(req.auth!.userId, minGap),
+        services.culqi.reconcileUserPendingOrders(req.auth!.userId, minGap),
+      ]);
     }
     const fx = await getFxSettings(deps);
     const allWallets = await services.ledger.wallets(req.auth!.userId);
@@ -156,7 +161,11 @@ export function registerAccountRoutes(app: FastifyInstance, { deps, services }: 
 
   app.get('/transactions', auth, async (req) => {
     if (deps.config.PROVIDERS_MODE === 'live') {
-      await services.deposits.pollIfStale(4_000);
+      await Promise.all([
+        services.deposits.pollIfStale(4_000),
+        services.pix.reconcileUserPendingOrders(req.auth!.userId, 4_000),
+        services.culqi.reconcileUserPendingOrders(req.auth!.userId, 4_000),
+      ]);
     }
     const q = parse(TxQuery, req.query);
     return services.transactions.list(req.auth!.userId, q);

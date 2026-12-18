@@ -64,6 +64,26 @@ export function isIa2PayOrderPaid(raw: string | null | undefined): boolean {
   return IA2PAY_COMPLETED.includes(s) || IA2PAY_PIX_PAID.includes(s);
 }
 
+const BACEN_E2E_RE = /^E[0-9A-Za-z]{20,64}$/;
+
+/**
+ * En Ia2Pay 2.0.0 una orden ReceivePix pagada puede permanecer en `Processing` mientras se envía el USDT on-chain,
+ * pero ya incluye en `payers[]` el `end_to_end_id` real emitido por el Banco Central de Brasil (SPI/PIX).
+ * Solo acredita en `processing` si existe un E2E válido y (si reporta montos) cubre el valor esperado.
+ */
+export function isIa2PayRemoteOrderPaid(order: Ia2PayOrder): boolean {
+  if (isIa2PayOrderPaid(order.status)) return true;
+  if (normalizeIa2PayOrderStatus(order.status) !== 'processing') return false;
+  const validPayers = order.payers.filter((p) => Boolean(p.endToEndId && BACEN_E2E_RE.test(p.endToEndId.trim())));
+  if (validPayers.length === 0) return false;
+  const reportedAmounts = validPayers.map((p) => p.amountBrl).filter((v): v is number => typeof v === 'number' && v > 0);
+  if (reportedAmounts.length > 0 && Number.isFinite(order.fiatAmountBrl) && order.fiatAmountBrl > 0) {
+    const paidSum = reportedAmounts.reduce((acc, v) => acc + v, 0);
+    if (paidSum + 0.01 < order.fiatAmountBrl * 0.99) return false;
+  }
+  return true;
+}
+
 /** Normaliza el estado textual de Ia2Pay a estados internos de Neo (solo para mostrar; acreditar usa `isIa2PayOrderPaid`). */
 export function normalizeIa2PayOrderStatus(
   raw: string | null | undefined,

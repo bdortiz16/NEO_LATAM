@@ -581,13 +581,24 @@ struct CollectorHomeView: View {
                 notifLastRead = NeoNotificationStore.lastRead(for: app.user?.id ?? "")
                 await loadCollector()
             }
-            // Mientras la empresa no apruebe, revisa cada 15 s para avisar en cuanto lo haga.
-            .task(id: collector?.linkStatus) {
-                guard collector?.linkStatus == "pending_approval" else { return }
+            // Refresco silencioso periódico mientras la app está visible (estado de aprobación y cobros PIX).
+            .task {
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(15))
+                    try? await Task.sleep(for: .seconds(10))
                     if Task.isCancelled { break }
-                    await loadCollector()
+                    if !app.isPrivacyCoverVisible && !app.isLocked {
+                        await loadCollector(silent: true)
+                    }
+                }
+            }
+            .onChange(of: app.liveRefreshTrigger) { _, _ in
+                Task {
+                    if let activeId = activeCollection?.id, activeCollection?.status == "pending" {
+                        if let updated = try? await app.api.collectorCollection(id: activeId) {
+                            activeCollection = updated
+                        }
+                    }
+                    await loadCollector(silent: true)
                 }
             }
             .sheet(isPresented: $showNotifications) {
@@ -1655,9 +1666,9 @@ struct CollectorHomeView: View {
         }
     }
 
-    private func loadCollector() async {
-        isLoading = true
-        defer { isLoading = false }
+    private func loadCollector(silent: Bool = false) async {
+        if !silent { isLoading = true }
+        defer { if !silent { isLoading = false } }
         do {
             let me = try await app.api.collectorMe()
             collector = me
@@ -1665,7 +1676,9 @@ struct CollectorHomeView: View {
                 let res = try await app.api.collectorCollections()
                 summary = res.summary
                 collections = res.collections
-                if activeCollection == nil, let pending = res.collections.first(where: { $0.status == "pending" }) {
+                if let current = activeCollection, let refreshed = res.collections.first(where: { $0.id == current.id }) {
+                    activeCollection = refreshed
+                } else if activeCollection == nil, let pending = res.collections.first(where: { $0.status == "pending" }) {
                     activeCollection = pending
                 }
             }
@@ -1673,7 +1686,7 @@ struct CollectorHomeView: View {
         } catch {
             // Una tarea cancelada por SwiftUI (pull-to-refresh, cambio de pantalla) no es un error real.
             if Self.isCancellation(error) { return }
-            errorMessage = error.userMessage
+            if !silent { errorMessage = error.userMessage }
         }
     }
 
@@ -1707,20 +1720,22 @@ struct CollectorHomeView: View {
         var ticks = 0
         while !Task.isCancelled {
             nowTick = Date()
-            if ticks > 0 && ticks % 4 == 0 {
-                if let current = activeCollection, current.id == activeId, current.status == "pending" {
-                    if let updated = try? await app.api.collectorCollection(id: activeId) {
-                        activeCollection = updated
-                        if updated.status != "pending" {
-                            if let res = try? await app.api.collectorCollections() {
-                                summary = res.summary
-                                collections = res.collections
+            if ticks > 0 && ticks % 3 == 0 {
+                if !app.isPrivacyCoverVisible && !app.isLocked {
+                    if let current = activeCollection, current.id == activeId, current.status == "pending" {
+                        if let updated = try? await app.api.collectorCollection(id: activeId) {
+                            activeCollection = updated
+                            if updated.status != "pending" {
+                                if let res = try? await app.api.collectorCollections() {
+                                    summary = res.summary
+                                    collections = res.collections
+                                }
+                                break
                             }
-                            break
                         }
+                    } else {
+                        break
                     }
-                } else {
-                    break
                 }
             }
             ticks += 1

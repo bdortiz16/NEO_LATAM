@@ -24,7 +24,15 @@ final class CuyPayAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFailToRegisterForRemoteNotificationsWithError error: any Error
     ) {
-        _ = error
+        DepositNotificationManager.shared.handleRegistrationFailure(error)
+    }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        await AppModel.handleRemotePushRefresh()
+        return .newData
     }
 }
 

@@ -28,7 +28,7 @@ import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { LedgerService } from './ledger.js';
 import type { PushNotificationService } from './push.js';
 import { assertNotFrozen, computeTransferFeeMinor, getFxSettings, getPixRouting, getTransferFeesSettings, resolvePixProvider, type PixProviderId } from './runtime-config.js';
-import { isIa2PayOrderPaid, normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
+import { isIa2PayRemoteOrderPaid, normalizeIa2PayOrderStatus } from '../adapters/ia2pay/index.js';
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -2117,6 +2117,23 @@ export class CollectorService {
         void this.push.notifyIncomingDeposit(txn).catch((err) => {
           this.d.logger.warn({ companyId: col.companyId, txnId: txn.id, err }, 'push notify collector deposit failed');
         });
+        // Notificación Push APNs al Recaudador (best-effort) para que vea el cobro confirmado al instante incluso con la app cerrada.
+        const isPt = collectorUser?.collector?.language === 'pt';
+        const payerSuffix = col.payerName ? (isPt ? ` de ${col.payerName}` : ` de ${col.payerName}`) : '';
+        void this.push
+          .notifyUser(
+            col.collectorUserId,
+            isPt ? `¡Pix recebido: ${brlText}!` : `¡PIX recibido: ${brlText}!`,
+            isPt
+              ? `Sua cobrança Pix de ${brlText}${payerSuffix} foi confirmada e creditada à ${col.companyName}.`
+              : `Tu cobro PIX de ${brlText}${payerSuffix} fue confirmado y acreditado a ${col.companyName}.`,
+            'collector.collection_paid',
+            `col-paid-${col.id}`,
+            { collectionId: col.id },
+          )
+          .catch((err) => {
+            this.d.logger.warn({ collectorUserId: col.collectorUserId, colId: col.id, err }, 'push notify collector failed');
+          });
       }
 
       this.upsertLeg(col, {
@@ -2168,9 +2185,9 @@ export class CollectorService {
       const remote = await this.d.ia2pay.getOrder(col.providerRequestId);
       if (remote) {
         const st = normalizeIa2PayOrderStatus(remote.status);
-        if (isIa2PayOrderPaid(remote.status)) {
+        if (isIa2PayRemoteOrderPaid(remote)) {
           const primary = remote.payers[0] ?? null;
-          // «payment confirmed» ya implica PIX pagado: se acredita sin esperar la entrega final del USDT.
+          // «payment confirmed» / E2E Bacen ya implica PIX pagado: se acredita sin esperar la entrega final del USDT.
           await this.settlePaidCollection(col, {
             depositSn: remote.orderId,
             endToEndId: primary?.endToEndId ?? null,
@@ -2196,24 +2213,73 @@ export class CollectorService {
   }
 
   private readonly lastBackgroundCheck = new Map<string, number>();
+  private readonly lastListSync = new Map<string, number>();
 
-  /** Conciliación en segundo plano de cobros PIX (Ia2Pay) pendientes, aunque el recaudador cierre la app. */
-  async reconcilePendingIa2PayCollections(maxChecks = 3): Promise<number> {
+  /** Conciliación en segundo plano de cobros PIX (Ia2Pay) pendientes (round-robin sin inanición), aunque el recaudador cierre la app. */
+  async reconcilePendingIa2PayCollections(maxChecks = 5): Promise<number> {
     if (!this.d.ia2pay) return 0;
     const now = this.d.clock.now();
+    const nowMs = now.getTime();
     let settled = 0;
     let checks = 0;
-    for (const col of [...this.collections.values()].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())) {
+    const pending = [...this.collections.values()]
+      .filter((col) => col.provider === 'ia2pay' && col.status === 'pending' && nowMs - col.createdAt.getTime() <= 24 * 60 * 60_000)
+      .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
+
+    for (const col of pending) {
       if (checks >= maxChecks) break;
-      if (col.provider !== 'ia2pay' || col.status !== 'pending') continue;
-      if (now.getTime() - col.createdAt.getTime() > 24 * 60 * 60_000) continue;
-      if (now.getTime() - (this.lastBackgroundCheck.get(col.id) ?? 0) < 12_000) continue;
-      this.lastBackgroundCheck.set(col.id, now.getTime());
+      const ageMs = nowMs - col.createdAt.getTime();
+      const minGap = ageMs < 20 * 60_000 ? 5_000 : ageMs < 60 * 60_000 ? 15_000 : 60_000;
+      if (nowMs - (this.lastBackgroundCheck.get(col.id) ?? 0) < minGap) continue;
+      this.lastBackgroundCheck.set(col.id, nowMs);
       checks += 1;
       await this.pollIa2PayCollection(col);
       if ((col.status as string) === 'paid') settled += 1;
     }
+
+    // Backfill en segundo plano de payers[] / transaction_hash para cobros recién pagados (nunca reacredita).
+    let backfillChecks = 0;
+    const needsMeta = [...this.collections.values()]
+      .filter(
+        (col) =>
+          col.provider === 'ia2pay' &&
+          col.status === 'paid' &&
+          !col.payerName &&
+          !col.endToEndId &&
+          !col.transactionHash &&
+          nowMs - col.createdAt.getTime() < 30 * 60_000,
+      )
+      .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
+    for (const col of needsMeta) {
+      if (backfillChecks >= 2) break;
+      if (nowMs - (this.lastBackgroundCheck.get(col.id) ?? 0) < 30_000) continue;
+      this.lastBackgroundCheck.set(col.id, nowMs);
+      backfillChecks += 1;
+      await this.pollIa2PayCollection(col);
+    }
+
     return settled;
+  }
+
+  /** Sincronización oportunista acotada en tiempo para listados de cobros pendientes del recaudador o la empresa. */
+  private async syncPendingIa2PayForScope(scopeKey: string, predicate: (col: CollectorCollection) => boolean): Promise<void> {
+    if (!this.d.ia2pay) return;
+    const nowMs = this.d.clock.now().getTime();
+    if (nowMs - (this.lastListSync.get(scopeKey) ?? 0) < 3_500) return;
+    const pending = [...this.collections.values()]
+      .filter((col) => col.provider === 'ia2pay' && col.status === 'pending' && nowMs - col.createdAt.getTime() < 24 * 60 * 60_000 && predicate(col))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, 3);
+    if (pending.length === 0) return;
+    this.lastListSync.set(scopeKey, nowMs);
+    const task = Promise.allSettled(pending.map((col) => this.pollIa2PayCollection(col))).then(() => undefined);
+    await Promise.race([
+      task,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1_800);
+        t.unref?.();
+      }),
+    ]);
   }
 
   /** Webhook de Ia2Pay para cobros de Recaudadores: verifica contra la API antes de acreditar. */
@@ -2286,6 +2352,7 @@ export class CollectorService {
     collections: CollectorCollectionView[];
   }> {
     this.requireCollector(user);
+    await this.syncPendingIa2PayForScope(`col:${user.id}`, (col) => col.collectorUserId === user.id);
     const now = this.d.clock.now();
     const list: CollectorCollection[] = [];
     let todayPaidCount = 0;
@@ -2333,6 +2400,7 @@ export class CollectorService {
     collections: CollectorCollectionView[];
   }> {
     this.requireBusiness(businessUser);
+    await this.syncPendingIa2PayForScope(`biz:${businessUser.id}`, (col) => col.companyId === businessUser.id);
     const fromDate = filters.from ? new Date(filters.from) : null;
     const toDate = filters.to ? new Date(filters.to) : null;
 

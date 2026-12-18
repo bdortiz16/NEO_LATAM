@@ -575,6 +575,7 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
 
   // ───────────── Proveedores ─────────────
   app.get('/admin/providers', guard('dashboard:read'), async () => ({ items: await admin.providers.list() }));
+  app.get('/admin/push/status', guard('dashboard:read'), async () => services.push.getDiagnostics());
 
   app.post('/admin/providers/:id/check', guard('providers:check'), async (req) => {
     const { id } = parse(z.object({ id: z.enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]]) }), req.params);

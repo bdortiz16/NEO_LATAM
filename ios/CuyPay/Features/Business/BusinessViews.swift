@@ -350,13 +350,18 @@ struct BusinessHomeView: View {
             notifLastRead = NeoNotificationStore.lastRead(for: app.user?.id ?? "")
             await loadAll()
         }
-        // Refresco periódico para que lleguen solicitudes de recaudadores y cobros sin tener que cerrar la app.
+        // Refresco silencioso cada 10 s mientras la app está visible para ver abonos Bre-B y cobros sin deslizar.
         .task {
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: .seconds(10))
                 if Task.isCancelled { break }
-                await loadAll()
+                if !app.isPrivacyCoverVisible && !app.isLocked {
+                    await loadAll(silent: true)
+                }
             }
+        }
+        .onChange(of: app.liveRefreshTrigger) { _, _ in
+            Task { await loadAll(silent: true) }
         }
         .sheet(isPresented: $showNotifications) {
             NeoNotificationsSheet(
@@ -1532,9 +1537,9 @@ struct BusinessHomeView: View {
 
     // MARK: Acciones de API y Formateo
 
-    private func loadAll() async {
-        isLoading = true
-        defer { isLoading = false }
+    private func loadAll(silent: Bool = false) async {
+        if !silent { isLoading = true }
+        defer { if !silent { isLoading = false } }
         do {
             async let ov = app.api.businessOverview()
             async let cc = app.api.businessCompanyCode()
@@ -1548,7 +1553,7 @@ struct BusinessHomeView: View {
         } catch {
             // Una petición cancelada por SwiftUI (refresh, cambio de pestaña) no es un error real.
             if error.isCancelledRequest { return }
-            errorMessage = error.userMessage
+            if !silent { errorMessage = error.userMessage }
         }
     }
 
