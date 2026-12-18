@@ -447,8 +447,13 @@ export function createHttpApi(baseUrl: string): AdminApi {
 const DEFAULT_API_BASE = "https://api.cuypay.com/v1";
 let instance: AdminApi | null = null;
 
+/** Overrides de base de API / modo demo (localStorage, ?demo=) solo fuera de producción o con NEXT_PUBLIC_ADMIN_MOCK=1 en build. */
+function devOverridesAllowed(): boolean {
+  return process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_ADMIN_MOCK === "1";
+}
+
 export function getAdminApiBase(): string {
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && devOverridesAllowed()) {
     const custom = localStorage.getItem("cuypay_admin_api_base");
     if (custom) return custom;
   }
@@ -456,7 +461,7 @@ export function getAdminApiBase(): string {
 }
 
 export function isMockMode(): boolean {
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && devOverridesAllowed()) {
     const override = localStorage.getItem("cuypay_admin_mock");
     if (override === "1") return true;
     if (override === "0") return false;
@@ -469,7 +474,7 @@ export function isMockMode(): boolean {
 }
 
 export function setMockMode(enabled: boolean): void {
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && devOverridesAllowed()) {
     localStorage.setItem("cuypay_admin_mock", enabled ? "1" : "0");
     instance = null;
     window.location.reload();

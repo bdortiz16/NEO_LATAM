@@ -8,6 +8,7 @@ import {
   EmpresasApiError,
   formatCop,
   hasSession,
+  SESSION_EXPIRED_EVENT,
   logout,
   previewSuffix,
   type BrebTarget,
@@ -49,6 +50,11 @@ export function EmpresasApp() {
       setReady(true);
     }, 0);
     return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
+    const onExpired = () => setAuthed(false);
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
   }, []);
 
   if (!ready) return null;

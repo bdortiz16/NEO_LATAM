@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { formatDateTime, formatMinor, timeAgo } from "@/lib/format";
@@ -390,9 +391,9 @@ export function CollectorsAdminView() {
         title="Recaudadores"
         sub="Cobradores vinculados a empresas que generan cobros PIX (Brasil) y liquidan en COP."
         actions={
-          <a className={s.btn} href={tab === "cobros" ? "/admin-portal/recaudadores/" : "/admin-portal/recaudadores/?tab=cobros"}>
+          <Link className={s.btn} href={tab === "cobros" ? "/admin-portal/recaudadores/" : "/admin-portal/recaudadores/?tab=cobros"}>
             {tab === "cobros" ? "Ver recaudadores" : "Ver cobros PIX"}
-          </a>
+          </Link>
         }
       />
 

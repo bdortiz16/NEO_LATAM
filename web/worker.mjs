@@ -3,10 +3,29 @@ const IA2PAY_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/ia2pay";
 const CULQI_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/culqi";
 const SUMSUB_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/sumsub";
 
+/**
+ * Normaliza el path para comparar rutas sensibles: decodifica %XX (hasta 2 pasadas, sin lanzar),
+ * convierte "\\" en "/", colapsa "//" en "/", quita "/" final y pasa a minúsculas.
+ * Evita que `//admin-portal/` o `/%61dmin-portal/` evadan el aislamiento por host.
+ */
+function normalizePath(pathname) {
+  let p = pathname;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const d = decodeURIComponent(p);
+      if (d === p) break;
+      p = d;
+    } catch {
+      break;
+    }
+  }
+  return p.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
 const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const normalizedPath = url.pathname.replace(/\/+$/, "").toLowerCase();
+    const normalizedPath = normalizePath(url.pathname);
 
     if (normalizedPath === "/webhook" || normalizedPath === "/v1/webhooks/mono") {
       if (request.method === "GET") {

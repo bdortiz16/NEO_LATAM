@@ -33,18 +33,12 @@ interface SessionCtx {
 
 const Ctx = createContext<SessionCtx | null>(null);
 
-function readStored(): StoredSession | null {
+/** El token vive SOLO en memoria (no en sessionStorage). Limpia restos de versiones anteriores. */
+function purgeLegacyStorage() {
   try {
-    const raw = window.sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const s = JSON.parse(raw) as StoredSession;
-    if (!s.token || s.expiresAt < Date.now()) {
-      window.sessionStorage.removeItem(STORAGE_KEY);
-      return null;
-    }
-    return s;
+    window.sessionStorage.removeItem(STORAGE_KEY);
   } catch {
-    return null;
+    /* storage no disponible */
   }
 }
 
@@ -58,7 +52,7 @@ export function AdminSessionProvider({ children }: { children: React.ReactNode }
   const listeners = useRef(new Set<(e: StreamEvent) => void>());
 
   const clear = useCallback((why?: string) => {
-    window.sessionStorage.removeItem(STORAGE_KEY);
+    purgeLegacyStorage();
     setAccessToken(null);
     setSession(null);
     setFeed([]);
@@ -69,10 +63,8 @@ export function AdminSessionProvider({ children }: { children: React.ReactNode }
     let alive = true;
     getApi().then((a) => {
       if (!alive) return;
-      const stored = readStored();
-      if (stored) setAccessToken(stored.token);
+      purgeLegacyStorage();
       setApi(a);
-      setSession(stored);
       setReady(true);
     });
     return () => {
@@ -130,7 +122,6 @@ export function AdminSessionProvider({ children }: { children: React.ReactNode }
   const startSession = useCallback(
     (token: string, expiresIn: number, admin: Admin) => {
       const s: StoredSession = { token, admin, expiresAt: Date.now() + expiresIn * 1000 };
-      window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(s));
       setAccessToken(token);
       setLogoutReason(null);
       setSession(s);
@@ -140,9 +131,7 @@ export function AdminSessionProvider({ children }: { children: React.ReactNode }
         .then((me) => {
           setSession((cur) => {
             if (!cur || cur.token !== token) return cur;
-            const next = { ...cur, admin: { ...cur.admin, ...me } };
-            window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-            return next;
+            return { ...cur, admin: { ...cur.admin, ...me } };
           });
         })
         .catch(() => {

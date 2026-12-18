@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   empresasApi,
   formatCop,
@@ -1120,6 +1120,36 @@ export function RecaudadoresPanel({ onChanged }: { onChanged: () => void }) {
   );
 }
 
+/**
+ * Parseo estricto de monto COP → centavos (enteros). Acepta "250000", "250.000", "1.250.000,50", "250000,5"
+ * y "250000.50" (un solo punto con 1-2 decimales). "1.000" = mil (NUNCA 1). Rechaza notación científica,
+ * signos y cualquier carácter no numérico. Devuelve null si es inválido.
+ */
+function parseCopToMinor(raw: string): number | null {
+  const t = raw.trim();
+  if (!t) return null;
+  let intPart: string;
+  let decPart = "";
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(t)) {
+    const [i, d] = t.split(",");
+    intPart = i.replace(/\./g, "");
+    decPart = d ?? "";
+  } else if (/^\d+(,\d{1,2})?$/.test(t)) {
+    const [i, d] = t.split(",");
+    intPart = i;
+    decPart = d ?? "";
+  } else if (/^\d+\.\d{1,2}$/.test(t)) {
+    const [i, d] = t.split(".");
+    intPart = i;
+    decPart = d;
+  } else {
+    return null;
+  }
+  const minor = Number(intPart) * 100 + Number(decPart.padEnd(2, "0") || "0");
+  if (!Number.isSafeInteger(minor) || minor <= 0) return null;
+  return minor;
+}
+
 export function DispersionesCopPanel({ availableMinor, onChanged }: { availableMinor: string; onChanged: () => void }) {
   const [payload, setPayload] = useState<BusinessDispersionsPayload | null>(null);
   const [holderName, setHolderName] = useState("");
@@ -1129,6 +1159,9 @@ export function DispersionesCopPanel({ availableMinor, onChanged }: { availableM
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
+  // Guard síncrono anti doble clic + clave de idempotencia estable por intento (se reutiliza en reintentos).
+  const inFlight = useRef(false);
+  const idemRef = useRef<{ fp: string; key: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -1147,18 +1180,35 @@ export function DispersionesCopPanel({ availableMinor, onChanged }: { availableM
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amountCopMinor = Math.round(Number(amountCop.replace(",", ".")) * 100);
-    if (!Number.isFinite(amountCopMinor) || amountCopMinor <= 0) return;
+    if (inFlight.current) return;
+    const amountCopMinor = parseCopToMinor(amountCop);
+    if (amountCopMinor === null) {
+      setErr("Monto inválido. Usa solo números (ej. 250000 o 250.000,50).");
+      return;
+    }
+    const availableNum = Number(availableMinor);
+    if (Number.isFinite(availableNum) && amountCopMinor > availableNum) {
+      setErr(`Saldo insuficiente. Disponible: ${formatCop(availableMinor)}.`);
+      return;
+    }
+    const holder = holderName.trim();
+    const account = destinationAccount.trim();
+    const fp = `${amountCopMinor}|${account}|${holder}`;
+    if (!idemRef.current || idemRef.current.fp !== fp) {
+      idemRef.current = { fp, key: `web_disp_${crypto.randomUUID()}` };
+    }
+    const idempotencyKey = idemRef.current.key;
+    inFlight.current = true;
     setSubmitting(true);
     setErr(null);
     setOkMsg(null);
     try {
       const res = await empresasApi.createDispersion({
-        destinationHolderName: holderName.trim(),
-        destinationAccount: destinationAccount.trim(),
+        destinationHolderName: holder,
+        destinationAccount: account,
         amountCopMinor,
         reference: reference.trim() || undefined,
-        idempotencyKey: `web_disp_${Date.now()}`,
+        idempotencyKey,
       });
       if (res.status === "failed") {
         setErr(res.failureReason ?? "La dispersión falló");
@@ -1169,11 +1219,13 @@ export function DispersionesCopPanel({ availableMinor, onChanged }: { availableM
         setAmountCop("");
         setReference("");
       }
+      idemRef.current = null; // éxito (o rechazo definitivo): próxima dispersión usa clave nueva
       await load();
       onChanged();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "No se pudo ejecutar la dispersión");
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   };
@@ -1231,9 +1283,9 @@ export function DispersionesCopPanel({ availableMinor, onChanged }: { availableM
             style={{ padding: "11px 12px", borderRadius: 10, border: "1px solid #cbd5e1" }}
           />
           <input
-            type="number"
-            min="1"
-            step="0.01"
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
             placeholder="Monto en COP (ej. 250000)"
             value={amountCop}
             onChange={(e) => setAmountCop(e.target.value)}

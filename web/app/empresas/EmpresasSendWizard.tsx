@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   empresasApi,
   formatCop,
@@ -66,6 +66,9 @@ export function EmpresasSendWizard({
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
+  // Guard síncrono anti doble clic + clave de idempotencia estable por intento (se reutiliza en reintentos).
+  const inFlight = useRef(false);
+  const idemRef = useRef<{ fp: string; key: string } | null>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -134,6 +137,13 @@ export function EmpresasSendWizard({
       return;
     }
 
+    if (inFlight.current) return;
+    const fp = `${amountMinor}|${selectedBen.accountNumberOrKey}|${selectedBen.holderName}`;
+    if (!idemRef.current || idemRef.current.fp !== fp) {
+      idemRef.current = { fp, key: `wiz_disp_${crypto.randomUUID()}` };
+    }
+    const idempotencyKey = idemRef.current.key;
+    inFlight.current = true;
     setSubmitting(true);
     try {
       const res = await empresasApi.createDispersion({
@@ -141,7 +151,7 @@ export function EmpresasSendWizard({
         destinationAccount: selectedBen.accountNumberOrKey,
         amountCopMinor: amountMinor,
         reference: reference.trim() || `Pago a ${selectedBen.holderName}`,
-        idempotencyKey: `wiz_disp_${Date.now()}`,
+        idempotencyKey,
       });
       if (res.status === "failed") {
         setErr(res.failureReason ?? "La dispersión falló");
@@ -149,9 +159,11 @@ export function EmpresasSendWizard({
         setOkMsg(`Dispersión enviada (${res.status}) · Ref ${res.providerReference ?? res.id}`);
         onSent();
       }
+      idemRef.current = null; // éxito/rechazo definitivo: el siguiente envío usa clave nueva
     } catch (e) {
       setErr(e instanceof Error ? e.message : "No se pudo ejecutar la dispersión");
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   };

@@ -17,6 +17,9 @@ on:
         required: true
         default: "@boo062"
 
+permissions:
+  contents: read
+
 jobs:
   certify:
     runs-on: ubuntu-latest
@@ -55,21 +58,25 @@ jobs:
               try { authJson = JSON.parse(authText); } catch {}
               console.log("PROD OAuth status:", authRes.status);
               if (!authRes.ok || !authJson?.access_token) {
-                console.log("PROD OAuth response:", authText.slice(0, 300));
+                console.log("PROD OAuth failed (cuerpo omitido por seguridad)");
                 process.exit(1);
               }
               const accRes = await fetch(`${baseUrl}/api/v1/tenant/accounts`, {
                 headers: { Authorization: `Bearer ${authJson.access_token}` },
               });
               const accText = await accRes.text();
-              console.log("PROD Tenant accounts status:", accRes.status, accText.slice(0, 300));
+              let accCount = "n/d";
+              try { const j = JSON.parse(accText); const arr = Array.isArray(j) ? j : (j?.data ?? j?.items ?? j?.accounts); if (Array.isArray(arr)) accCount = String(arr.length); } catch {}
+              console.log("PROD Tenant accounts status:", accRes.status, "count:", accCount);
               if (!accRes.ok) process.exit(1);
               console.log("PROD granted scope:", authJson.scope ?? "(no informado)");
               const colRes = await fetch(`${baseUrl}/api/v1/collections`, {
                 headers: { Authorization: `Bearer ${authJson.access_token}` },
               });
               const colText = await colRes.text();
-              console.log("PROD GET /api/v1/collections status:", colRes.status, colText.slice(0, 300));
+              let colCount = "n/d";
+              try { const j = JSON.parse(colText); const arr = Array.isArray(j) ? j : (j?.data ?? j?.items ?? j?.collections); if (Array.isArray(arr)) colCount = String(arr.length); } catch {}
+              console.log("PROD GET /api/v1/collections status:", colRes.status, "count:", colCount);
               if (!colRes.ok) process.exit(1);
             })().catch((e) => { console.error(e); process.exit(1); });
           '
@@ -111,8 +118,8 @@ jobs:
               const ts = Math.floor(Date.now() / 1000).toString();
               const sig = createHmac("sha256", process.env.MONO_WEBHOOK_SECRET.trim()).update(`${ts}.${payload}`).digest("hex");
               const ok = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "mono-signature": `t=${ts},v1=${sig}` }, body: payload });
-              const text = await ok.text();
-              console.log("Webhook valid sig (t=,v1=) status:", ok.status, text);
+              await ok.text();
+              console.log("Webhook valid sig (t=,v1=) status:", ok.status);
               if (ok.status < 200 || ok.status >= 300) process.exit(1);
             })().catch((e) => { console.error(e); process.exit(1); });
           '

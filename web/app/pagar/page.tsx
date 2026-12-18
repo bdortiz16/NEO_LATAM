@@ -56,6 +56,8 @@ function PagarContent() {
   const [payerEmail, setPayerEmail] = useState("");
   const [scriptReady, setScriptReady] = useState(false);
   const [charging, setCharging] = useState(false);
+  // Guard síncrono contra doble cobro (el estado `charging` se actualiza de forma asíncrona).
+  const chargingRef = useRef(false);
   const [waitingWallet, setWaitingWallet] = useState(false);
   const culqiRef = useRef<InstanceType<NonNullable<Window["CulqiCheckout"]>> | null>(null);
 
@@ -207,6 +209,8 @@ function PagarContent() {
 
     instance.culqi = async () => {
       if (instance.token?.id) {
+        if (chargingRef.current) return;
+        chargingRef.current = true;
         const tokenId = instance.token.id;
         const tokenEmail = instance.token.email || cleanEmail;
         if (!embedMode) instance.close();
@@ -228,6 +232,7 @@ function PagarContent() {
         } catch {
           setError("Ocurrió un error de red al confirmar tu pago. Verifica tu estado.");
         } finally {
+          chargingRef.current = false;
           setCharging(false);
         }
       } else if (instance.order?.id) {

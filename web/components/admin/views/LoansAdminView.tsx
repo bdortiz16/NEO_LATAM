@@ -139,10 +139,17 @@ function LoansAdminInner({
   };
 
   const printPromissoryNote = (note: PromissoryNoteDto) => {
-    const w = window.open("", "_blank", "noopener,noreferrer,width=920,height=860");
+    // Con "noopener" window.open devuelve siempre null; se abre sin él y se corta el opener manualmente
+    // antes de escribir contenido (la ventana nueva queda sin acceso a window.opener).
+    const w = window.open("", "_blank", "width=920,height=860");
     if (!w) {
       toast("Permite ventanas emergentes para imprimir o guardar el PDF del Pagaré.", "bad");
       return;
+    }
+    try {
+      w.opener = null;
+    } catch {
+      /* ignorar */
     }
     w.document.open();
     w.document.write(note.printableHtml);

@@ -148,8 +148,13 @@ export interface SignupInput {
   password: string;
 }
 
+/** Evento global emitido cuando el refresh falla y la sesión se limpia (EmpresasApp vuelve al login). */
+export const SESSION_EXPIRED_EVENT = "neo-empresas-session-expired";
+
 function apiBase(): string {
-  if (typeof window !== "undefined") {
+  // Override por localStorage solo fuera de producción (o con NEXT_PUBLIC_ADMIN_MOCK=1 en build).
+  const overridesAllowed = process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_ADMIN_MOCK === "1";
+  if (typeof window !== "undefined" && overridesAllowed) {
     const custom = localStorage.getItem("neo_empresas_api_base");
     if (custom) return custom.replace(/\/+$/, "");
   }
@@ -196,9 +201,17 @@ async function call<T>(method: string, path: string, body?: unknown, authed = fa
   if (res.status === 401 && session && !retried) {
     if (await refresh(session)) return call<T>(method, path, body, authed, true);
     saveSession(null);
+    if (typeof window !== "undefined") window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    throw new EmpresasApiError(401, "UNAUTHORIZED", "Tu sesión terminó. Ingresa de nuevo.");
   }
   const text = await res.text();
-  const json = text ? JSON.parse(text) : undefined;
+  let json: { error?: { code?: string; message?: string } } | undefined;
+  try {
+    json = text ? JSON.parse(text) : undefined;
+  } catch {
+    // Respuesta no-JSON (p. ej. HTML 5xx de Cloudflare): error de API genérico, sin SyntaxError.
+    throw new EmpresasApiError(res.status, `HTTP_${res.status}`, res.ok ? "Respuesta inválida del servidor." : `Error del servidor (${res.status}). Intenta de nuevo.`);
+  }
   if (!res.ok) {
     throw new EmpresasApiError(res.status, json?.error?.code ?? `HTTP_${res.status}`, json?.error?.message ?? `Error ${res.status}`);
   }
