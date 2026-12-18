@@ -88,7 +88,7 @@ export class LiveMonoGateway implements MonoGateway {
 
     this.tokenInFlight = (async () => {
       try {
-        const res = await this.fetchWithTimeout(`${this.baseUrl}/api/v1/oauth/token`, {
+        const res = await this.fetchJsonWithTimeout(`${this.baseUrl}/api/v1/oauth/token`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -98,7 +98,7 @@ export class LiveMonoGateway implements MonoGateway {
             scope: this.scope,
           }),
         });
-        const body = await this.safeJson(res);
+        const body = res.data;
         if (!res.ok) {
           this.opts.logger.error({ status: res.status, body }, 'mono oauth token failed');
           throw new AppError('PROVIDER_ERROR', `No se pudo autenticar con Mono (HTTP ${res.status})`, {
@@ -124,12 +124,19 @@ export class LiveMonoGateway implements MonoGateway {
     return this.tokenInFlight;
   }
 
-  private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  private async fetchJsonWithTimeout(
+    url: string,
+    init: RequestInit,
+    timeoutOverrideMs?: number,
+  ): Promise<{ ok: boolean; status: number; data: unknown }> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const ms = timeoutOverrideMs ?? this.timeoutMs;
+    const timer = setTimeout(() => controller.abort(), ms);
     timer.unref?.();
     try {
-      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+      const res = await this.fetchImpl(url, { ...init, signal: controller.signal });
+      const data = await this.safeJson(res);
+      return { ok: res.ok, status: res.status, data };
     } catch (err) {
       throw new AppError('PROVIDER_ERROR', 'Mono no está respondiendo en este momento. Intenta de nuevo en unos segundos.', {
         provider: 'mono',
@@ -153,7 +160,14 @@ export class LiveMonoGateway implements MonoGateway {
   private async request(
     method: 'GET' | 'POST' | 'PATCH',
     path: string,
-    opts: { body?: unknown; idempotencyKey?: string; allowNotFound?: boolean; allowBadState400?: boolean } = {},
+    opts: {
+      body?: unknown;
+      idempotencyKey?: string;
+      allowNotFound?: boolean;
+      allowBadState400?: boolean;
+      timeoutMs?: number;
+      maxAttempts?: number;
+    } = {},
   ): Promise<{ status: number; data: unknown }> {
     const executeOnce = async (forceRefresh: boolean) => {
       const token = await this.getAccessToken(forceRefresh);
@@ -163,13 +177,18 @@ export class LiveMonoGateway implements MonoGateway {
       if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
       if (opts.idempotencyKey) headers['X-Idempotency-Key'] = opts.idempotencyKey;
 
-      return this.fetchWithTimeout(`${this.baseUrl}${path}`, {
-        method,
-        headers,
-        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      });
+      return this.fetchJsonWithTimeout(
+        `${this.baseUrl}${path}`,
+        {
+          method,
+          headers,
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        },
+        opts.timeoutMs,
+      );
     };
 
+    const maxAttempts = opts.maxAttempts ?? 2;
     let attempt = 0;
     while (true) {
       attempt++;
@@ -179,13 +198,13 @@ export class LiveMonoGateway implements MonoGateway {
         res = await executeOnce(true);
       }
 
-      const data = await this.safeJson(res);
+      const data = res.data;
       if (res.ok || (opts.allowNotFound && res.status === 404) || (opts.allowBadState400 && res.status === 400)) {
         return { status: res.status, data };
       }
 
       // Reintento solo en errores transitorios (502/503/504). Nunca en 4xx (regla de oro de Mono).
-      if (TRANSIENT_STATUSES.has(res.status) && attempt < 2) {
+      if (TRANSIENT_STATUSES.has(res.status) && attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 250));
         continue;
       }
@@ -302,6 +321,8 @@ export class LiveMonoGateway implements MonoGateway {
       res = await this.request('POST', '/api/v1/targets/resolve', {
         idempotencyKey: randomUUID(),
         allowNotFound: true,
+        timeoutMs: 9_000,
+        maxAttempts: 1,
         body: {
           tenant_account_id: tenantAccountId,
           format: input.format ?? 'plain_key',

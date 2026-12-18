@@ -56,6 +56,10 @@ private struct BeneficiaryPickerView: View {
     @State private var query = ""
     @FocusState private var directKeyFocused: Bool
 
+    private var isEditingKey: Bool {
+        directKeyFocused || !directKey.isEmpty
+    }
+
     private var filtered: [Beneficiary] {
         store.beneficiaries.filter {
             query.isEmpty || $0.displayName.localizedStandardContains(query) || $0.alias.localizedStandardContains(query)
@@ -66,13 +70,17 @@ private struct BeneficiaryPickerView: View {
         ZStack {
             BrandBackground()
             VStack(spacing: 0) {
-                // Entrada directa de llave Bre-B y botón de escanear QR contiguo
+                // Entrada directa de llave Bre-B: al escribir o enfocar, el botón «Escanear» se comprime
+                // con animación suave en un botón compacto de QR para dar espacio completo a la llave.
                 HStack(spacing: 8) {
                     HStack(spacing: 8) {
                         Image(systemName: "key.fill")
                             .font(.subheadline)
                             .foregroundStyle(Theme.spruce)
-                        TextField("Llave Bre-B (celular, @alias, NIT, comercio)…", text: $directKey)
+                        TextField(
+                            isEditingKey ? "Escribe la llave Bre-B…" : "Llave Bre-B (celular, @alias, NIT)…",
+                            text: $directKey
+                        )
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.emailAddress)
@@ -105,22 +113,36 @@ private struct BeneficiaryPickerView: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
                             }
+                            .buttonStyle(.plain)
+                            .transition(.scale(scale: 0.7).combined(with: .opacity))
                         }
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 46)
                     .glassEffect(.regular, in: .rect(cornerRadius: 16))
 
                     if !directKey.isEmpty {
                         Button {
                             submitDirectInput(directKey)
                         } label: {
-                            Image(systemName: "arrow.right.circle.fill")
-                                .font(.system(size: 32))
-                                .foregroundStyle(Theme.spruce)
+                            Group {
+                                if model.isResolvingRecipient {
+                                    ProgressView()
+                                        .tint(.white)
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.right")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(width: 46, height: 46)
+                            .background(Theme.spruce, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .disabled(model.isResolvingRecipient)
+                        .accessibilityLabel("Continuar con llave Bre-B")
+                        .transition(.scale(scale: 0.72).combined(with: .opacity))
                     }
 
                     Button {
@@ -128,21 +150,36 @@ private struct BeneficiaryPickerView: View {
                         model.pickerErrorMessage = nil
                         showQRScanner = true
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: isEditingKey ? 0 : 6) {
                             Image(systemName: "qrcode.viewfinder")
-                                .font(.headline)
-                            Text("Escanear")
-                                .font(.footnote.weight(.bold))
+                                .font(.system(size: 18, weight: .semibold))
+                            if !isEditingKey {
+                                Text("Escanear")
+                                    .font(.footnote.weight(.bold))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .transition(
+                                        .asymmetric(
+                                            insertion: .opacity.combined(with: .move(edge: .trailing)),
+                                            removal: .opacity.combined(with: .scale(scale: 0.75, anchor: .leading))
+                                        )
+                                    )
+                            }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(Theme.spruce)
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .padding(.horizontal, isEditingKey ? 0 : 14)
+                        .frame(width: isEditingKey ? 46 : nil, height: 46)
+                        .background(
+                            isEditingKey ? Theme.spruce.opacity(0.14) : Theme.spruce,
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
+                        .foregroundStyle(isEditingKey ? Theme.spruce : .white)
                     }
                     .buttonStyle(.plain)
                     .disabled(model.isResolvingRecipient)
+                    .accessibilityLabel("Escanear código QR")
                 }
+                .animation(.spring(response: 0.34, dampingFraction: 0.84), value: isEditingKey)
+                .animation(.spring(response: 0.30, dampingFraction: 0.82), value: directKey.isEmpty)
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
@@ -203,13 +240,29 @@ private struct BeneficiaryPickerView: View {
                             .controlSize(.large)
                         Text("Verificando destinatario Bre-B…")
                             .font(.subheadline.weight(.semibold))
+                        Button {
+                            model.cancelResolution()
+                        } label: {
+                            Text("Cancelar")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.blueSolid)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 7)
+                                .background(Theme.blueSolid.opacity(0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 2)
                     }
                     .padding(.horizontal, 28)
-                    .padding(.vertical, 24)
+                    .padding(.vertical, 22)
                     .glassEffect(.regular, in: .rect(cornerRadius: 24))
                 }
                 .transition(.opacity)
             }
+        }
+        .animation(.easeInOut(duration: 0.2), value: model.isResolvingRecipient)
+        .onDisappear {
+            model.cancelResolution()
         }
         .navigationTitle("¿A quién envías?")
         .navigationBarTitleDisplayMode(.inline)

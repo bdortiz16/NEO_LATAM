@@ -141,6 +141,16 @@ final class SendFlowModel {
         path = [.amount]
     }
 
+    private var resolveTask: Task<Void, Never>?
+    private var resolveGeneration: Int = 0
+
+    func cancelResolution() {
+        resolveGeneration &+= 1
+        resolveTask?.cancel()
+        resolveTask = nil
+        isResolvingRecipient = false
+    }
+
     /// Resuelve un código QR Bre-B / EMVCo o una llave escrita directamente y avanza directo a la pantalla de pago (`Monto`),
     /// tanto para clientes (P2P) como para comercios (P2B), sin pasar por la ventana manual de "Nuevo beneficiario".
     func resolveAndSelect(
@@ -172,34 +182,78 @@ final class SendFlowModel {
             return
         }
 
-        // 2. Consultar en tiempo real en Bre-B (enviando también el payload QR completo para respaldos Tag 26 → Tag 50 → Tag 62).
+        // 2. Consultar en tiempo real en Bre-B (enviando también el payload QR completo para respaldos Tag 26 → Tag 50 → Tag 62)
+        // con límite estricto de 15 s y soporte de cancelación instantánea para no quedar nunca colgado.
+        resolveGeneration &+= 1
+        let gen = resolveGeneration
         isResolvingRecipient = true
-        defer { isResolvingRecipient = false }
+        let api = self.api
+        let primaryKey = parsed.primaryKey
+        let qrPayload = parsed.isEmvCo ? parsed.rawPayload : nil
 
-        do {
-            let resolution = try await api.resolveAlias(
-                parsed.primaryKey,
-                qrPayload: parsed.isEmvCo ? parsed.rawPayload : nil
-            )
-            if let matched = Self.findMatchingActiveBeneficiary(candidates: [resolution.alias], in: existingBeneficiaries) {
-                select(
-                    matched,
-                    suggestedAmountMinor: resolution.suggestedAmountMinor ?? parsed.amountMinor,
-                    suggestedReference: resolution.suggestedReference ?? parsed.reference
-                )
-                return
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.resolveGeneration == gen {
+                    self.isResolvingRecipient = false
+                    self.resolveTask = nil
+                }
             }
+            do {
+                let resolution = try await Self.resolveWithTimeout(
+                    api: api,
+                    alias: primaryKey,
+                    qrPayload: qrPayload,
+                    seconds: 15
+                )
+                guard !Task.isCancelled, self.resolveGeneration == gen else { return }
+                if let matched = Self.findMatchingActiveBeneficiary(candidates: [resolution.alias], in: existingBeneficiaries) {
+                    self.select(
+                        matched,
+                        suggestedAmountMinor: resolution.suggestedAmountMinor ?? parsed.amountMinor,
+                        suggestedReference: resolution.suggestedReference ?? parsed.reference
+                    )
+                    return
+                }
 
-            self.beneficiary = nil
-            self.resolvedRecipient = resolution
-            applyPaymentSuggestions(
-                amountMinor: resolution.suggestedAmountMinor ?? parsed.amountMinor,
-                reference: resolution.suggestedReference ?? parsed.reference
-            )
-            resetIdempotencyKey()
-            path = [.amount]
-        } catch {
-            pickerErrorMessage = error.userMessage
+                self.beneficiary = nil
+                self.resolvedRecipient = resolution
+                self.applyPaymentSuggestions(
+                    amountMinor: resolution.suggestedAmountMinor ?? parsed.amountMinor,
+                    reference: resolution.suggestedReference ?? parsed.reference
+                )
+                self.resetIdempotencyKey()
+                self.path = [.amount]
+            } catch is CancellationError {
+                // Cancelado manualmente por el usuario o al cerrar la vista.
+            } catch {
+                guard !Task.isCancelled, self.resolveGeneration == gen else { return }
+                self.pickerErrorMessage = error.userMessage
+            }
+        }
+        resolveTask = task
+        await task.value
+    }
+
+    private static func resolveWithTimeout(
+        api: any CuyPayAPI,
+        alias: String,
+        qrPayload: String?,
+        seconds: Int
+    ) async throws -> AliasResolution {
+        try await withThrowingTaskGroup(of: AliasResolution.self) { group in
+            group.addTask {
+                try await api.resolveAlias(alias, qrPayload: qrPayload)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw APIError.unknown("La verificación Bre-B tardó demasiado. Verifica la llave o intenta de nuevo.")
+            }
+            guard let first = try await group.next() else {
+                throw CancellationError()
+            }
+            group.cancelAll()
+            return first
         }
     }
 

@@ -89,14 +89,44 @@ export class BeneficiaryService {
 
     let resolvedAlias = candidates[0]!;
     let holder: Awaited<ReturnType<ServiceDeps['coinsenda']['resolveBrebAlias']>> = null;
-    for (const candidate of candidates) {
-      holder = this.d.mono
-        ? await this.d.mono.resolveTarget({ value: candidate, format: 'plain_key' })
-        : await this.d.coinsenda.resolveBrebAlias(candidate);
-      if (holder) {
-        resolvedAlias = normalizeBeneficiaryAlias(holder.alias || candidate) || candidate;
-        break;
+    const RESOLVE_DEADLINE_MS = 12_000;
+    const resolveCandidates = async () => {
+      for (const candidate of candidates) {
+        const found = this.d.mono
+          ? await this.d.mono.resolveTarget({ value: candidate, format: 'plain_key' })
+          : await this.d.coinsenda.resolveBrebAlias(candidate);
+        if (found) {
+          return {
+            alias: normalizeBeneficiaryAlias(found.alias || candidate) || candidate,
+            holder: found,
+          };
+        }
       }
+      return null;
+    };
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const outcome = await Promise.race([
+        resolveCandidates(),
+        new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(
+              new AppError(
+                'PROVIDER_ERROR',
+                'El directorio Bre-B tardó demasiado en responder. Intenta de nuevo en unos segundos.',
+                { provider: this.d.mono ? 'mono' : 'coinsenda', code: 'resolve_timeout' },
+              ),
+            );
+          }, RESOLVE_DEADLINE_MS);
+          timeoutHandle.unref?.();
+        }),
+      ]);
+      if (outcome) {
+        resolvedAlias = outcome.alias;
+        holder = outcome.holder;
+      }
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
     }
 
     if (!holder) {

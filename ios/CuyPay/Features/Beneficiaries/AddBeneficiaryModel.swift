@@ -153,8 +153,24 @@ final class AddBeneficiaryModel {
         guard BrebKeyKind.detect(effectiveKey) != .invalid else { return }
         errorMessage = nil
         phase = .resolving
+        let api = self.api
+        let keyToResolve = effectiveKey
+        let payloadToResolve = effectiveQRPayload
         do {
-            let resolution = try await api.resolveAlias(effectiveKey, qrPayload: effectiveQRPayload)
+            let resolution: AliasResolution = try await withThrowingTaskGroup(of: AliasResolution.self) { group in
+                group.addTask {
+                    try await api.resolveAlias(keyToResolve, qrPayload: payloadToResolve)
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(15))
+                    throw APIError.unknown("La verificación Bre-B tardó demasiado. Verifica la llave o intenta de nuevo.")
+                }
+                guard let first = try await group.next() else {
+                    throw CancellationError()
+                }
+                group.cancelAll()
+                return first
+            }
             alias = resolution.alias
             phase = .confirm(resolution)
         } catch {
