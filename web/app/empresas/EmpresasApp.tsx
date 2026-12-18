@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Isotype } from "@/components/site/Logo";
 import {
   empresasApi,
@@ -239,6 +239,141 @@ const TAB_TITLES: Record<TabId, string> = {
   cards: "Tarjetas de colaboradores",
 };
 
+type SearchItem = { id: string; label: string; hint: string; keywords: string; run: () => void };
+
+/** Buscador del menú (⌘K / Ctrl+K): salta a una sección o ejecuta una acción rápida. */
+function SideSearch({ items }: { items: SearchItem[] }) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  const norm = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const results = useMemo(() => {
+    const term = norm(q.trim());
+    if (!term) return items.slice(0, 8);
+    return items.filter((i) => norm(`${i.label} ${i.hint} ${i.keywords}`).includes(term)).slice(0, 8);
+  }, [q, items]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        inputRef.current?.focus();
+        setOpen(true);
+      }
+    };
+    const onDown = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onDown);
+    };
+  }, []);
+
+  function pick(i: SearchItem) {
+    setOpen(false);
+    setQ("");
+    inputRef.current?.blur();
+    i.run();
+  }
+
+  return (
+    <div ref={boxRef} style={{ position: "relative" }}>
+      <div className={s.sideSearch}>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
+          <circle cx="11" cy="11" r="8" />
+          <line x1="21" y1="21" x2="16.65" y2="16.65" />
+        </svg>
+        <input
+          ref={inputRef}
+          type="text"
+          placeholder="Buscar…"
+          aria-label="Buscar en el menú"
+          autoComplete="off"
+          value={q}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setActive(0);
+            setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActive((a) => Math.min(a + 1, results.length - 1));
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActive((a) => Math.max(a - 1, 0));
+            } else if (e.key === "Enter" && results[active]) {
+              e.preventDefault();
+              pick(results[active]);
+            } else if (e.key === "Escape") {
+              setOpen(false);
+              setQ("");
+              inputRef.current?.blur();
+            }
+          }}
+        />
+        <span style={{ fontSize: 10, fontWeight: 700, background: "#ffffff", padding: "2px 6px", borderRadius: 6, color: "#64748b" }}>⌘K</span>
+      </div>
+      {open ? (
+        <div
+          role="listbox"
+          style={{
+            position: "absolute",
+            top: "calc(100% + 6px)",
+            left: 0,
+            right: 0,
+            zIndex: 50,
+            background: "#fff",
+            borderRadius: 14,
+            border: "1px solid #e5e8f0",
+            boxShadow: "0 14px 36px rgba(15,23,42,0.16)",
+            padding: 6,
+            maxHeight: 320,
+            overflowY: "auto",
+          }}
+        >
+          {results.length === 0 ? (
+            <div style={{ padding: "12px 10px", fontSize: 12.5, color: "#64748b" }}>Sin resultados para «{q}».</div>
+          ) : (
+            results.map((i, idx) => (
+              <button
+                key={i.id}
+                type="button"
+                role="option"
+                aria-selected={idx === active}
+                onMouseEnter={() => setActive(idx)}
+                onClick={() => pick(i)}
+                style={{
+                  display: "block",
+                  width: "100%",
+                  textAlign: "left",
+                  border: 0,
+                  cursor: "pointer",
+                  padding: "8px 10px",
+                  borderRadius: 10,
+                  background: idx === active ? "#eef1ff" : "transparent",
+                  color: "#0f172a",
+                  font: "inherit",
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 700 }}>{i.label}</div>
+                <div style={{ fontSize: 11.5, color: "#64748b" }}>{i.hint}</div>
+              </button>
+            ))
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [data, setData] = useState<Overview | null>(null);
   const [payments, setPayments] = useState<Payment[]>([]);
@@ -308,6 +443,24 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const feat = b.features ?? { receiveBreb: true, sendBreb: true, issueCards: true };
   const activeAccounts = accounts.filter((a) => a.state !== "disabled");
   const activeCards = cards.filter((c) => c.status !== "canceled");
+  const searchItems: SearchItem[] = [
+    { id: "home", label: "Resumen", hint: "Cuenta principal y movimientos", keywords: "inicio saldo movimientos operaciones", run: () => setTab("home") },
+    { id: "send", label: "Enviar dinero", hint: "Bre-B, ACH o dispersión", keywords: "enviar transferir pagar breb ach", run: () => setShowSendPicker(true) },
+    { id: "key", label: "Ver llave Bre-B", hint: "Tu llave y QR principal", keywords: "llave qr cobrar recibir", run: () => setShowKey(true) },
+    { id: "beneficiaries", label: "Beneficiarios", hint: "Inscritos para enviar dinero", keywords: "beneficiario contactos inscribir", run: () => setTab("beneficiaries") },
+    { id: "collectors", label: "Recaudadores", hint: "Cobros PIX y aprobaciones", keywords: "recaudador cobros pix brasil aprobar bloquear", run: () => setTab("collectors") },
+    { id: "dispersions", label: "Recaudo LATAM · Dispersión", hint: "Cobros convertidos a COP", keywords: "dispersion dispersor swaps recaudo latam", run: () => setTab("dispersions") },
+    { id: "accounts", label: "Cuentas Bre-B", hint: "Subcuentas y QR de cobro", keywords: "cuentas subcuentas qr breb", run: () => setTab("accounts") },
+    { id: "devices", label: "Dispositivos", hint: "Neo Box y datáfonos", keywords: "dispositivo neo box terminal", run: () => setTab("devices") },
+    { id: "cards", label: "Tarjetas", hint: "Tarjetas de colaboradores", keywords: "tarjeta virtual colaborador", run: () => setTab("cards") },
+    ...accounts.slice(0, 20).map((a) => ({
+      id: `acc-${a.id}`,
+      label: a.label,
+      hint: "Cuenta Bre-B",
+      keywords: a.key ?? "",
+      run: () => setTab("accounts"),
+    })),
+  ];
 
   return (
     <div className={s.appShell}>
@@ -439,16 +592,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
           </div>
         </div>
 
-        <div className={s.sideSearch}>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
-            <circle cx="11" cy="11" r="8" />
-            <line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <input type="text" placeholder="Buscar…" aria-label="Buscar en menú" readOnly onClick={() => setShowSendPicker(true)} />
-          <span style={{ fontSize: 10, fontWeight: 700, background: "#ffffff", padding: "2px 6px", borderRadius: 6, color: "#64748b" }}>
-            ⌘K
-          </span>
-        </div>
+        <SideSearch items={searchItems} />
 
         <nav className={s.sideNav} aria-label="Menú principal">
           <div className={s.sideGroupLabel}>Workspace</div>
