@@ -95,34 +95,36 @@ jobs:
                 return { status: r.status, text: await r.text() };
               }
               (async () => {
-                console.log("HAS_IA2PAY:", Boolean(key && secret), "BASE:", base);
-                const list = await call("/v2/crypto_api/orders", "page=1&limit=5", false);
-                console.log("LIST_STATUS_NOQ:", list.status);
-                console.log("LIST_BODY_NOQ:", list.text.slice(0, 14000));
-                if (list.status !== 200) {
-                  const listQ = await call("/v2/crypto_api/orders", "page=1&limit=5", true);
-                  console.log("LIST_STATUS_WITHQ:", listQ.status);
-                  console.log("LIST_BODY_WITHQ:", listQ.text.slice(0, 8000));
-                }
-                const storePath = process.env.STORE_PATH || "/tmp/cuypay_store.json";
-                const orderIdsToFetch = new Set();
-                if (fs.existsSync(storePath)) {
-                  const st = JSON.parse(fs.readFileSync(storePath, "utf8"));
-                  const rawCols = (st.collectorState && st.collectorState.collections) || [];
-                  const colsArr = Array.isArray(rawCols) ? rawCols.map(x => Array.isArray(x) ? x[1] : x) : Object.values(rawCols);
-                  for (const c of colsArr.slice(-3)) {
-                    if (c && c.provider === "ia2pay" && c.providerRequestId) orderIdsToFetch.add(String(c.providerRequestId));
+                const sw = await fetch("https://app.ia2pay.net/v1/docs/swagger").then(async r => ({ s: r.status, t: await r.text() })).catch(e => ({ s: 0, t: e.message }));
+                console.log("SWAGGER_STATUS:", sw.s, "LEN:", sw.t.length);
+                try {
+                  const spec = JSON.parse(sw.t);
+                  console.log("SWAGGER_INFO:", JSON.stringify(spec.info), "SERVERS:", JSON.stringify(spec.servers));
+                  console.log("ORDER_DTO:", JSON.stringify(spec.components && spec.components.schemas && spec.components.schemas.OrderDTO, null, 2));
+                  console.log("ALL_SCHEMAS_WITH_PAYER:");
+                  for (const [k, v] of Object.entries((spec.components && spec.components.schemas) || {})) {
+                    const s = JSON.stringify(v);
+                    if (/payer|end_to_end/i.test(s)) console.log("SCHEMA", k, s.slice(0, 3000));
                   }
-                  const pixOrders = (st.pixOrders || []).slice(-2).map(x => Array.isArray(x) ? x[1] : x);
-                  for (const p of pixOrders) {
-                    if (p && p.provider === "ia2pay" && p.providerOrderId) orderIdsToFetch.add(String(p.providerOrderId));
+                  for (const [p, v] of Object.entries(spec.paths || {})) {
+                    const s = JSON.stringify(v);
+                    if (/payer|end_to_end/i.test(s)) console.log("PATH", p, s.slice(0, 3000));
                   }
+                } catch (e) {
+                  console.log("SWAGGER_PARSE_ERR:", e.message, sw.t.slice(0, 1000));
                 }
-                for (const oid of Array.from(orderIdsToFetch).slice(0, 3)) {
-                  const one = await call("/v2/crypto_api/orders/" + encodeURIComponent(oid), "", false);
-                  console.log("ONE_ID:", oid, "ONE_STATUS:", one.status);
-                  console.log("ONE_BODY:", one.text.slice(0, 8000));
-                }
+                const h = await fetch(base + "/v2/crypto_api/health").then(async r => ({ s: r.status, t: await r.text() })).catch(e => ({ s: 0, t: e.message }));
+                console.log("HEALTH:", h.s, h.t);
+                const list = await call("/v2/crypto_api/orders", "page=1&limit=20", false);
+                console.log("LIST20_STATUS:", list.status);
+                try {
+                  const j = JSON.parse(list.text);
+                  const arr = (j.data && j.data.orders) || [];
+                  const withPayer = arr.filter(o => o && (o.payers || o.payer || o.payer_name || o.end_to_end_id || JSON.stringify(o).toLowerCase().includes("payer")));
+                  console.log("TOTAL_IN_LIST20:", arr.length, "WITH_PAYER_FIELD:", withPayer.length);
+                  console.log("ALL_KEYS_SEEN:", Array.from(new Set(arr.flatMap(o => Object.keys(o || {})))));
+                  if (withPayer.length > 0) console.log("SAMPLE_WITH_PAYER:", JSON.stringify(withPayer[0], null, 2));
+                } catch {}
               })().catch(e => console.error("PROBE_ERR:", e.message));
             '
           } > \$OUT 2>&1
