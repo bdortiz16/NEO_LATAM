@@ -911,10 +911,10 @@ struct CollectorHomeView: View {
         .buttonStyle(.plain)
     }
 
-    /// Tarjeta de saldo estilo Neo: total recaudado + acciones circulares.
+    /// Tarjeta de saldo estilo Neo: total recaudado.
     private var collectorBalanceCard: some View {
         let total = formatBrl(summary?.totalPaidMinor ?? 0)
-        return VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(isPt ? "Total arrecadado" : "Total recaudado")
                     .font(Theme.font(14, weight: .semibold, relativeTo: .subheadline))
@@ -944,18 +944,6 @@ struct CollectorHomeView: View {
                 Text(verbatim: "\(isPt ? "Hoje" : "Hoy") · \(hideTotals ? "••••" : formatBrl(summary?.todayPaidMinor ?? 0)) · \(summary?.todayPaidCount ?? 0) \(isPt ? "pagos" : "pagados")")
                     .font(Theme.font(12.5, weight: .medium, relativeTo: .caption))
                     .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 12) {
-                NeoRoundAction(title: LocalizedStringKey(isPt ? "Movimentos" : "Movimientos"), systemImage: "list.bullet.rectangle") {
-                    withAnimation(.snappy) { selectedTab = "movements" }
-                }
-                NeoRoundAction(title: LocalizedStringKey(isPt ? "Verificação" : "Verificación"), systemImage: "person.badge.shield.checkmark") {
-                    showAccountSheet = true
-                }
-                NeoRoundAction(title: LocalizedStringKey(isPt ? "Empresa" : "Empresa"), systemImage: "building.2") {
-                    showCompanySheet = true
-                }
             }
         }
         .padding(18)
