@@ -13,7 +13,7 @@ struct NeoNotificationItem: Identifiable {
     /// Requiere una acción del usuario (p. ej. aprobar a un recaudador): cuenta como no leída hasta resolverse.
     var actionable: Bool = false
     /// Al tocarla (p. ej. abrir la ficha del recaudador). Se ejecuta tras cerrar la ventana.
-    var action: (() -> Void)?
+    var action: (@MainActor () -> Void)?
 }
 
 enum NeoNotificationStore {
@@ -127,7 +127,10 @@ struct NeoNotificationsSheet: View {
             if let action = item.action {
                 Button {
                     onClose()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: action)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(450))
+                        action()
+                    }
                 } label: { content }
                 .buttonStyle(.plain)
             } else {

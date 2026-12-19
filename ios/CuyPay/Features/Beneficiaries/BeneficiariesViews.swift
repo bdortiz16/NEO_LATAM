@@ -3,11 +3,23 @@ import SwiftUI
 // MARK: - Lista
 
 struct BeneficiariesView: View {
+    private enum ActiveSheet: Identifiable {
+        case add
+        case send(Beneficiary)
+        case delete(Beneficiary)
+
+        var id: String {
+            switch self {
+            case .add: "add"
+            case .send(let b): "send-\(b.id)"
+            case .delete(let b): "delete-\(b.id)"
+            }
+        }
+    }
+
     @Environment(AppModel.self) private var app
     @Environment(WalletStore.self) private var store
-    @State private var showAdd = false
-    @State private var sendTo: Beneficiary?
-    @State private var pendingDelete: Beneficiary?
+    @State private var activeSheet: ActiveSheet?
     @State private var deletingId: String?
     @State private var errorMessage: String?
     @State private var deleteErrorMessage: String?
@@ -24,7 +36,7 @@ struct BeneficiariesView: View {
                 ForEach(store.beneficiaries) { beneficiary in
                     HStack(spacing: 10) {
                         Button {
-                            if beneficiary.status == .active { sendTo = beneficiary }
+                            if beneficiary.status == .active { activeSheet = .send(beneficiary) }
                         } label: {
                             BeneficiaryRow(beneficiary: beneficiary)
                         }
@@ -32,7 +44,7 @@ struct BeneficiariesView: View {
 
                         Button(role: .destructive) {
                             deleteErrorMessage = nil
-                            pendingDelete = beneficiary
+                            activeSheet = .delete(beneficiary)
                         } label: {
                             Group {
                                 if deletingId == beneficiary.id {
@@ -54,7 +66,7 @@ struct BeneficiariesView: View {
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) {
                             deleteErrorMessage = nil
-                            pendingDelete = beneficiary
+                            activeSheet = .delete(beneficiary)
                         } label: {
                             Label("Eliminar", systemImage: "trash")
                         }
@@ -62,14 +74,14 @@ struct BeneficiariesView: View {
                     .contextMenu {
                         if beneficiary.status == .active {
                             Button {
-                                sendTo = beneficiary
+                                activeSheet = .send(beneficiary)
                             } label: {
                                 Label("Enviar dinero", systemImage: "paperplane.fill")
                             }
                         }
                         Button(role: .destructive) {
                             deleteErrorMessage = nil
-                            pendingDelete = beneficiary
+                            activeSheet = .delete(beneficiary)
                         } label: {
                             Label("Eliminar", systemImage: "trash")
                         }
@@ -88,7 +100,7 @@ struct BeneficiariesView: View {
                              ? "Inscribe la llave Bre-B de las personas a las que les envías dinero."
                              : "Verifica tu identidad para inscribir beneficiarios y enviar dinero.")
                     } actions: {
-                        Button("Agregar beneficiario") { showAdd = true }
+                        Button("Agregar beneficiario") { activeSheet = .add }
                             .buttonStyle(.glassProminent)
                             .disabled(!app.isKYCApproved)
                     }
@@ -99,40 +111,41 @@ struct BeneficiariesView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    showAdd = true
+                    activeSheet = .add
                 } label: {
                     Label("Agregar", systemImage: "plus")
                 }
                 .disabled(!app.isKYCApproved)
             }
         }
-        .sheet(isPresented: $showAdd) {
-            AddBeneficiaryFlowView()
-        }
-        .sheet(item: $sendTo) { beneficiary in
-            SendFlowView(preselected: beneficiary)
-        }
-        .sheet(item: $pendingDelete) { beneficiary in
-            DeleteBeneficiarySheet(
-                beneficiary: beneficiary,
-                isDeleting: deletingId == beneficiary.id,
-                errorMessage: deleteErrorMessage,
-                onConfirm: {
-                    Task {
-                        let deleted = await delete(beneficiary)
-                        if deleted {
-                            deleteErrorMessage = nil
-                            pendingDelete = nil
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .add:
+                AddBeneficiaryFlowView()
+            case .send(let beneficiary):
+                SendFlowView(preselected: beneficiary)
+            case .delete(let beneficiary):
+                DeleteBeneficiarySheet(
+                    beneficiary: beneficiary,
+                    isDeleting: deletingId == beneficiary.id,
+                    errorMessage: deleteErrorMessage,
+                    onConfirm: {
+                        Task {
+                            let deleted = await delete(beneficiary)
+                            if deleted {
+                                deleteErrorMessage = nil
+                                activeSheet = nil
+                            }
                         }
+                    },
+                    onCancel: {
+                        deleteErrorMessage = nil
+                        activeSheet = nil
                     }
-                },
-                onCancel: {
-                    deleteErrorMessage = nil
-                    pendingDelete = nil
-                }
-            )
-            .presentationDetents([.height(deleteErrorMessage == nil ? 340 : 420), .medium])
-            .presentationDragIndicator(.visible)
+                )
+                .presentationDetents([.height(deleteErrorMessage == nil ? 340 : 420), .medium])
+                .presentationDragIndicator(.visible)
+            }
         }
         .task { await store.refreshBeneficiaries() }
     }

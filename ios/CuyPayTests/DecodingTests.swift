@@ -618,5 +618,27 @@ struct DecodingTests {
         let unknown418 = APIClient.parseError(status: 418, data: Data("plain".utf8), decoder: decoder)
         #expect(unknown418.userMessage.contains("418"))
     }
+
+    @Test("DepositNotificationManager solo dispara onTokenReceived cuando el token APNs cambia (sin bucles)")
+    @MainActor
+    func pushTokenDeduplicatesCallback() {
+        let manager = DepositNotificationManager()
+        var received: [String] = []
+        manager.onTokenReceived = { token in
+            received.append(token)
+        }
+
+        let tokenA = Data([0xaa, 0xbb, 0xcc, 0xdd])
+        let tokenB = Data([0x11, 0x22, 0x33, 0x44])
+
+        manager.handleDeviceToken(tokenA)
+        manager.handleDeviceToken(tokenA)
+        manager.handleDeviceToken(tokenA)
+        #expect(received == ["aabbccdd"])
+
+        manager.handleDeviceToken(tokenB)
+        manager.handleDeviceToken(tokenB)
+        #expect(received == ["aabbccdd", "11223344"])
+    }
 }
 

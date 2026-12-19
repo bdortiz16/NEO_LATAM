@@ -48,10 +48,21 @@ private struct SendFlowContent: View {
 // MARK: - 1. Beneficiario
 
 private struct BeneficiaryPickerView: View {
+    private enum PickerSheet: Identifiable {
+        case qrScanner
+        case addBeneficiary
+
+        var id: Int {
+            switch self {
+            case .qrScanner: 1
+            case .addBeneficiary: 2
+            }
+        }
+    }
+
     @Environment(WalletStore.self) private var store
     @Bindable var model: SendFlowModel
-    @State private var showAdd = false
-    @State private var showQRScanner = false
+    @State private var activeSheet: PickerSheet?
     @State private var directKey = ""
     @State private var query = ""
     @FocusState private var directKeyFocused: Bool
@@ -148,7 +159,7 @@ private struct BeneficiaryPickerView: View {
                     Button {
                         directKeyFocused = false
                         model.pickerErrorMessage = nil
-                        showQRScanner = true
+                        activeSheet = .qrScanner
                     } label: {
                         HStack(spacing: isEditingKey ? 0 : 6) {
                             Image(systemName: "qrcode.viewfinder")
@@ -193,7 +204,7 @@ private struct BeneficiaryPickerView: View {
                 List {
                     Section {
                         Button {
-                            showAdd = true
+                            activeSheet = .addBeneficiary
                         } label: {
                             Label("Nuevo beneficiario", systemImage: "person.crop.circle.badge.plus")
                                 .font(.body.weight(.semibold))
@@ -266,22 +277,24 @@ private struct BeneficiaryPickerView: View {
         }
         .navigationTitle("¿A quién envías?")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showQRScanner) {
-            QRScannerView { parsedQR in
-                directKeyFocused = false
-                directKey = ""
-                Task {
-                    await model.resolveAndSelect(
-                        rawInput: parsedQR.rawPayload,
-                        parsedQR: parsedQR,
-                        existingBeneficiaries: store.beneficiaries
-                    )
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .qrScanner:
+                QRScannerView { parsedQR in
+                    directKeyFocused = false
+                    directKey = ""
+                    Task {
+                        await model.resolveAndSelect(
+                            rawInput: parsedQR.rawPayload,
+                            parsedQR: parsedQR,
+                            existingBeneficiaries: store.beneficiaries
+                        )
+                    }
                 }
-            }
-        }
-        .sheet(isPresented: $showAdd) {
-            AddBeneficiaryFlowView { beneficiary in
-                if beneficiary.status == .active { model.select(beneficiary) }
+            case .addBeneficiary:
+                AddBeneficiaryFlowView { beneficiary in
+                    if beneficiary.status == .active { model.select(beneficiary) }
+                }
             }
         }
         .task {

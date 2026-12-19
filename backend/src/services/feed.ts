@@ -68,7 +68,11 @@ export class DeviceService {
       throw new AppError('NOT_FOUND', 'Dispositivo no encontrado');
     }
     const cleanToken = token.trim().toLowerCase();
-    await this.d.repos.devices.clearPushTokenExcept?.(cleanToken, deviceId);
+    const cleared = (await this.d.repos.devices.clearPushTokenExcept?.(cleanToken, deviceId)) ?? 0;
+    // Idempotente sin escritura a disco: evita saturar el bucle de eventos si un cliente reenvía el mismo token.
+    if (dev.pushToken === cleanToken && dev.pushEnvironment === environment && cleared === 0) {
+      return { registered: true as const };
+    }
     dev.pushToken = cleanToken;
     dev.pushEnvironment = environment;
     dev.lastUsedAt = this.d.clock.now();

@@ -180,7 +180,7 @@ export function createMemoryRepositories(): Repositories {
         culqiOrders: Array.from(culqiOrders.entries()),
         collectorState,
       };
-      const payload = JSON.stringify(data, (_key, val) => (typeof val === 'bigint' ? val.toString() + 'n' : val), 2);
+      const payload = JSON.stringify(data, (_key, val) => (typeof val === 'bigint' ? val.toString() + 'n' : val));
       const tmpPath = `${STORE_PATH}.${process.pid}.tmp`;
       writeFileSync(tmpPath, payload, { mode: 0o600 });
       try {

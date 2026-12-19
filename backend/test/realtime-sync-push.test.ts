@@ -106,6 +106,34 @@ describe('Sincronización en tiempo real y Push APNs', () => {
     }
   });
 
+  it('registerPushToken es no-op sin reescribir repositorio cuando el token y entorno no cambiaron', async () => {
+    const env = await makeEnv();
+    try {
+      const a = await registerUser(env, { firstName: 'Laura', lastName: 'Idem' });
+      const token = 'c'.repeat(64);
+      let updateCalls = 0;
+      const origUpdate = env.container.deps.repos.devices.update.bind(env.container.deps.repos.devices);
+      env.container.deps.repos.devices.update = async (dev) => {
+        updateCalls += 1;
+        return origUpdate(dev);
+      };
+
+      expect((await a.call('POST', '/v1/me/push-token', { token, environment: 'production' })).status).toBe(200);
+      expect(updateCalls).toBe(1);
+
+      // Repetir el mismo token + entorno no debe volver a escribir el dispositivo ni el snapshot en disco.
+      expect((await a.call('POST', '/v1/me/push-token', { token: token.toUpperCase(), environment: 'production' })).status).toBe(200);
+      expect((await a.call('POST', '/v1/me/push-token', { token, environment: 'production' })).status).toBe(200);
+      expect(updateCalls).toBe(1);
+
+      // Si cambia el entorno (production → sandbox), sí persiste.
+      expect((await a.call('POST', '/v1/me/push-token', { token, environment: 'sandbox' })).status).toBe(200);
+      expect(updateCalls).toBe(2);
+    } finally {
+      await env.close();
+    }
+  });
+
   it('PushNotificationService hace fallback automático production → sandbox en BadDeviceToken, limpia 410 y envía content-available: 1', async () => {
     const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();

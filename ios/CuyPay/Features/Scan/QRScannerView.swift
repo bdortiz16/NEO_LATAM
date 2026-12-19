@@ -351,6 +351,7 @@ private final class CameraScannerViewController: UIViewController {
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private let coordinator = QRScannerCoordinator()
     private var lastSessionToken = 0
+    private var lastTorchOn = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -385,10 +386,19 @@ private final class CameraScannerViewController: UIViewController {
     }
 
     func setTorch(_ on: Bool) {
+        guard on != lastTorchOn else { return }
         guard let device = AVCaptureDevice.default(for: .video), device.hasTorch else { return }
-        try? device.lockForConfiguration()
-        device.torchMode = on ? .on : .off
-        device.unlockForConfiguration()
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let targetMode: AVCaptureDevice.TorchMode = on ? .on : .off
+            if device.isTorchModeSupported(targetMode) {
+                device.torchMode = targetMode
+                lastTorchOn = on
+            }
+        } catch {
+            // Si la cámara todavía está ocupada o bloqueada por el sistema, no forzar unlock (evita NSGenericException).
+        }
     }
 
     func resumeIfNeeded(token: Int) {
@@ -418,7 +428,9 @@ private final class CameraScannerViewController: UIViewController {
             if session.canAddOutput(output) {
                 session.addOutput(output)
                 output.setMetadataObjectsDelegate(coordinator, queue: DispatchQueue.main)
-                output.metadataObjectTypes = [.qr]
+                if output.availableMetadataObjectTypes.contains(.qr) {
+                    output.metadataObjectTypes = [.qr]
+                }
             }
 
             let preview = AVCaptureVideoPreviewLayer(session: session)

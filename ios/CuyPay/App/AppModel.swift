@@ -5,6 +5,26 @@ import Observation
 import SwiftUI
 import UIKit
 
+private final class BackgroundTaskCompletionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private let task: BGTask
+
+    init(_ task: BGTask) {
+        self.task = task
+    }
+
+    func complete(success: Bool) {
+        lock.lock()
+        let shouldComplete = !finished
+        finished = true
+        lock.unlock()
+        if shouldComplete {
+            task.setTaskCompleted(success: success)
+        }
+    }
+}
+
 /// Estado global: sesión, ruta raíz, dependencias y bloqueo de la app.
 @Observable
 @MainActor
@@ -39,6 +59,8 @@ final class AppModel {
     var liveRefreshTrigger: Int = 0
     private var lastRegisteredPushKey: String?
     private var lastPushRegisteredAt: Date?
+    private var lastPushAttemptAt: Date?
+    private var isUploadingPushToken = false
 
     /// Ocultar montos (ojo tachado): se persiste con `@AppStorage(AppModel.hideAmountsKey)` en las vistas.
     nonisolated static let hideAmountsKey = "hideAmounts"
@@ -141,6 +163,7 @@ final class AppModel {
         store.isRemotePushRegistered = false
         lastRegisteredPushKey = nil
         lastPushRegisteredAt = nil
+        lastPushAttemptAt = nil
         withAnimation(.smooth) {
             route = .login
             user = nil
@@ -161,10 +184,11 @@ final class AppModel {
         }
         let model = AppModel(environment: environment, api: api, deviceKeys: keys)
         sharedForBackgroundRefresh = model
-        DepositNotificationManager.shared.onTokenReceived = { [weak model] _ in
+        DepositNotificationManager.shared.onTokenReceived = { [weak model] token in
             guard let model, model.user != nil else { return }
             Task {
-                await model.ensurePushTokenRegistered(force: true)
+                // Solo sube el token recibido al backend; NUNCA vuelve a invocar registerForRemoteNotifications().
+                await model.uploadPushTokenIfNeeded(token, force: false)
             }
         }
         DepositNotificationManager.shared.onPushReceived = { [weak model] in
@@ -201,7 +225,7 @@ final class AppModel {
 
     nonisolated private static func installBackgroundTaskHandler() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: bgRefreshIdentifier, using: nil) { task in
-            nonisolated(unsafe) let bgTask = task
+            let gate = BackgroundTaskCompletionGate(task)
             let work = Task { @MainActor in
                 Self.scheduleBackgroundRefresh()
                 if let model = Self.sharedForBackgroundRefresh, let user = model.user, model.route == .main {
@@ -213,12 +237,11 @@ final class AppModel {
                         model.liveRefreshTrigger &+= 1
                     }
                 }
-                guard !Task.isCancelled else { return }
-                bgTask.setTaskCompleted(success: true)
+                gate.complete(success: !Task.isCancelled)
             }
-            bgTask.expirationHandler = {
+            task.expirationHandler = {
                 work.cancel()
-                bgTask.setTaskCompleted(success: false)
+                gate.complete(success: false)
             }
         }
     }
@@ -382,18 +405,25 @@ final class AppModel {
         return nil
     }
 
-    /// Garantiza que el token APNs de este iPhone quede registrado para el usuario actual (reintenta si falló antes o tras > 5 min).
-    func ensurePushTokenRegistered(force: Bool = false) async {
-        guard let userId = user?.id else { return }
-        await DepositNotificationManager.shared.requestAuthorizationAndRegister()
-        guard let token = DepositNotificationManager.shared.apnsTokenHex, !token.isEmpty else { return }
+    /// Sube un token APNs ya obtenido al backend, con exclusión mutua (single-flight) y enfriamiento.
+    /// Nunca vuelve a invocar `registerForRemoteNotifications()`, cortando cualquier ciclo de retroalimentación con iOS.
+    func uploadPushTokenIfNeeded(_ token: String, force: Bool = false) async {
+        guard let userId = user?.id, !token.isEmpty else { return }
         let key = "\(userId):\(token)"
         let recentlyRegistered = lastRegisteredPushKey == key
             && lastPushRegisteredAt.map { Date().timeIntervalSince($0) <= 300 } == true
-        guard force || !recentlyRegistered else {
+        if !force && recentlyRegistered {
             store.isRemotePushRegistered = true
             return
         }
+        // Evita tormentas concurrentes o reintentos en bucle si hubo un fallo reciente de red.
+        if isUploadingPushToken { return }
+        if !force, let lastAttempt = lastPushAttemptAt, Date().timeIntervalSince(lastAttempt) < 30 {
+            return
+        }
+        isUploadingPushToken = true
+        lastPushAttemptAt = Date()
+        defer { isUploadingPushToken = false }
         do {
             try await api.registerPushToken(token, environment: DepositNotificationManager.apnsEnvironment)
             guard user?.id == userId else { return }
@@ -401,8 +431,18 @@ final class AppModel {
             lastPushRegisteredAt = Date()
             store.isRemotePushRegistered = true
         } catch {
-            // Se volverá a intentar al volver a primer plano o al llegar un nuevo token.
+            // Se volverá a intentar tras el enfriamiento al volver a primer plano o al llegar un token nuevo.
         }
+    }
+
+    /// Garantiza que el token APNs de este iPhone quede registrado para el usuario actual (reintenta si falló antes o tras > 5 min).
+    func ensurePushTokenRegistered(force: Bool = false) async {
+        guard user?.id != nil else { return }
+        if DepositNotificationManager.shared.apnsTokenHex == nil {
+            await DepositNotificationManager.shared.requestAuthorizationAndRegister()
+        }
+        guard let token = DepositNotificationManager.shared.apnsTokenHex, !token.isEmpty else { return }
+        await uploadPushTokenIfNeeded(token, force: force)
     }
 
     static func handleRemotePushRefresh() async {
@@ -427,6 +467,7 @@ final class AppModel {
         self.didExplicitLogout = false
         self.lastRegisteredPushKey = nil
         self.lastPushRegisteredAt = nil
+        self.lastPushAttemptAt = nil
         store.isRemotePushRegistered = false
         rememberProfileHint(user)
         let isPerson = (user.accountType == nil || user.accountType == "person")
@@ -592,6 +633,7 @@ final class AppModel {
         didExplicitLogout = true
         lastRegisteredPushKey = nil
         lastPushRegisteredAt = nil
+        lastPushAttemptAt = nil
         store.isRemotePushRegistered = false
         // Captura el access token y desregistra push en segundo plano sin bloquear la salida.
         try? await api.unregisterPushToken()
@@ -633,6 +675,7 @@ final class AppModel {
         didExplicitLogout = true
         lastRegisteredPushKey = nil
         lastPushRegisteredAt = nil
+        lastPushAttemptAt = nil
         store.isRemotePushRegistered = false
         // No se revoca en servidor: el re-ingreso con Face ID de «cuentas guardadas» depende del refresh guardado.
         // (La revocación real ocurre en «Olvidar dispositivo».)
@@ -658,6 +701,7 @@ final class AppModel {
         sessionGeneration &+= 1
         lastRegisteredPushKey = nil
         lastPushRegisteredAt = nil
+        lastPushAttemptAt = nil
         store.isRemotePushRegistered = false
         try? await api.unregisterPushToken()
         try? await api.logout()

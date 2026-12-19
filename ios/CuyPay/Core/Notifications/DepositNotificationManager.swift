@@ -16,6 +16,8 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
     var onTokenReceived: (@MainActor (String) -> Void)?
     var onPushReceived: (@MainActor () -> Void)?
     private var isConfigured = false
+    private var hasRequestedAuthorization = false
+    private var lastRemoteRegistrationAt: Date?
     private var deliveredRemotePushIds: [String] = []
     private var deliveredRemotePushIdSet: Set<String> = []
     private var didLoadDeliveredPushIds = false
@@ -49,12 +51,21 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
         }
     }
 
+    private func triggerRemoteRegistrationIfNeeded(force: Bool = false) {
+        if !force {
+            if let token = apnsTokenHex, !token.isEmpty { return }
+            if let last = lastRemoteRegistrationAt, Date().timeIntervalSince(last) < 60 { return }
+        }
+        lastRemoteRegistrationAt = Date()
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
     func registerIfAuthorized() {
         guard !isRunningInPreview else { return }
         configure()
         Task { @MainActor in
             if await Self.isAuthorizedForNotifications() {
-                UIApplication.shared.registerForRemoteNotifications()
+                self.triggerRemoteRegistrationIfNeeded()
             }
         }
     }
@@ -62,17 +73,25 @@ final class DepositNotificationManager: NSObject, UNUserNotificationCenterDelega
     func requestAuthorizationAndRegister() async {
         guard !isRunningInPreview else { return }
         configure()
-        let center = UNUserNotificationCenter.current()
-        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-        UIApplication.shared.registerForRemoteNotifications()
+        if !hasRequestedAuthorization {
+            hasRequestedAuthorization = true
+            let center = UNUserNotificationCenter.current()
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        }
+        // Solo solicita un token nuevo a iOS si todavía no tenemos uno en memoria (y con enfriamiento de 60 s).
+        // Evita re-disparar didRegisterForRemoteNotificationsWithDeviceToken en bucle.
+        triggerRemoteRegistrationIfNeeded()
     }
 
     func handleDeviceToken(_ deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         guard !hex.isEmpty else { return }
         lastRegistrationError = nil
+        let changed = (apnsTokenHex != hex)
         apnsTokenHex = hex
-        onTokenReceived?(hex)
+        if changed {
+            onTokenReceived?(hex)
+        }
     }
 
     func handleRegistrationFailure(_ error: any Error) {
