@@ -166,4 +166,30 @@ describe('Cambio de proveedor PIX en caliente (Foxbit ↔ Ia2Pay) + mantenimient
     });
     expect(denied.status).toBe(403);
   });
+
+  it('en producción con Foxbit en mock e Ia2Pay live, enruta automáticamente a Ia2Pay y nunca expone kyc.sandbox.foxbit.com.br', async () => {
+    const env = await makeEnv();
+    const { token, collectorId } = await approvedCollector(env);
+    // Simular entorno producción donde Foxbit está en mock e Ia2Pay está configurado (no null).
+    (env.container.deps.config as { NODE_ENV: string }).NODE_ENV = 'production';
+
+    const user = (await env.container.deps.repos.users.byId(collectorId))!;
+    user.collector!.sumsubStatus = 'approved';
+    user.collector!.foxbitVerificationUrl = 'https://kyc.sandbox.foxbit.com.br/verify/FBMFAKE123';
+    user.kycStatus = 'pending';
+    await env.container.deps.repos.users.update(user);
+    env.container.services.collectors.invalidateProviderCache();
+
+    const meRes = await env.app.inject({
+      method: 'GET',
+      url: '/v1/collectors/me',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(meRes.statusCode).toBe(200);
+    const me = meRes.json();
+    expect(me.providers.brlCollectionProvider).toBe('ia2pay');
+    expect(me.kycStatus).toBe('approved');
+    expect(me.foxbitVerificationUrl).toBeNull();
+  });
 });
+

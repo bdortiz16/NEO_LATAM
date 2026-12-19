@@ -819,7 +819,10 @@ export class CollectorService {
       questionnaireCompleted: Boolean(c.questionnaire),
       foxbitSubMemberSn: c.foxbitSubMemberSn ?? null,
       foxbitKycLevel: c.foxbitKycLevel ?? null,
-      foxbitVerificationUrl: c.foxbitVerificationUrl ?? null,
+      foxbitVerificationUrl:
+        !needsFoxbit || (this.d.foxbit.isMock && this.d.config.NODE_ENV === 'production')
+          ? null
+          : (c.foxbitVerificationUrl ?? null),
       foxbitSyncedAt: c.foxbitSyncedAt ? c.foxbitSyncedAt.toISOString() : null,
       foxbitEnvironment: this.d.foxbit.environment,
       companyId: c.companyId ?? null,
@@ -1045,6 +1048,7 @@ export class CollectorService {
     await this.activeCollectorProvider().catch(() => undefined);
     const c = user.collector;
     if (this.usesIa2PayCollection(c)) return;
+    if (this.d.foxbit.isMock && this.d.config.NODE_ENV === 'production') return;
     const cfg = getCollectorCountryConfig(c.country);
     if (cfg?.collectionProvider !== 'foxbit' || c.foxbitSubMemberSn) return;
     if (c.sumsubStatus !== 'approved' || !c.taxIdNumber || !c.birthDate) return;
@@ -1124,6 +1128,10 @@ export class CollectorService {
     },
   ): Promise<CollectorMeView> {
     this.requireCollector(user);
+    await this.activeCollectorProvider().catch(() => undefined);
+    const requiresFoxbitSameTitular =
+      getCollectorCountryConfig(user.collector.country)?.collectionProvider === 'foxbit' &&
+      !this.usesIa2PayCollection(user.collector);
     if (input.taxIdNumber) {
       const clean = input.taxIdNumber.replace(/\D/g, '');
       const expected = user.collector.entityType === 'company' ? 14 : 11;
@@ -1136,7 +1144,7 @@ export class CollectorService {
       user.collector.taxIdNumber = clean;
     }
     if (input.birthDate) user.collector.birthDate = input.birthDate;
-    if (!input.sameTitularConfirmed) {
+    if (requiresFoxbitSameTitular && !input.sameTitularConfirmed) {
       throw new AppError(
         'VALIDATION_ERROR',
         'Debes confirmar que los pagos PIX provienen de una cuenta bancaria de la misma titularidad (requisito obligatorio de Foxbit)',
@@ -1296,18 +1304,29 @@ export class CollectorService {
     await this.activeCollectorProvider().catch(() => undefined);
     await this.syncIdentityFromSumsub(user);
     // Con Ia2Pay activo el KYC lo aprueba Sumsub (sin depender de la sub-cuenta Foxbit).
-    if (
-      this.usesIa2PayCollection(user.collector) &&
-      user.collector.sumsubStatus === 'approved' &&
-      user.kycStatus !== 'approved'
-    ) {
-      user.kycStatus = 'approved';
-      user.tier = 'full';
-      user.updatedAt = this.d.clock.now();
-      await this.d.repos.users.update(user);
+    if (this.usesIa2PayCollection(user.collector) && user.collector.sumsubStatus === 'approved') {
+      let changed = false;
+      if (user.kycStatus !== 'approved') {
+        user.kycStatus = 'approved';
+        user.tier = 'full';
+        changed = true;
+      }
+      if (user.collector.foxbitVerificationUrl) {
+        user.collector.foxbitVerificationUrl = null;
+        changed = true;
+      }
+      if (changed) {
+        user.updatedAt = this.d.clock.now();
+        await this.d.repos.users.update(user);
+      }
     }
-    // Sincronizar estado KYC desde Foxbit si todavía no está aprobado.
-    if (user.kycStatus !== 'approved' && user.collector.foxbitSubMemberSn) {
+    // Sincronizar estado KYC desde Foxbit solo cuando Foxbit está activo y el usuario aún no está aprobado.
+    if (
+      !this.usesIa2PayCollection(user.collector) &&
+      !(this.d.foxbit.isMock && this.d.config.NODE_ENV === 'production') &&
+      user.kycStatus !== 'approved' &&
+      user.collector.foxbitSubMemberSn
+    ) {
       try {
         const remote = await this.d.foxbit.getSubMember(user.collector.foxbitSubMemberSn);
         if (remote) {
@@ -1329,6 +1348,10 @@ export class CollectorService {
 
   async refreshKycUrl(user: User): Promise<CollectorMeView> {
     this.requireCollector(user);
+    await this.activeCollectorProvider().catch(() => undefined);
+    if (this.usesIa2PayCollection(user.collector) || (this.d.foxbit.isMock && this.d.config.NODE_ENV === 'production')) {
+      return this.getCollectorMe(user);
+    }
     const sn = user.collector.foxbitSubMemberSn;
     if (!sn) {
       throw new AppError('VALIDATION_ERROR', 'Este recaudador no tiene un sub-member de Foxbit asociado');
@@ -1345,7 +1368,6 @@ export class CollectorService {
     }
     user.updatedAt = this.d.clock.now();
     await this.d.repos.users.update(user);
-    await this.activeCollectorProvider().catch(() => undefined);
     return this.presentCollectorMe(user);
   }
 

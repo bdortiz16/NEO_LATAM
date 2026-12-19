@@ -235,14 +235,26 @@ export async function getPixRouting(d: ServiceDeps): Promise<Versioned<PixRoutin
   const rawUntil = rec?.value.maintenanceUntil as unknown;
   const maintenanceUntil =
     rawUntil instanceof Date ? rawUntil.toISOString() : typeof rawUntil === 'string' ? rawUntil : null;
+  // En producción, si Foxbit no tiene credenciales reales (modo mock) y Ia2Pay sí está live,
+  // nunca enrutar Recaudadores a Foxbit mock (evita sub-cuentas FBM ficticias y enlaces kyc.sandbox.foxbit.com.br rotos).
+  const foxbitUnavailableInProd =
+    d.config.NODE_ENV === 'production' && d.foxbit.isMock && Boolean(d.ia2pay);
+  const configuredProvider: PixProviderId = rec
+    ? rec.value.collectorProvider === 'ia2pay'
+      ? 'ia2pay'
+      : 'foxbit'
+    : DEFAULT_PIX_ROUTING.collectorProvider;
   const value: PixRouting = rec
     ? {
-        collectorProvider: rec.value.collectorProvider === 'ia2pay' ? 'ia2pay' : 'foxbit',
+        collectorProvider: foxbitUnavailableInProd ? 'ia2pay' : configuredProvider,
         paused: { foxbit: Boolean(rec.value.paused?.foxbit), ia2pay: Boolean(rec.value.paused?.ia2pay) },
         maintenanceUntil,
         maintenanceMessage: rec.value.maintenanceMessage ?? null,
       }
-    : DEFAULT_PIX_ROUTING;
+    : {
+        ...DEFAULT_PIX_ROUTING,
+        collectorProvider: foxbitUnavailableInProd ? 'ia2pay' : DEFAULT_PIX_ROUTING.collectorProvider,
+      };
   const maintenanceActive = value.maintenanceUntil !== null && new Date(value.maintenanceUntil).getTime() > d.clock.now().getTime();
   return { value, updatedAt: rec?.updatedAt ?? null, updatedBy: rec?.updatedBy ?? null, maintenanceActive };
 }

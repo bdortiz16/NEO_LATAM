@@ -39,7 +39,10 @@ export class PixRoutingService {
         until: r.maintenanceActive ? r.value.maintenanceUntil : null,
         message: r.value.maintenanceMessage,
       },
-      configured: { ia2pay: Boolean(this.d.ia2pay), foxbit: true },
+      configured: {
+        ia2pay: Boolean(this.d.ia2pay),
+        foxbit: !this.d.foxbit.isMock || this.d.config.NODE_ENV !== 'production',
+      },
       updatedAt: r.updatedAt?.toISOString() ?? null,
       updatedBy: r.updatedBy,
     };
@@ -52,6 +55,11 @@ export class PixRoutingService {
     if (patch.collectorProvider) {
       if (patch.collectorProvider === 'ia2pay' && !this.d.ia2pay) {
         throw new AppError('VALIDATION_ERROR', 'Ia2Pay no está configurado en este entorno', { field: 'collectorProvider' });
+      }
+      if (patch.collectorProvider === 'foxbit' && this.d.config.NODE_ENV === 'production' && this.d.foxbit.isMock) {
+        throw new AppError('VALIDATION_ERROR', 'Foxbit no tiene credenciales reales configuradas en producción', {
+          field: 'collectorProvider',
+        });
       }
       next.collectorProvider = patch.collectorProvider;
     }

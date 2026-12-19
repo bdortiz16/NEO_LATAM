@@ -785,7 +785,7 @@ struct CollectorHomeView: View {
         let identityApproved = sumsub == .approved || c.kycStatus == .approved
         let identityRejected = sumsub == .rejected
         let identityRetry = sumsub == .retry
-        let needsFoxbitStep = identityApproved && !usesIa2Pay && c.kycStatus != .approved
+        let needsFoxbitStep = identityApproved && !usesIa2Pay && c.foxbitEnvironment != "mock" && c.kycStatus != .approved
         let started = c.identityStarted == true
 
         let step1Subtitle: String = {
@@ -1176,6 +1176,7 @@ struct CollectorHomeView: View {
                         isPt: isPt,
                         needsTaxId: c.needsTaxId == true,
                         isBrazil: c.country == "BR" && !usesIa2Pay,
+                        currencySymbol: c.country == "BR" ? "R$" : (c.country == "PE" ? "S/" : "COP"),
                         initialOccupation: c.occupation ?? "",
                         initialSourceOfFunds: c.sourceOfFunds ?? "",
                         initialMonthlyIncomeRange: c.monthlyIncomeRange ?? "",
@@ -1223,7 +1224,7 @@ struct CollectorHomeView: View {
         let identityRetry = sumsub == .retry
         let started = c.identityStarted == true
         let isBr = c.country == "BR"
-        let needsFoxbit = identityApproved && !usesIa2Pay && c.kycStatus != .approved
+        let needsFoxbit = identityApproved && !usesIa2Pay && c.foxbitEnvironment != "mock" && c.kycStatus != .approved
         let accent: Color = (identityApproved && !needsFoxbit) ? Theme.spruce : (identityRejected ? .red : Theme.blueSolid)
 
         let badgeText: String = {
@@ -1291,7 +1292,9 @@ struct CollectorHomeView: View {
 
             if needsFoxbit {
                 VStack(alignment: .leading, spacing: 10) {
-                    if let urlString = c.foxbitVerificationUrl, let url = URL(string: urlString) {
+                    if let urlString = c.foxbitVerificationUrl,
+                       !urlString.contains("kyc.sandbox.foxbit.com.br"),
+                       let url = URL(string: urlString) {
                         Button {
                             openURL(url)
                         } label: {
