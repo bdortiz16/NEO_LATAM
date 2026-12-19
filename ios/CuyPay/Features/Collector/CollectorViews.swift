@@ -479,6 +479,7 @@ struct CollectorHomeView: View {
     @State private var showAccountSheet = false
     @State private var showCompanySheet = false
     @State private var showNotifications = false
+    @State private var showLogoutConfirm = false
     @State private var notifLastRead: Date = .distantPast
     @State private var notifSheetBaseline: Date = .distantPast
 
@@ -692,6 +693,21 @@ struct CollectorHomeView: View {
             .sheet(item: $selectedReceiptItem) { item in
                 collectionReceiptSheet(item)
             }
+            .neoConfirmDialog(
+                isPresented: $showLogoutConfirm,
+                icon: "rectangle.portrait.and.arrow.right",
+                tint: Theme.negative,
+                title: LocalizedStringKey(isPt ? "Sair da sua conta?" : "¿Salir de tu cuenta?"),
+                message: LocalizedStringKey(
+                    isPt
+                        ? "Você voltará para a tela de contas salvas e poderá entrar novamente com Face ID quando quiser."
+                        : "Volverás a la pantalla de cuentas guardadas. Podrás volver a entrar con Face ID cuando quieras."
+                ),
+                confirmTitle: LocalizedStringKey(isPt ? "Sair" : "Salir"),
+                cancelTitle: LocalizedStringKey(isPt ? "Cancelar" : "Cancelar")
+            ) {
+                Task { await app.logout() }
+            }
         }
     }
 
@@ -715,12 +731,20 @@ struct CollectorHomeView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                NeoHeaderCircleButton(
-                    systemImage: unreadNotifications > 0 ? "bell.badge.fill" : "bell",
-                    showsBadge: unreadNotifications > 0,
-                    accessibility: LocalizedStringKey(isPt ? "Notificações" : "Notificaciones")
-                ) {
-                    openNotifications()
+                HStack(spacing: 10) {
+                    NeoHeaderCircleButton(
+                        systemImage: unreadNotifications > 0 ? "bell.badge.fill" : "bell",
+                        showsBadge: unreadNotifications > 0,
+                        accessibility: LocalizedStringKey(isPt ? "Notificações" : "Notificaciones")
+                    ) {
+                        openNotifications()
+                    }
+                    NeoHeaderCircleButton(
+                        systemImage: "rectangle.portrait.and.arrow.right",
+                        accessibility: LocalizedStringKey(isPt ? "Sair" : "Salir")
+                    ) {
+                        showLogoutConfirm = true
+                    }
                 }
             }
             // En Movimientos no se muestra el cuadro de la empresa.
