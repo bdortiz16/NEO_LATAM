@@ -40,7 +40,7 @@ export class UnconfiguredEmailOtpSender implements EmailOtpSender {
 }
 
 /**
- * Envío real de códigos OTP al correo del cliente mediante Resend (dominio verificado cuypay.com).
+ * Envío real de códigos OTP al correo del cliente mediante Resend (dominio verificado neolatam.com).
  */
 export class ResendEmailOtpSender implements EmailOtpSender {
   readonly isConfigured = true;

@@ -349,7 +349,7 @@ export class AuthService {
     const rawEmail = input.email.trim().toLowerCase();
     const isLive = this.d.config.PROVIDERS_MODE === 'live';
     const normalizedEmail = AuthService.isPlaceholderEmail(rawEmail)
-      ? `pendiente+${input.phone.replace(/\D/g, '')}@pendiente.cuypay.com`
+      ? `pendiente+${input.phone.replace(/\D/g, '')}@pendiente.neolatam.com`
       : await assertDeliverableEmail(rawEmail, { isLive });
 
     // 3) Marcar el OTP como consumido una vez validados los datos de entrada.

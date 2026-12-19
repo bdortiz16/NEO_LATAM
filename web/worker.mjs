@@ -1,7 +1,7 @@
-const BACKEND_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/mono";
-const IA2PAY_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/ia2pay";
-const CULQI_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/culqi";
-const SUMSUB_WEBHOOK_URL = "https://api.cuypay.com/v1/webhooks/sumsub";
+const BACKEND_WEBHOOK_URL = "https://api.neolatam.com/v1/webhooks/mono";
+const IA2PAY_WEBHOOK_URL = "https://api.neolatam.com/v1/webhooks/ia2pay";
+const CULQI_WEBHOOK_URL = "https://api.neolatam.com/v1/webhooks/culqi";
+const SUMSUB_WEBHOOK_URL = "https://api.neolatam.com/v1/webhooks/sumsub";
 
 /**
  * Normaliza el path para comparar rutas sensibles: decodifica %XX (hasta 2 pasadas, sin lanzar),

@@ -1,5 +1,5 @@
 // Cliente HTTP de Neo Empresas (web). Sesión en localStorage; renueva el access token con /auth/refresh.
-const DEFAULT_API_BASE = "https://api.cuypay.com/v1";
+const DEFAULT_API_BASE = "https://api.neolatam.com/v1";
 const STORAGE_KEY = "neo_empresas_session";
 
 export class EmpresasApiError extends Error {

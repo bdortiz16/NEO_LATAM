@@ -254,7 +254,7 @@ actor MockAPIClient: CuyPayAPI {
             user.lastName = lastName
         }
         if let email = request.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !email.isEmpty {
-            if email == "usuario@cuypay.com" || email.hasSuffix("@pendiente.cuypay.com") {
+            if email == "usuario@neolatam.com" || email == "usuario@cuypay.com" || email.hasSuffix("@pendiente.neolatam.com") || email.hasSuffix("@pendiente.cuypay.com") {
                 throw APIError.server(status: 422, code: .validationError, message: "Ingresa tu correo electrónico real.", limit: nil)
             }
             user.email = email
@@ -269,7 +269,7 @@ actor MockAPIClient: CuyPayAPI {
     func requestContactOTP(_ request: ContactOTPRequest) async throws -> ContactOTPResponse {
         await simulateLatency(0.5)
         if let email = request.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !email.isEmpty {
-            if email == "usuario@cuypay.com" || email.hasSuffix("@pendiente.cuypay.com") {
+            if email == "usuario@neolatam.com" || email == "usuario@cuypay.com" || email.hasSuffix("@pendiente.neolatam.com") || email.hasSuffix("@pendiente.cuypay.com") {
                 throw APIError.server(status: 422, code: .validationError, message: "Ingresa tu correo electrónico real.", limit: nil)
             }
         }

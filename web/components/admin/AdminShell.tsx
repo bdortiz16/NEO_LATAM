@@ -295,7 +295,7 @@ function Shell({
     try {
       return new URL(getAdminApiBase()).host;
     } catch {
-      return "api.cuypay.com";
+      return "api.neolatam.com";
     }
   })();
 

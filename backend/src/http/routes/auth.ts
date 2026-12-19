@@ -16,7 +16,7 @@ const Register = z.object({
   otpId: z.string().min(1).max(64),
   otpCode: z.string().regex(/^\d{4,8}$/),
   phone: Phone,
-  email: z.string().email().max(254).optional().default('usuario@cuypay.com'),
+  email: z.string().email().max(254).optional().default('usuario@neolatam.com'),
   firstName: z.string().trim().max(80).optional().default('Usuario'),
   lastName: z.string().trim().max(80).optional().default('CuyPay'),
   country: z.literal('CO'),

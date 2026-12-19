@@ -392,7 +392,7 @@ function seed(): State {
       reportToUiaf: resolution === "reported",
       createdAt: iso(open ? now - int(1, 20) * 3_600_000 : created),
       resolvedAt: open ? null : iso(created + int(1, 30) * 3_600_000),
-      resolvedBy: open ? null : "cumplimiento@cuypay.com",
+      resolvedBy: open ? null : "cumplimiento@neolatam.com",
     });
   }
   alerts.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -559,7 +559,7 @@ export function createMockApi(): AdminApi {
         rejectionReason: status === "rejected" ? "Documento de identidad ilegible" : null,
         requestedAt,
         assignedAt: active ? new Date(base - i * 3_600_000).toISOString() : null,
-        assignedBy: active ? "tesoreria@cuypay.com" : null,
+        assignedBy: active ? "tesoreria@neolatam.com" : null,
         updatedAt: requestedAt,
       };
     });
@@ -910,7 +910,7 @@ export function createMockApi(): AdminApi {
     maxAmountMinor: "5000000000",
     contractTerms: "# Contrato Virtual de Bolsillo de Ahorro a Plazo Fijo — CuyPay (XATECH SERVICES S.A.S.)",
     updatedAt: new Date().toISOString(),
-    updatedBy: "admin@cuypay.com",
+    updatedBy: "admin@neolatam.com",
   };
 
   const mockSavingsBlocks: SavingsBlockDto[] = [
@@ -1028,7 +1028,7 @@ export function createMockApi(): AdminApi {
     creditorNit: "901.799.579",
     creditorDomicile: "Bogotá D.C., República de Colombia",
     updatedAt: new Date().toISOString(),
-    updatedBy: "admin@cuypay.com",
+    updatedBy: "admin@neolatam.com",
   };
 
   let mockLoanPoolMinor = 800_000_000n;

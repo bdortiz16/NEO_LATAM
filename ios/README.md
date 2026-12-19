@@ -35,7 +35,7 @@ El único paquete externo es **Sumsub IdensicMobileSDK** (SPM, desde `1.47.0`). 
 | Esquema | Configuración | API | Modo por defecto |
 |---|---|---|---|
 | `CuyPay-Dev` | `Dev` (debug) | `http://localhost:8080/v1` | **mock**, con la variable de entorno `CUYPAY_API_MODE=mock` del esquema |
-| `CuyPay-Prod` | `Prod` (release) | `https://api.cuypay.com/v1` | **live**; en Release el mock queda deshabilitado por código |
+| `CuyPay-Prod` | `Prod` (release) | `https://api.neolatam.com/v1` | **live**; en Release el mock queda deshabilitado por código |
 
 Los valores de base se definen en `Config/Dev.xcconfig` y `Config/Prod.xcconfig`. Pasan al Info.plist como `CuyPayAPIBaseURL`, `CuyPayAPIMode` y `CuyPayEnvironmentName`.
 

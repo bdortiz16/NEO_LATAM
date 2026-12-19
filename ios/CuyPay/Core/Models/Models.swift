@@ -74,7 +74,11 @@ struct User: Codable, Hashable, Sendable, Identifiable {
 
     var hasPlaceholderEmail: Bool {
         let clean = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return clean.isEmpty || clean == "usuario@cuypay.com" || clean.hasSuffix("@pendiente.cuypay.com")
+        return clean.isEmpty
+            || clean == "usuario@neolatam.com"
+            || clean == "usuario@cuypay.com"
+            || clean.hasSuffix("@pendiente.neolatam.com")
+            || clean.hasSuffix("@pendiente.cuypay.com")
     }
 
     var hasPlaceholderName: Bool {

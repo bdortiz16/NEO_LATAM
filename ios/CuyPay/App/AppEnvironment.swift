@@ -33,11 +33,11 @@ struct AppEnvironment: Sendable {
 
         // La URL por variable de entorno solo se respeta en DEBUG; en Release solo cuenta el Info.plist.
         #if DEBUG
-        let urlString = env["CUYPAY_API_BASE_URL"] ?? (info["CuyPayAPIBaseURL"] as? String) ?? "https://api.cuypay.com/v1"
+        let urlString = env["CUYPAY_API_BASE_URL"] ?? (info["CuyPayAPIBaseURL"] as? String) ?? "https://api.neolatam.com/v1"
         #else
-        let urlString = (info["CuyPayAPIBaseURL"] as? String) ?? "https://api.cuypay.com/v1"
+        let urlString = (info["CuyPayAPIBaseURL"] as? String) ?? "https://api.neolatam.com/v1"
         #endif
-        let url = URL(string: urlString) ?? URL(string: "https://api.cuypay.com/v1")!
+        let url = URL(string: urlString) ?? URL(string: "https://api.neolatam.com/v1")!
         let name = (info["CuyPayEnvironmentName"] as? String) ?? "Prod"
 
         return AppEnvironment(apiMode: mode, baseURL: url, name: name)

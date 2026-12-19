@@ -164,7 +164,7 @@ export class LoansService {
       minAmountMinor,
       maxAmountMinor,
       updatedAt: this.d.clock.now(),
-      updatedBy: ctx?.admin.email ?? 'admin@cuypay.com',
+      updatedBy: ctx?.admin.email ?? 'admin@neolatam.com',
     };
 
     await this.d.repos.loanConfig.set(updated);
@@ -1105,7 +1105,7 @@ export class LoansService {
 
       loan.status = 'approved_active';
       loan.approvedAt = now;
-      loan.approvedBy = ctx?.admin.email ?? 'admin@cuypay.com';
+      loan.approvedBy = ctx?.admin.email ?? 'admin@neolatam.com';
       loan.disbursedAt = now;
       loan.dueAt = dueAt;
       loan.updatedAt = now;
@@ -1182,7 +1182,7 @@ export class LoansService {
     const now = this.d.clock.now();
     loan.status = 'rejected';
     loan.rejectedAt = now;
-    loan.rejectedBy = ctx?.admin.email ?? 'admin@cuypay.com';
+    loan.rejectedBy = ctx?.admin.email ?? 'admin@neolatam.com';
     loan.rejectedReason = reason;
     loan.remainingMinor = 0n;
     loan.updatedAt = now;

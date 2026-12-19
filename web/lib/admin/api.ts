@@ -234,7 +234,7 @@ function qs(params: object): string {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Cliente HTTP real contra api.cuypay.com/v1/admin
+// Cliente HTTP real contra api.neolatam.com/v1/admin
 export function createHttpApi(baseUrl: string): AdminApi {
   const base = baseUrl.replace(/\/+$/, "");
 
@@ -453,7 +453,7 @@ export function createHttpApi(baseUrl: string): AdminApi {
 }
 
 // ---------------------------------------------------------------------------------------------
-const DEFAULT_API_BASE = "https://api.cuypay.com/v1";
+const DEFAULT_API_BASE = "https://api.neolatam.com/v1";
 let instance: AdminApi | null = null;
 
 /** Overrides de base de API / modo demo (localStorage, ?demo=) solo fuera de producción o con NEXT_PUBLIC_ADMIN_MOCK=1 en build. */

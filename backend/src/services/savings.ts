@@ -48,7 +48,7 @@ export class SavingsService {
     contractTerms?: string,
     minAmountMinor?: bigint,
     maxAmountMinor?: bigint,
-    adminEmail = 'admin@cuypay.com',
+    adminEmail = 'admin@neolatam.com',
   ): Promise<SavingsConfig> {
     const current = await this.d.repos.savingsConfig.get();
     const updated: SavingsConfig = {
@@ -430,7 +430,7 @@ export class SavingsService {
 
     b.escrowStatus = 'funded_locked';
     b.escrowFundedAt = now;
-    b.escrowFundedBy = ctx?.admin.email ?? 'admin@cuypay.com';
+    b.escrowFundedBy = ctx?.admin.email ?? 'admin@neolatam.com';
     await this.d.repos.savingsBlocks.update(b);
 
     if (ctx && this.audit) {

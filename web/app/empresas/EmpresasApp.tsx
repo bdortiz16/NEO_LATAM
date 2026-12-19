@@ -2108,7 +2108,7 @@ function DevicesPanel({
             </button>
           </div>
           <div style={{ fontSize: 12.5 }}>
-            Endpoint hardware/MQTT: <code>POST https://api.cuypay.com/v1/devices/{freshToken.serial}/poll</code> · Header <code>X-Device-Token</code>:{" "}
+            Endpoint hardware/MQTT: <code>POST https://api.neolatam.com/v1/devices/{freshToken.serial}/poll</code> · Header <code>X-Device-Token</code>:{" "}
             <code>{freshToken.token}</code>
           </div>
         </div>

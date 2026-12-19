@@ -172,7 +172,7 @@ const EnvSchema = z
     ADMIN_JWT_SECRET: z.string().min(32).optional(), // por defecto se deriva de JWT_SECRET (HMAC), nunca es la misma clave
     ADMIN_JWT_AUDIENCE: z.string().default('cuypay-admin'),
     ADMIN_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().max(86_400).default(1800),
-    ADMIN_ORIGINS: z.string().optional(), // p. ej. https://www.cuypay.com (coma-separado)
+    ADMIN_ORIGINS: z.string().optional(), // p. ej. https://admin.neolatam.com (coma-separado)
     ADMIN_TOTP_ISSUER: z.string().default('CuyPay Admin'),
     ADMIN_SEED_EMAIL: z.string().email().optional(),
     ADMIN_SEED_PASSWORD: z.string().min(12).optional(),

@@ -31,7 +31,7 @@ npm run build        # genera out/
 
 | Variable | Uso |
 |---|---|
-| `NEXT_PUBLIC_ADMIN_API_BASE` | Base del API, ej. `https://api.cuypay.com/v1` (o `https://api.neolatam.com/v1` tras migrar DNS). Si no se define → **modo demo** |
+| `NEXT_PUBLIC_ADMIN_API_BASE` | Base del API (por defecto `https://api.neolatam.com/v1`). |
 | `NEXT_PUBLIC_ADMIN_MOCK=1` | Fuerza el modo demo aunque haya base URL |
 | `NEXT_PUBLIC_TESTFLIGHT_URL` | Enlace público de TestFlight (si falta, el botón abre un correo a info@neolatam.com) |
 
