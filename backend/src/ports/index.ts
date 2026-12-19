@@ -247,6 +247,16 @@ export interface KycProvider {
     applicantId?: string | null;
     externalUserId: string;
   }): Promise<{ buffer: Buffer; contentType: string } | null>;
+  /**
+   * Corrige un applicant existente cuyo `fixedInfo` tenía un nombre provisional (p. ej. prefijo del correo)
+   * que causó rechazo Cross-Check `dataMismatch_fullName`, y relanza la revisión automática cuando ya hay OCR.
+   */
+  repairPlaceholderFixedInfo?(input: {
+    applicantId?: string | null;
+    externalUserId: string;
+    email?: string;
+    extraPlaceholders?: string[];
+  }): Promise<boolean>;
   /** true en el proveedor simulado (protege operaciones masivas en producción). */
   readonly isMock?: boolean;
   healthCheck?(): Promise<void>;

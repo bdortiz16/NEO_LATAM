@@ -372,5 +372,100 @@ describe('Validación de existencia de correo (typos, temporales y DNS MX)', () 
     const badUpdate = await c.signed('PUT', '/v1/me', { email: 'falso@yopmail.com' });
     expect(badUpdate.status).toBe(400);
   });
+
+  it('createApplicant omite fixedInfo.firstName/lastName y teléfonos sintéticos +5500 para evitar dataMismatch_fullName', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init! });
+      return new Response(JSON.stringify({ id: 'app_br_1' }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const p = new LiveSumsubProvider({
+      baseUrl: 'https://api.sumsub.com',
+      appToken: 'prd:tok',
+      secretKey: 'sek',
+      logger: pino({ level: 'silent' }),
+      fetchImpl,
+    });
+
+    const created = await p.createApplicant({
+      externalUserId: 'usr_collector_br',
+      levelName: 'idv-and-phone-verification',
+      email: 'binancebrasil267@gmail.com',
+      phone: '+55001234567890',
+      firstName: 'binancebrasil267',
+      lastName: '',
+      country: 'BR',
+    });
+    expect(created.applicantId).toBe('app_br_1');
+    const body = JSON.parse(String(calls[0]!.init.body));
+    expect(body.fixedInfo).toEqual({ country: 'BRA' });
+    expect(body.fixedInfo.firstName).toBeUndefined();
+    expect(body.fixedInfo.lastName).toBeUndefined();
+    expect(body.phone).toBeUndefined();
+    expect(body.email).toBe('binancebrasil267@gmail.com');
+  });
+
+  it('repairPlaceholderFixedInfo corrige un applicant rechazado por nombre provisional y relanza revisión automática', async () => {
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      const method = String(init?.method ?? 'GET');
+      calls.push({ method, url: u, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (method === 'GET' && u.includes('/resources/applicants/app_6b23/one')) {
+        return new Response(
+          JSON.stringify({
+            id: 'app_6b23',
+            type: 'individual',
+            email: 'binancebrasil267@gmail.com',
+            fixedInfo: { firstName: 'binancebrasil267', country: 'BRA' },
+            info: {
+              firstName: 'JUAN PABLO VASQUEZ LOPEZ',
+              country: 'BRA',
+              idDocs: [{ idDocType: 'DRIVERS', country: 'BRA', firstName: 'JUAN PABLO VASQUEZ LOPEZ', number: '01234567890' }],
+            },
+            review: {
+              reviewStatus: 'completed',
+              reviewResult: {
+                reviewAnswer: 'RED',
+                reviewRejectType: 'RETRY',
+                rejectLabels: ['PROBLEMATIC_APPLICANT_DATA'],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const p = new LiveSumsubProvider({
+      baseUrl: 'https://api.sumsub.com',
+      appToken: 'prd:tok',
+      secretKey: 'sek',
+      logger: pino({ level: 'silent' }),
+      fetchImpl,
+    });
+
+    const repaired = await p.repairPlaceholderFixedInfo({
+      applicantId: 'app_6b23',
+      externalUserId: 'usr_5p1v',
+      email: 'binancebrasil267@gmail.com',
+    });
+    expect(repaired).toBe(true);
+    expect(calls.map((c) => `${c.method} ${c.url.replace('https://api.sumsub.com', '')}`)).toEqual([
+      'GET /resources/applicants/app_6b23/one',
+      'PATCH /resources/applicants/app_6b23/fixedInfo',
+      'POST /resources/applicants/app_6b23/status/pending?reason=sync_fixed_info_from_document',
+    ]);
+    expect(calls[1]!.body).toEqual({ firstName: 'JUAN PABLO VASQUEZ LOPEZ' });
+
+    // También verifica que getApplicantProfile prioriza DRIVERS y no mezcla fixedInfo.lastName
+    const profile = await p.getApplicantProfile({ applicantId: 'app_6b23', externalUserId: 'usr_5p1v' });
+    expect(profile?.firstName).toBe('JUAN PABLO VASQUEZ LOPEZ');
+    expect(profile?.lastName).toBe('');
+    expect(profile?.documentNumber).toBe('01234567890');
+  });
 });
+
 

@@ -14,6 +14,7 @@ import type {
 import { newId } from '../lib/clock.js';
 import { assertDeliverableEmail } from '../lib/email-validator.js';
 import { AppError } from '../lib/errors.js';
+import { toTitleCaseName } from '../lib/names.js';
 import { AMBIGUOUS_PROVIDER_REASON, isDefinitiveProviderRejection } from '../lib/provider-errors.js';
 import { applySpread, convertMinor, parseRate, rateToNumber, toSafeNumber } from '../lib/money.js';
 import {
@@ -883,6 +884,20 @@ export class CollectorService {
       user.collector.sumsubApplicantId = appRes.applicantId;
       user.updatedAt = this.d.clock.now();
       await this.d.repos.users.update(user);
+    } else if (user.collector.sumsubStatus !== 'approved' && entityType !== 'company' && this.d.kyc.repairPlaceholderFixedInfo) {
+      const repaired = await this.d.kyc
+        .repairPlaceholderFixedInfo({
+          applicantId: user.collector.sumsubApplicantId,
+          externalUserId: user.id,
+          email: user.email,
+        })
+        .catch(() => false);
+      if (repaired && user.collector.sumsubStatus === 'rejected') {
+        user.collector.sumsubStatus = 'pending';
+        if (user.kycStatus === 'rejected') user.kycStatus = 'pending';
+        user.updatedAt = this.d.clock.now();
+        await this.d.repos.users.update(user);
+      }
     }
     const { token } = await this.d.kyc.createSdkAccessToken({
       externalUserId: user.id,
@@ -930,6 +945,7 @@ export class CollectorService {
   }
 
   private readonly lastSumsubSync = new Map<string, number>();
+  private readonly lastFixedInfoRepair = new Map<string, number>();
 
   /**
    * Consulta Sumsub (respaldo del webhook), actualiza `sumsubStatus` y, cuando la identidad queda
@@ -947,15 +963,34 @@ export class CollectorService {
         const profile = await this.d.kyc.getApplicantProfile({ applicantId: c.sumsubApplicantId, externalUserId: user.id });
         if (profile) {
           const answer = String(profile.reviewAnswer ?? '').toUpperCase();
-          const next: KycStatus =
+          let next: KycStatus =
             answer === 'GREEN' ? 'approved' : answer === 'RED' ? 'rejected' : c.sumsubStatus === 'approved' ? 'approved' : 'pending';
+          if (
+            next === 'rejected' &&
+            c.entityType !== 'company' &&
+            this.d.kyc.repairPlaceholderFixedInfo &&
+            nowMs - (this.lastFixedInfoRepair.get(user.id) ?? 0) >= 60_000
+          ) {
+            this.lastFixedInfoRepair.set(user.id, nowMs);
+            const repaired = await this.d.kyc
+              .repairPlaceholderFixedInfo({
+                applicantId: c.sumsubApplicantId,
+                externalUserId: user.id,
+                email: user.email,
+              })
+              .catch(() => false);
+            if (repaired) next = 'pending';
+          }
           if (next !== c.sumsubStatus) c.sumsubStatus = next;
           if (next === 'approved') {
-            if (!profile.isSandboxMockDocument) {
-              const first = profile.firstName.trim();
-              const last = profile.lastName.trim();
-              if (first && c.entityType !== 'company') user.firstName = first;
-              if (last && c.entityType !== 'company') user.lastName = last;
+            if (!profile.isSandboxMockDocument && c.entityType !== 'company') {
+              const first = toTitleCaseName(profile.firstName);
+              const last = toTitleCaseName(profile.lastName);
+              if (first) user.firstName = first;
+              if (last) user.lastName = last;
+              else if (first.includes(' ') && ['cuypay', 'neo', 'usuario', ''].includes(user.lastName.trim().toLowerCase())) {
+                user.lastName = '';
+              }
             }
             const taxFromSumsub = (profile.taxId ?? '').replace(/\D/g, '');
             const docDigits = (profile.documentNumber ?? '').replace(/\D/g, '');
@@ -991,7 +1026,7 @@ export class CollectorService {
             }
           } else if (next === 'rejected') {
             user.kycStatus = 'rejected';
-          } else if (user.kycStatus === 'not_started') {
+          } else if (next === 'pending' && (user.kycStatus === 'not_started' || user.kycStatus === 'rejected')) {
             user.kycStatus = 'pending';
           }
           user.updatedAt = this.d.clock.now();
@@ -1187,6 +1222,15 @@ export class CollectorService {
       businessUser.business.sumsubApplicantId = appRes.applicantId;
       businessUser.updatedAt = this.d.clock.now();
       await this.d.repos.users.update(businessUser);
+    } else if (applicantType === 'individual' && businessUser.kycStatus !== 'approved' && this.d.kyc.repairPlaceholderFixedInfo) {
+      await this.d.kyc
+        .repairPlaceholderFixedInfo({
+          applicantId: businessUser.business.sumsubApplicantId,
+          externalUserId: businessUser.id,
+          email: businessUser.email,
+          extraPlaceholders: [businessUser.business.legalName, businessUser.business.nit],
+        })
+        .catch(() => false);
     }
     const { token } = await this.d.kyc.createSdkAccessToken({
       externalUserId: businessUser.id,

@@ -65,7 +65,17 @@ export class KycService {
   }
 
   async sdkToken(user: User) {
+    const hadApplicant = Boolean((await this.d.repos.kyc.byUser(user.id))?.applicantId);
     const applicant = await this.getOrCreateApplicant(user);
+    if (hadApplicant && user.kycStatus !== 'approved' && this.d.kyc.repairPlaceholderFixedInfo) {
+      await this.d.kyc
+        .repairPlaceholderFixedInfo({
+          applicantId: applicant.applicantId,
+          externalUserId: user.id,
+          email: user.email,
+        })
+        .catch(() => false);
+    }
     const levelName = this.d.config.SUMSUB_LEVEL_NAME;
     if (applicant.levelName !== levelName && user.kycStatus !== 'approved') {
       applicant.levelName = levelName;
@@ -175,6 +185,10 @@ export class KycService {
         changed = true;
         nameChanged = nameChanged || !sameName(last, user.lastName);
         user.lastName = last;
+      } else if (!last && first.includes(' ') && ['cuypay', 'neo', 'usuario'].includes(user.lastName.trim().toLowerCase())) {
+        changed = true;
+        nameChanged = true;
+        user.lastName = '';
       }
     }
     return {

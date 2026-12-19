@@ -55,13 +55,17 @@ interface SumsubApplicantInfoPayload {
 
 interface SumsubApplicantResponse {
   id?: string;
+  type?: string;
   inspectionId?: string;
   externalUserId?: string;
   email?: string;
   phone?: string;
   info?: SumsubApplicantInfoPayload;
   fixedInfo?: SumsubApplicantInfoPayload;
-  review?: { reviewStatus?: string; reviewResult?: { reviewAnswer?: string } };
+  review?: {
+    reviewStatus?: string;
+    reviewResult?: { reviewAnswer?: string; reviewRejectType?: string; rejectLabels?: string[] };
+  };
 }
 
 /** Applicant action (p. ej. `selfieAuth` de face authentication). */
@@ -156,7 +160,7 @@ export class LiveSumsubProvider implements KycProvider {
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }
 
-  private async request<T>(method: 'GET' | 'POST', pathWithQuery: string, body?: unknown): Promise<{ status: number; json: T }> {
+  private async request<T>(method: 'GET' | 'POST' | 'PATCH', pathWithQuery: string, body?: unknown): Promise<{ status: number; json: T }> {
     const ts = Math.floor(Date.now() / 1000);
     const bodyStr = body === undefined ? '' : JSON.stringify(body);
     const headers: Record<string, string> = {
@@ -204,19 +208,21 @@ export class LiveSumsubProvider implements KycProvider {
   }) {
     const path = `/resources/applicants?levelName=${encodeURIComponent(input.levelName)}`;
     const emailCheck = validateEmailSyntaxAndDomainRules(input.email);
-    const cleanFirst = input.firstName.trim();
-    const cleanLast = input.lastName.trim();
+    const rawPhone = input.phone.trim();
+    const isSyntheticCollectorPhone = /^\+5500\d{10}$/.test(rawPhone);
+    // No enviamos `firstName`/`lastName` sin verificar en `fixedInfo`: el nivel `idv-and-phone-verification`
+    // no tiene paso de edición de datos del solicitante, por lo que cualquier nombre provisional (p. ej. prefijo
+    // del correo en recaudadores, razón social/NIT en empresas o nombre parcial) causa rechazo Cross-Check
+    // `dataMismatch_fullName`. Sumsub extrae el nombre legal del documento (`info`) y nuestro backend lo aplica.
     const fixedInfo: Record<string, string> = {
       country: toAlpha3(input.country),
     };
-    if (cleanFirst && cleanFirst.toLowerCase() !== 'usuario') fixedInfo.firstName = cleanFirst;
-    if (cleanLast && cleanLast.toLowerCase() !== 'cuypay') fixedInfo.lastName = cleanLast;
 
     const { status, json } = await this.request<{ id?: string; description?: string; code?: number }>('POST', path, {
       externalUserId: input.externalUserId,
       ...(input.applicantType === 'company' ? { type: 'company' } : {}),
       ...(emailCheck.valid ? { email: emailCheck.email } : {}),
-      ...(input.phone.trim() ? { phone: input.phone.trim() } : {}),
+      ...(rawPhone && !isSyntheticCollectorPhone ? { phone: rawPhone } : {}),
       fixedInfo,
     });
     if (status === 409) {
@@ -233,6 +239,135 @@ export class LiveSumsubProvider implements KycProvider {
       throw new AppError('PROVIDER_ERROR', `No se pudo crear el applicant en Sumsub${detail}`, { provider: 'sumsub', status });
     }
     return { applicantId: json.id };
+  }
+
+  /**
+   * Repara applicants individuales creados anteriormente con `fixedInfo.firstName/lastName` provisionales
+   * (p. ej. prefijo de correo como `binancebrasil267`, `Usuario`, `CuyPay` o razón social) que dispararon
+   * Cross-Check `dataMismatch_fullName`. Si Sumsub ya extrajo el nombre real del documento (`info`),
+   * sincroniza `fixedInfo` con ese nombre y relanza la revisión automática (`POST .../status/pending`).
+   */
+  async repairPlaceholderFixedInfo(input: {
+    applicantId?: string | null;
+    externalUserId: string;
+    email?: string;
+    extraPlaceholders?: string[];
+  }): Promise<boolean> {
+    try {
+      let applicant: SumsubApplicantResponse | null = null;
+      if (input.applicantId && !input.applicantId.startsWith('mock_applicant_')) {
+        const byId = await this.request<SumsubApplicantResponse>(
+          'GET',
+          `/resources/applicants/${encodeURIComponent(input.applicantId)}/one`,
+        );
+        if (byId.status < 300 && byId.json?.id) applicant = byId.json;
+      }
+      if (!applicant) {
+        const byExt = await this.request<SumsubApplicantResponse>(
+          'GET',
+          `/resources/applicants/-;externalUserId=${encodeURIComponent(input.externalUserId)}/one`,
+        );
+        if (byExt.status < 300 && byExt.json?.id) applicant = byExt.json;
+      }
+      if (!applicant?.id || applicant.type === 'company') return false;
+
+      const reviewAnswer = String(applicant.review?.reviewResult?.reviewAnswer ?? '').toUpperCase();
+      if (reviewAnswer === 'GREEN') return false;
+
+      const fixedFirst = (applicant.fixedInfo?.firstName ?? '').trim();
+      const fixedLast = (applicant.fixedInfo?.lastName ?? '').trim();
+      if (!fixedFirst && !fixedLast) return false;
+
+      const placeholders = new Set(
+        [
+          'usuario',
+          'cuypay',
+          'neo',
+          'neo empresas',
+          (input.email ?? applicant.email ?? '').split('@')[0] ?? '',
+          ...(input.extraPlaceholders ?? []),
+        ]
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean),
+      );
+      const hasPlaceholderFixedName =
+        (Boolean(fixedFirst) && placeholders.has(fixedFirst.toLowerCase())) ||
+        (Boolean(fixedLast) && placeholders.has(fixedLast.toLowerCase()));
+
+      const reviewRejectType = String(applicant.review?.reviewResult?.reviewRejectType ?? '').toUpperCase();
+      const rejectLabels = (applicant.review?.reviewResult?.rejectLabels ?? []).map((l) => String(l).toUpperCase());
+      const hasDataMismatchRetry =
+        reviewAnswer === 'RED' &&
+        reviewRejectType === 'RETRY' &&
+        rejectLabels.some((l) => l.includes('PROBLEMATIC_APPLICANT_DATA') || l.includes('INCONSISTENT_PROFILE') || l.includes('DATA_MISMATCH'));
+
+      const info = applicant.info;
+      const docs = info?.idDocs ?? [];
+      const primaryDoc =
+        docs.find((d) => ['ID_CARD', 'RESIDENCE_PERMIT', 'PASSPORT', 'DRIVERS'].includes(String(d.idDocType ?? '').toUpperCase())) ??
+        docs[0];
+      const rawDocNumber = String(primaryDoc?.number ?? '').trim();
+      const isSandboxMock =
+        /^mock-/i.test(rawDocNumber) ||
+        /mock-doe/i.test(String(info?.lastName ?? '')) ||
+        /mock-doe/i.test(String(primaryDoc?.lastName ?? ''));
+
+      const docFirst = isSandboxMock ? '' : (info?.firstName || info?.firstNameEn || primaryDoc?.firstName || '').trim();
+      const docLast = isSandboxMock ? '' : (info?.lastName || info?.lastNameEn || primaryDoc?.lastName || '').trim();
+
+      if (!hasPlaceholderFixedName && !hasDataMismatchRetry) return false;
+
+      // Si ya coincide con el documento, no reintentar en bucle.
+      if (
+        docFirst &&
+        docFirst.toLowerCase() === fixedFirst.toLowerCase() &&
+        docLast.toLowerCase() === fixedLast.toLowerCase()
+      ) {
+        return false;
+      }
+
+      const patchBody: Record<string, string> = docFirst
+        ? {
+            firstName: docFirst,
+            ...(docLast || fixedLast ? { lastName: docLast } : {}),
+          }
+        : {
+            ...(fixedFirst ? { firstName: '' } : {}),
+            ...(fixedLast ? { lastName: '' } : {}),
+          };
+
+      const patchRes = await this.request<SumsubApplicantResponse>(
+        'PATCH',
+        `/resources/applicants/${encodeURIComponent(applicant.id)}/fixedInfo`,
+        patchBody,
+      );
+      if (patchRes.status >= 300) {
+        this.opts.logger.warn(
+          { applicantId: applicant.id, status: patchRes.status },
+          'sumsub fixedInfo repair skipped (permission or status)',
+        );
+        return false;
+      }
+
+      const reviewStatus = String(applicant.review?.reviewStatus ?? '').toLowerCase();
+      if (docFirst && !['pending', 'queued', 'prechecked'].includes(reviewStatus)) {
+        await this.request(
+          'POST',
+          `/resources/applicants/${encodeURIComponent(applicant.id)}/status/pending?reason=sync_fixed_info_from_document`,
+        );
+      }
+      this.opts.logger.info(
+        { applicantId: applicant.id, syncedFromDoc: Boolean(docFirst) },
+        'sumsub placeholder fixedInfo repaired',
+      );
+      return true;
+    } catch (err) {
+      this.opts.logger.warn(
+        { applicantId: input.applicantId ?? null, err: (err as Error).message },
+        'sumsub fixedInfo repair failed (non-fatal)',
+      );
+      return false;
+    }
   }
 
   async createSdkAccessToken(input: { externalUserId: string; levelName: string; ttlInSecs: number; externalActionId?: string }) {
@@ -311,7 +446,7 @@ export class LiveSumsubProvider implements KycProvider {
     const fixed = applicant.fixedInfo;
     const docs = [...(info?.idDocs ?? []), ...(fixed?.idDocs ?? [])];
     const primaryDoc =
-      docs.find((d) => ['ID_CARD', 'RESIDENCE_PERMIT', 'PASSPORT'].includes(String(d.idDocType ?? '').toUpperCase())) ??
+      docs.find((d) => ['ID_CARD', 'RESIDENCE_PERMIT', 'PASSPORT', 'DRIVERS'].includes(String(d.idDocType ?? '').toUpperCase())) ??
       docs[0];
 
     const rawDocNumber = String(primaryDoc?.number ?? '').trim();
@@ -320,16 +455,24 @@ export class LiveSumsubProvider implements KycProvider {
       /mock-doe/i.test(String(info?.lastName ?? '')) ||
       /mock-doe/i.test(String(primaryDoc?.lastName ?? ''));
 
+    const hasExtractedName = Boolean(
+      info?.firstName || info?.firstNameEn || primaryDoc?.firstName || info?.lastName || info?.lastNameEn || primaryDoc?.lastName,
+    );
+
     const firstName = (
       isSandboxMockDocument
         ? fixed?.firstName || fixed?.firstNameEn || ''
-        : info?.firstName || info?.firstNameEn || primaryDoc?.firstName || fixed?.firstName || ''
+        : hasExtractedName
+          ? info?.firstName || info?.firstNameEn || primaryDoc?.firstName || ''
+          : fixed?.firstName || fixed?.firstNameEn || ''
     ).trim();
 
     const lastName = (
       isSandboxMockDocument
         ? fixed?.lastName || fixed?.lastNameEn || ''
-        : info?.lastName || info?.lastNameEn || primaryDoc?.lastName || fixed?.lastName || ''
+        : hasExtractedName
+          ? info?.lastName || info?.lastNameEn || primaryDoc?.lastName || ''
+          : fixed?.lastName || fixed?.lastNameEn || ''
     ).trim();
 
     const documentType = mapSumsubDocumentType(primaryDoc, isSandboxMockDocument);
