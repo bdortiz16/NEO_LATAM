@@ -4,7 +4,12 @@ import SwiftUI
 /// inmediato y acceso alternativo con contraseña sin volver a pedir el número.
 struct LoginView: View {
     @Environment(AppModel.self) private var app
+    var playLaunchIntro: Bool = false
+    var onLaunchIntroFinished: (() -> Void)? = nil
+
     @State private var attemptedAutomatically = false
+    @State private var introFinished = false
+
     private enum ActiveSheet: Identifiable {
         case passwordLogin
         case reauth(SavedAccount)
@@ -21,135 +26,158 @@ struct LoginView: View {
 
     @State private var activeSheet: ActiveSheet?
 
+    private var showsMultiAccountPicker: Bool {
+        app.savedAccounts.count >= 2 || app.savedAccounts.contains(where: { $0.accountType != "person" })
+    }
+
     private var greetingTitle: String {
+        if showsMultiAccountPicker {
+            return "Bienvenido de nuevo"
+        }
         if let first = app.rememberedFirstName, !first.isEmpty {
             return "Hola, \(first)"
         }
-        return "Hola de nuevo"
+        return "Bienvenido de nuevo"
+    }
+
+    private var greetingSubtitle: String {
+        if showsMultiAccountPicker {
+            return "Elige tu cuenta para ingresar rápido con Face ID."
+        }
+        if let maskedPhone = app.rememberedMaskedPhone {
+            return "Cuenta vinculada · \(maskedPhone)"
+        }
+        return "Tu cuenta Neo está protegida en este iPhone."
     }
 
     var body: some View {
-        ZStack {
-            BrandBackground()
-
-            VStack(spacing: 0) {
-                // Cabecera Neo
-                HStack {
-                    NeoLogo(size: 26)
-                    Spacer()
-                    Label("Dispositivo verificado", systemImage: "checkmark.shield.fill")
-                        .font(Theme.font(12, weight: .semibold, relativeTo: .caption))
-                        .foregroundStyle(Theme.blueSolid)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Theme.blueSolid.opacity(0.09), in: .capsule)
+        NeoLaunchAuthScaffold(
+            playIntro: playLaunchIntro,
+            onIntroFinished: {
+                introFinished = true
+                onLaunchIntroFinished?()
+            },
+            headerTitle: greetingTitle,
+            headerSubtitle: greetingSubtitle,
+            headerHeight: 174,
+            isOverlayPresented: activeSheet != nil
+        ) {
+            Label("Dispositivo verificado", systemImage: "checkmark.shield.fill")
+                .font(Theme.font(11.5, weight: .semibold, relativeTo: .caption))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.14), in: .capsule)
+                .overlay {
+                    Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 0.8)
                 }
-                .padding(.top, 14)
-
-                Spacer(minLength: 20)
-
-                // Tarjeta central: si hay varias cuentas guardadas (o una cuenta Empresa/Recaudador), muestra el selector con rol y Face ID
-                if app.savedAccounts.count >= 2 || app.savedAccounts.contains(where: { $0.accountType != "person" }) {
-                    SavedAccountsPickerCard(accounts: app.savedAccounts) {
-                        activeSheet = .passwordLogin
-                    }
-                } else {
-                    VStack(spacing: 22) {
-                        if let initials = app.rememberedInitials, !initials.isEmpty {
-                            AvatarView(
-                                initials: initials,
-                                size: 76,
-                                seed: app.rememberedUserId ?? "neo",
-                                solidBlue: true
-                            )
-                            .shadow(color: Theme.blueSolid.opacity(0.22), radius: 14, y: 6)
+        } sheetContent: {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        if showsMultiAccountPicker {
+                            SavedAccountsPickerCard(
+                                accounts: app.savedAccounts,
+                                embeddedInSheet: true
+                            ) {
+                                activeSheet = .passwordLogin
+                            }
                         } else {
-                            NeoIsotype()
-                                .frame(width: 64, height: 64)
-                                .padding(10)
-                                .background(Theme.blueSolid.opacity(0.08), in: .circle)
-                        }
+                            VStack(spacing: 18) {
+                                HStack(spacing: 14) {
+                                    if let initials = app.rememberedInitials, !initials.isEmpty {
+                                        AvatarView(
+                                            initials: initials,
+                                            size: 56,
+                                            seed: app.rememberedUserId ?? "neo",
+                                            solidBlue: true
+                                        )
+                                        .shadow(color: Theme.blueSolid.opacity(0.22), radius: 12, y: 4)
+                                    } else {
+                                        NeoIsotype()
+                                            .frame(width: 44, height: 44)
+                                            .padding(6)
+                                            .background(Theme.blueSolid.opacity(0.08), in: .circle)
+                                    }
 
-                        VStack(spacing: 8) {
-                            Text(verbatim: greetingTitle)
-                                .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
-                                .foregroundStyle(Theme.ink)
-                                .multilineTextAlignment(.center)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(verbatim: app.rememberedFirstName.map { "Cuenta de \($0)" } ?? "Cuenta Neo")
+                                            .font(Theme.font(17, weight: .bold, relativeTo: .headline))
+                                            .foregroundStyle(Theme.ink)
+                                        if let maskedPhone = app.rememberedMaskedPhone {
+                                            Text(verbatim: maskedPhone)
+                                                .font(Theme.font(13, weight: .semibold, relativeTo: .footnote))
+                                                .monospacedDigit()
+                                                .foregroundStyle(.secondary)
+                                        } else {
+                                            Text("Acceso protegido con Face ID")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
 
-                            if let maskedPhone = app.rememberedMaskedPhone {
-                                Text(verbatim: maskedPhone)
-                                    .font(Theme.font(14, weight: .semibold, relativeTo: .subheadline))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 5)
-                                    .background(Theme.blueSolid.opacity(0.07), in: .capsule)
-                            } else {
-                                Text("Tu cuenta Neo está protegida en este iPhone.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                        }
-
-                        Divider()
-                            .padding(.horizontal, 8)
-
-                        // Disparador biométrico integrado en la tarjeta
-                        Button {
-                            if let single = app.savedAccounts.first {
-                                Task { await app.switchToSavedAccount(single) }
-                            } else {
-                                Task { await app.loginWithFaceID() }
-                            }
-                        } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: "faceid")
-                                    .font(.system(size: 26, weight: .medium))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 48, height: 48)
-                                    .background(Theme.blueSolid, in: .circle)
-                                    .symbolEffect(.pulse, options: .repeating, isActive: app.isAuthenticating)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(app.isAuthenticating ? "Verificando Face ID…" : "Toca para entrar con Face ID")
-                                        .font(Theme.font(15, weight: .bold, relativeTo: .subheadline))
-                                        .foregroundStyle(Theme.ink)
-                                    Text("Acceso rápido y seguro sin escribir claves")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 0)
                                 }
 
-                                Spacer(minLength: 0)
+                                Button {
+                                    if let single = app.savedAccounts.first {
+                                        Task { await app.switchToSavedAccount(single) }
+                                    } else {
+                                        Task { await app.loginWithFaceID() }
+                                    }
+                                } label: {
+                                    HStack(spacing: 14) {
+                                        Image(systemName: "faceid")
+                                            .font(.system(size: 24, weight: .medium))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 46, height: 46)
+                                            .background(Theme.blueSolid, in: .circle)
+                                            .symbolEffect(.pulse, options: .repeating, isActive: app.isAuthenticating)
 
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.tertiary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(app.isAuthenticating ? "Verificando Face ID…" : "Toca para entrar con Face ID")
+                                                .font(Theme.font(15, weight: .bold, relativeTo: .subheadline))
+                                                .foregroundStyle(Theme.ink)
+                                            Text("Acceso rápido y seguro sin escribir claves")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+
+                                        Spacer(minLength: 0)
+
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .padding(13)
+                                    .background(Color(red: 244 / 255, green: 246 / 255, blue: 253 / 255), in: .rect(cornerRadius: 18))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .stroke(Theme.blueSolid.opacity(0.10), lineWidth: 1)
+                                    }
+                                    .contentShape(.rect(cornerRadius: 18))
+                                }
+                                .buttonStyle(.plain)
+                                .allowsHitTesting(!app.isAuthenticating)
                             }
-                            .padding(12)
-                            .background(Theme.blueSolid.opacity(0.06), in: .rect(cornerRadius: 18))
-                            .contentShape(.rect(cornerRadius: 18))
+                            .padding(.top, 4)
                         }
-                        .buttonStyle(.plain)
-                        .allowsHitTesting(!app.isAuthenticating)
+
+                        if let error = app.loginError {
+                            ErrorBanner(message: error)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
-                    .padding(.vertical, 26)
-                    .padding(.horizontal, 20)
-                    .frame(maxWidth: .infinity)
-                    .neoSurface(cornerRadius: 28)
+                    .padding(.horizontal, 22)
+                    .padding(.top, 8)
+                    .padding(.bottom, 14)
                 }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
 
-                if let error = app.loginError {
-                    ErrorBanner(message: error)
-                        .padding(.top, 14)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
-                Spacer(minLength: 20)
-
-                // Acciones inferiores
-                VStack(spacing: 12) {
-                    if app.savedAccounts.count < 2 && !app.savedAccounts.contains(where: { $0.accountType != "person" }) {
+                // Acciones inferiores fijas (misma infraestructura de ingreso y registro Neo)
+                VStack(spacing: 10) {
+                    if !showsMultiAccountPicker {
                         PrimaryButton(
                             title: "Ingresar con Face ID",
                             systemImage: "faceid",
@@ -163,9 +191,34 @@ struct LoginView: View {
                         }
                     }
 
-                    SecondaryButton(title: "Iniciar sesión o crear cuenta", systemImage: "person.2.badge.key.fill") {
+                    Button {
                         activeSheet = .passwordLogin
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.2.badge.key.fill")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Iniciar sesión o crear cuenta")
+                                .font(Theme.font(15, weight: .bold, relativeTo: .body))
+                        }
+                        .foregroundStyle(showsMultiAccountPicker ? Color.white : Theme.blueSolid)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(
+                            showsMultiAccountPicker ? Theme.blueSolid : Color(red: 242 / 255, green: 245 / 255, blue: 254 / 255),
+                            in: Capsule()
+                        )
+                        .overlay {
+                            if !showsMultiAccountPicker {
+                                Capsule().strokeBorder(Theme.blueSolid.opacity(0.18), lineWidth: 1)
+                            }
+                        }
+                        .shadow(
+                            color: showsMultiAccountPicker ? Theme.blueSolid.opacity(0.24) : .clear,
+                            radius: 12,
+                            y: 5
+                        )
                     }
+                    .buttonStyle(.plain)
 
                     Button {
                         activeSheet = .forgetConfirmation
@@ -174,12 +227,13 @@ struct LoginView: View {
                             .font(Theme.font(13, weight: .semibold, relativeTo: .footnote))
                             .foregroundStyle(.secondary)
                             .padding(.top, 4)
+                            .padding(.bottom, 2)
                     }
                     .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 22)
+                .padding(.top, 8)
             }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 16)
             .animation(.smooth, value: app.loginError)
         }
         .sensoryFeedback(.error, trigger: app.loginError) { _, newValue in newValue != nil }
@@ -253,11 +307,17 @@ struct LoginView: View {
         }
         .task {
             await app.refreshSavedAccounts()
+            if !playLaunchIntro {
+                introFinished = true
+            }
+        }
+        .task(id: introFinished) {
+            guard introFinished else { return }
             guard !attemptedAutomatically else { return }
             attemptedAutomatically = true
             guard !app.didExplicitLogout else { return }
             guard app.savedAccounts.count < 2 else { return }
-            try? await Task.sleep(for: .milliseconds(350))
+            try? await Task.sleep(for: .milliseconds(280))
             if let single = app.savedAccounts.first {
                 await app.switchToSavedAccount(single)
             } else {

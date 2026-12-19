@@ -69,18 +69,25 @@ extension View {
 /// Raíz: decide entre onboarding, login y la app; aplica la cubierta de privacidad y el bloqueo.
 struct RootView: View {
     @Environment(AppModel.self) private var app
+    @State private var shouldPlayLaunchIntro = true
 
     var body: some View {
         ZStack {
             switch app.route {
             case .launching:
-                SplashView()
+                SplashView(showLogo: false)
             case .onboarding:
-                OnboardingFlowView()
-                    .transition(.opacity)
+                OnboardingFlowView(
+                    playLaunchIntro: shouldPlayLaunchIntro,
+                    onLaunchIntroFinished: { shouldPlayLaunchIntro = false }
+                )
+                .transition(.opacity)
             case .login:
-                LoginView()
-                    .transition(.opacity)
+                LoginView(
+                    playLaunchIntro: shouldPlayLaunchIntro,
+                    onLaunchIntroFinished: { shouldPlayLaunchIntro = false }
+                )
+                .transition(.opacity)
             case .main:
                 if let user = app.user {
                     if user.isCollector {
@@ -94,7 +101,7 @@ struct RootView: View {
                             .transition(.opacity)
                     }
                 } else {
-                    SplashView()
+                    SplashView(showLogo: true)
                         .transition(.opacity)
                 }
             }
@@ -116,11 +123,16 @@ struct RootView: View {
 }
 
 struct SplashView: View {
+    var showLogo: Bool = true
+
     var body: some View {
         ZStack {
-            BrandBackground()
-            NeoLogo(size: 34)
+            Theme.inkDeepSolid.ignoresSafeArea()
+            if showLogo {
+                NeoLogo(size: 32, color: .white)
+            }
         }
+        .preferredColorScheme(.dark)
     }
 }
 

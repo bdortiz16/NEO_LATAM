@@ -312,10 +312,11 @@ struct CollectorLoginView: View {
 struct SavedAccountsPickerCard: View {
     @Environment(AppModel.self) private var app
     let accounts: [SavedAccount]
+    var embeddedInSheet: Bool = false
     let onAddAnother: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let content = VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Cuentas en este iPhone")
                     .font(Theme.font(16, weight: .bold, relativeTo: .headline))
@@ -324,6 +325,9 @@ struct SavedAccountsPickerCard: View {
                 Label("Face ID", systemImage: "faceid")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.blueSolid)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Theme.blueSolid.opacity(0.08), in: .capsule)
             }
 
             VStack(spacing: 10) {
@@ -372,16 +376,17 @@ struct SavedAccountsPickerCard: View {
                                     .foregroundStyle(Theme.blueSolid)
                             }
                         }
-                        .padding(12)
+                        .padding(13)
                         .background(
-                            isLoadingRow ? Theme.blueSolid.opacity(0.11) : Theme.blueSolid.opacity(0.06),
-                            in: .rect(cornerRadius: 16)
+                            isLoadingRow ? Theme.blueSolid.opacity(0.11) : Color(red: 244 / 255, green: 246 / 255, blue: 253 / 255),
+                            in: .rect(cornerRadius: 18)
                         )
                         .overlay {
-                            if isLoadingRow {
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(Theme.blueSolid.opacity(0.35), lineWidth: 1.2)
-                            }
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(
+                                    isLoadingRow ? Theme.blueSolid.opacity(0.42) : Theme.blueSolid.opacity(0.08),
+                                    lineWidth: isLoadingRow ? 1.3 : 1
+                                )
                         }
                         .opacity(isOtherDisabled ? 0.55 : 1)
                     }
@@ -405,9 +410,15 @@ struct SavedAccountsPickerCard: View {
             .buttonStyle(.plain)
             .allowsHitTesting(!app.isAuthenticating)
         }
-        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neoSurface(cornerRadius: 24)
+
+        if embeddedInSheet {
+            content
+        } else {
+            content
+                .padding(18)
+                .neoSurface(cornerRadius: 24)
+        }
     }
 
     private func roleColor(_ type: String) -> Color {

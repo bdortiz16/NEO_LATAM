@@ -5,11 +5,20 @@ struct OnboardingFlowView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     var startAtPhone: Bool = false
+    var playLaunchIntro: Bool = false
+    var onLaunchIntroFinished: (() -> Void)? = nil
     var onFinished: (() -> Void)? = nil
     @State private var model: OnboardingModel
 
-    init(startAtPhone: Bool = false, onFinished: (() -> Void)? = nil) {
+    init(
+        startAtPhone: Bool = false,
+        playLaunchIntro: Bool = false,
+        onLaunchIntroFinished: (() -> Void)? = nil,
+        onFinished: (() -> Void)? = nil
+    ) {
         self.startAtPhone = startAtPhone
+        self.playLaunchIntro = playLaunchIntro
+        self.onLaunchIntroFinished = onLaunchIntroFinished
         self.onFinished = onFinished
         self._model = State(initialValue: OnboardingModel(startsAtPhone: startAtPhone))
     }
@@ -25,7 +34,11 @@ struct OnboardingFlowView: View {
                             }
                         }
                 } else {
-                    WelcomeView(model: model)
+                    WelcomeView(
+                        model: model,
+                        playLaunchIntro: playLaunchIntro,
+                        onLaunchIntroFinished: onLaunchIntroFinished
+                    )
                 }
             }
                 .navigationDestination(for: OnboardingModel.Step.self) { step in
@@ -100,105 +113,136 @@ struct OnboardingFlowView: View {
 struct WelcomeView: View {
     @Environment(AppModel.self) private var app
     let model: OnboardingModel
-    @State private var appeared = false
+    var playLaunchIntro: Bool = false
+    var onLaunchIntroFinished: (() -> Void)? = nil
     @State private var showPasswordLogin = false
 
     var body: some View {
-        ZStack {
-            BrandBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    NeoLogo(size: 28)
-                        .padding(.top, 24)
+        NeoLaunchAuthScaffold(
+            playIntro: playLaunchIntro,
+            onIntroFinished: onLaunchIntroFinished,
+            headerTitle: "Tu dinero sin fronteras",
+            headerSubtitle: "Colombia, Brasil y Perú al mejor precio.",
+            headerHeight: 178,
+            isOverlayPresented: showPasswordLogin || !model.path.isEmpty
+        ) {
+            Text("LATAM")
+                .font(Theme.font(11, weight: .bold, relativeTo: .caption2))
+                .tracking(0.8)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.14), in: .capsule)
+                .overlay {
+                    Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 0.8)
+                }
+        } sheetContent: {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ValuePropRow(
+                            systemImage: "arrow.down.left.circle.fill",
+                            tint: Theme.blueSolid,
+                            title: "Recibe en COP con Bre-B",
+                            subtitle: "Tu propia llave Bre-B al instante desde cualquier banco."
+                        )
+                        ValuePropRow(
+                            systemImage: "creditcard.circle.fill",
+                            tint: Theme.orangeSolid,
+                            title: "Tarjeta Virtual, Ahorro y Créditos",
+                            subtitle: "Paga con Apple Pay, ahorra con intereses o solicita crédito."
+                        )
+                        ValuePropRow(
+                            systemImage: "paperplane.circle.fill",
+                            tint: Theme.blueSolid,
+                            title: "Envía al instante sin 4x1000",
+                            subtitle: "Pagos Bre-B 24/7 y recaudos internacionales."
+                        )
 
-                    Text("Tu dinero entre Colombia y Brasil, \(Text("al mejor precio").foregroundStyle(Theme.coral))")
-                    .font(Theme.font(34, weight: .extrabold, relativeTo: .largeTitle))
-                    .fixedSize(horizontal: false, vertical: true)
+                        Label("Protegido con Face ID y Secure Enclave", systemImage: "lock.shield.fill")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 4)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 8)
+                    .padding(.bottom, 14)
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
 
-                    Text("Recibe en COP con Bre-B, ahorra con intereses, pide créditos y envía al instante.")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-
-                    GlassEffectContainer(spacing: 14) {
-                        VStack(spacing: 14) {
-                            ValuePropRow(
-                                systemImage: "arrow.down.left.circle.fill",
-                                title: "Recibe en COP con Bre-B",
-                                subtitle: "Tu propia llave Bre-B al instante desde cualquier banco."
-                            )
-                            ValuePropRow(
-                                systemImage: "creditcard.circle.fill",
-                                title: "Tarjeta Virtual, Ahorro y Créditos",
-                                subtitle: "Paga con Apple Pay, bloquea ahorro con intereses o solicita crédito."
-                            )
-                            ValuePropRow(
-                                systemImage: "paperplane.circle.fill",
-                                title: "Envía al instante sin 4x1000",
-                                subtitle: "Pagos Bre-B 24/7 a tus beneficiarios inscritos."
-                            )
+                VStack(spacing: 10) {
+                    PrimaryButton(title: "Crear cuenta", systemImage: "person.badge.plus") {
+                        model.path.append(.accountType)
+                    }
+                    Button {
+                        showPasswordLogin = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.crop.circle.badge.checkmark")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Ya tengo cuenta · Iniciar sesión")
+                                .font(Theme.font(15, weight: .bold, relativeTo: .body))
+                        }
+                        .foregroundStyle(Theme.blueSolid)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Color(red: 242 / 255, green: 245 / 255, blue: 254 / 255), in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(Theme.blueSolid.opacity(0.18), lineWidth: 1)
                         }
                     }
-                    .opacity(appeared ? 1 : 0)
-                    .offset(y: appeared ? 0 : 20)
+                    .buttonStyle(.plain)
 
-                    Label("Protegido con Face ID y Secure Enclave", systemImage: "lock.shield.fill")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 24)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-        }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 10) {
-                PrimaryButton(title: "Crear cuenta", systemImage: "person.badge.plus") {
-                    model.path.append(.accountType)
-                }
-                SecondaryButton(title: "Ya tengo cuenta · Iniciar sesión", systemImage: "person.crop.circle.badge.checkmark") {
-                    showPasswordLogin = true
-                }
-                if app.environment.isMock {
-                    Button("Explorar modo demo") {
-                        app.enterDemo()
+                    if app.environment.isMock {
+                        Button("Explorar modo demo") {
+                            app.enterDemo()
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.blueSolid)
+                        .padding(.top, 2)
                     }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.spruce)
-                    .padding(.top, 2)
                 }
+                .padding(.horizontal, 22)
+                .padding(.top, 8)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 8)
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showPasswordLogin) {
             AccountLoginSelectorSheet()
-        }
-        .onAppear {
-            withAnimation(.smooth(duration: 0.8).delay(0.15)) { appeared = true }
         }
     }
 }
 
 private struct ValuePropRow: View {
     let systemImage: String
+    var tint: Color = Theme.blueSolid
     let title: LocalizedStringKey
     let subtitle: LocalizedStringKey
 
     var body: some View {
         HStack(spacing: 14) {
             Image(systemName: systemImage)
-                .font(.system(size: 30))
-                .foregroundStyle(Theme.spruce)
+                .font(.system(size: 28))
+                .foregroundStyle(tint)
                 .symbolRenderingMode(.hierarchical)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline)
-                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                Text(title)
+                    .font(Theme.font(15, weight: .bold, relativeTo: .headline))
+                    .foregroundStyle(Theme.ink)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }
-        .padding(16)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .padding(14)
+        .background(Color(red: 244 / 255, green: 246 / 255, blue: 253 / 255), in: .rect(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Theme.blueSolid.opacity(0.08), lineWidth: 1)
+        }
         .accessibilityElement(children: .combine)
     }
 }
