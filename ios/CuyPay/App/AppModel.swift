@@ -51,6 +51,8 @@ final class AppModel {
     var route: Route = .launching
     var user: User?
     var isAuthenticating = false
+    /// ID de la cuenta guardada que está iniciando sesión (muestra indicador en esa fila sin apagar el resto).
+    var authenticatingAccountId: String?
     var loginError: String?
     /// Cuenta guardada cuya sesión venció y requiere confirmar contraseña para volver a activar Face ID.
     var reauthAccount: SavedAccount?
@@ -553,11 +555,13 @@ final class AppModel {
     func switchToSavedAccount(_ account: SavedAccount) async {
         guard !isAuthenticating else { return }
         isAuthenticating = true
+        authenticatingAccountId = account.id
         loginError = nil
         reauthAccount = nil
         defer {
             isBiometricPrompt = false
             isAuthenticating = false
+            authenticatingAccountId = nil
         }
 
         let reason = "Ingresa a \(account.displayName) (\(account.roleLabel))"
@@ -577,11 +581,18 @@ final class AppModel {
         }
 
         do {
-            let freshUser = try await api.activateSavedAccount(account)
+            let freshUser = try await Self.activateAccountWithTimeout(
+                api: api,
+                account: account,
+                seconds: 16
+            )
             store.reset()
             didAuthenticate(freshUser)
             await refreshSavedAccounts()
         } catch {
+            if error.isCancelledRequest {
+                return
+            }
             // Si el problema fue de red o del servidor (no 401), mostramos el error real sin culpar a la sesión.
             if !Self.isSessionExpiredError(error) {
                 loginError = error.userMessage
@@ -616,6 +627,27 @@ final class AppModel {
 
             loginError = "Tu sesión de \(account.displayName) venció. Confirma tu contraseña una vez para reactivar el ingreso con Face ID."
             reauthAccount = account
+        }
+    }
+
+    private static func activateAccountWithTimeout(
+        api: any CuyPayAPI,
+        account: SavedAccount,
+        seconds: Int
+    ) async throws -> User {
+        try await withThrowingTaskGroup(of: User.self) { group in
+            group.addTask {
+                try await api.activateSavedAccount(account)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw APIError.timeout("La conexión tardó demasiado. Inténtalo de nuevo.")
+            }
+            guard let first = try await group.next() else {
+                throw CancellationError()
+            }
+            group.cancelAll()
+            return first
         }
     }
 

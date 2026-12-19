@@ -13,7 +13,8 @@ actor APIClient: CuyPayAPI {
     private let tokens: TokenStore
     private let signer: RequestSigner
     private let decoder = JSONCoding.makeDecoder()
-    private var refreshTask: Task<Void, any Error>?
+    private var refreshTask: Task<AuthSession, any Error>?
+    private var sessionEpoch: Int = 0
     private var pendingUnregisterTask: Task<Void, Never>?
 
     init(baseURL: URL, tokens: TokenStore, deviceSigner: any DeviceSigning, session: URLSession? = nil) {
@@ -38,12 +39,19 @@ actor APIClient: CuyPayAPI {
         try await send(endpoint, allowRefresh: true)
     }
 
-    private func send<R: Decodable & Sendable>(_ endpoint: Endpoint<R>, allowRefresh: Bool) async throws -> R {
+    private func send<R: Decodable & Sendable>(
+        _ endpoint: Endpoint<R>,
+        allowRefresh: Bool,
+        timeoutOverride: TimeInterval? = nil
+    ) async throws -> R {
         if endpoint.requiresAuth, allowRefresh, await tokens.accessTokenNeedsRefresh() {
             try await refreshSession()
         }
 
         var request = try makeRequest(for: endpoint)
+        if let timeoutOverride {
+            request.timeoutInterval = timeoutOverride
+        }
 
         if endpoint.requiresAuth {
             guard let accessToken = await tokens.accessToken else { throw APIError.notAuthenticated }
@@ -87,7 +95,7 @@ actor APIClient: CuyPayAPI {
         if http.statusCode == 401, allowRefresh, endpoint.requiresAuth,
            apiError.code == .unauthorized || apiError.code == .unknown {
             try await refreshSession()
-            return try await send(endpoint, allowRefresh: false)
+            return try await send(endpoint, allowRefresh: false, timeoutOverride: timeoutOverride)
         }
 
         throw apiError
@@ -164,16 +172,33 @@ actor APIClient: CuyPayAPI {
         }
     }
 
-    // MARK: - Refresh (single-flight)
+    // MARK: - Refresh (single-flight con aislamiento por sesión)
 
-    private func refreshSession() async throws {
+    private func cancelInFlightRefresh() {
+        sessionEpoch &+= 1
+        refreshTask?.cancel()
+        refreshTask = nil
+    }
+
+    private func cancelInFlightRefreshIfMatching(epoch: Int) {
+        guard sessionEpoch == epoch else { return }
+        cancelInFlightRefresh()
+    }
+
+    @discardableResult
+    private func refreshSession() async throws -> AuthSession {
         if let refreshTask {
             return try await refreshTask.value
         }
-        let task = Task { try await self.performRefresh() }
+        let epoch = sessionEpoch
+        let task = Task { try await self.performRefresh(epoch: epoch) }
         refreshTask = task
-        defer { refreshTask = nil }
-        try await task.value
+        defer {
+            if self.sessionEpoch == epoch {
+                self.refreshTask = nil
+            }
+        }
+        return try await task.value
     }
 
     private func cancelPendingUnregisterPush() {
@@ -181,20 +206,27 @@ actor APIClient: CuyPayAPI {
         pendingUnregisterTask = nil
     }
 
-    private func storeSession(_ session: AuthSession) async throws {
+    private func storeSession(_ session: AuthSession, cancelRefresh: Bool = true) async throws {
         cancelPendingUnregisterPush()
+        if cancelRefresh {
+            cancelInFlightRefresh()
+        }
         try await tokens.store(session)
     }
 
-    private func performRefresh() async throws {
+    private func performRefresh(epoch: Int) async throws -> AuthSession {
+        guard self.sessionEpoch == epoch else { throw CancellationError() }
         guard let refreshToken = await tokens.refreshToken else {
             throw APIError.notAuthenticated
         }
         let endpoint: Endpoint<AuthSession> = try .post("/auth/refresh", body: RefreshRequest(refreshToken: refreshToken), auth: false)
         do {
-            let renewed = try await send(endpoint, allowRefresh: false)
-            try await storeSession(renewed)
+            let renewed = try await send(endpoint, allowRefresh: false, timeoutOverride: 15)
+            guard self.sessionEpoch == epoch else { throw CancellationError() }
+            try await storeSession(renewed, cancelRefresh: false)
+            return renewed
         } catch let error as APIError {
+            guard self.sessionEpoch == epoch else { throw CancellationError() }
             if case .server(let status, _, _, _) = error, status == 401 || status == 403 {
                 await tokens.clearSession()
                 throw APIError.notAuthenticated
@@ -206,8 +238,14 @@ actor APIClient: CuyPayAPI {
     // MARK: - Sesión local
 
     func storedDeviceId() async -> String? { await tokens.deviceId }
-    func clearLocalSession() async { await tokens.clearSession() }
-    func forgetDevice() async { await tokens.clearAll() }
+    func clearLocalSession() async {
+        cancelInFlightRefresh()
+        await tokens.clearSession()
+    }
+    func forgetDevice() async {
+        cancelInFlightRefresh()
+        await tokens.clearAll()
+    }
 
     // MARK: - Auth
 
@@ -300,8 +338,9 @@ actor APIClient: CuyPayAPI {
     }
 
     func logout() async throws {
+        cancelInFlightRefresh()
         do {
-            let _: EmptyResponse = try await send(.post("/auth/logout"))
+            let _: EmptyResponse = try await send(.post("/auth/logout"), allowRefresh: false, timeoutOverride: 5)
         } catch {
             await tokens.clearSession()
             throw error
@@ -689,8 +728,26 @@ actor APIClient: CuyPayAPI {
 
     func activateSavedAccount(_ account: SavedAccount) async throws -> User {
         cancelPendingUnregisterPush()
+        cancelInFlightRefresh()
         try await tokens.activateSavedAccount(account)
-        return try await me()
+        let epoch = sessionEpoch
+        do {
+            let session = try await withTaskCancellationHandler {
+                try await refreshSession()
+            } onCancel: {
+                Task { await self.cancelInFlightRefreshIfMatching(epoch: epoch) }
+            }
+            return session.user
+        } catch {
+            // Si la activación falló o se canceló por timeout sin abrir otra sesión,
+            // limpiamos el refresh token temporal activo (conservando savedAccounts intacto).
+            if self.sessionEpoch == epoch || Task.isCancelled {
+                if await tokens.refreshToken == account.refreshToken {
+                    await tokens.clearSession()
+                }
+            }
+            throw error
+        }
     }
 
     func removeSavedAccount(id: String) async {
@@ -814,14 +871,14 @@ actor APIClient: CuyPayAPI {
 
     func businessCollectorPhotoData(id: String) async -> Data? {
         if await tokens.accessTokenNeedsRefresh() {
-            try? await refreshSession()
+            _ = try? await refreshSession()
         }
         let cleanId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         let url = baseURL.appendingPathComponent("business/collectors/\(cleanId)/photo")
         let (data, status) = await fetchCollectorPhotoOnce(url: url)
         if let data { return data }
         if status == 401 {
-            try? await refreshSession()
+            _ = try? await refreshSession()
             let (retriedData, _) = await fetchCollectorPhotoOnce(url: url)
             return retriedData
         }

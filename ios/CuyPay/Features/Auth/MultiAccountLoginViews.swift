@@ -328,6 +328,8 @@ struct SavedAccountsPickerCard: View {
 
             VStack(spacing: 10) {
                 ForEach(accounts) { acc in
+                    let isLoadingRow = app.authenticatingAccountId == acc.id
+                    let isOtherDisabled = app.isAuthenticating && !isLoadingRow
                     Button {
                         Task { await app.switchToSavedAccount(acc) }
                     } label: {
@@ -352,23 +354,39 @@ struct SavedAccountsPickerCard: View {
                                         .padding(.vertical, 2)
                                         .background(roleColor(acc.accountType).opacity(0.12), in: .capsule)
                                 }
-                                Text(acc.subtitle)
+                                Text(isLoadingRow ? "Ingresando…" : acc.subtitle)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(isLoadingRow ? Theme.blueSolid : .secondary)
                                     .lineLimit(1)
                             }
 
                             Spacer(minLength: 4)
 
-                            Image(systemName: "faceid")
-                                .font(.title3)
-                                .foregroundStyle(Theme.blueSolid)
+                            if isLoadingRow {
+                                ProgressView()
+                                    .tint(Theme.blueSolid)
+                                    .controlSize(.regular)
+                            } else {
+                                Image(systemName: "faceid")
+                                    .font(.title3)
+                                    .foregroundStyle(Theme.blueSolid)
+                            }
                         }
                         .padding(12)
-                        .background(Theme.blueSolid.opacity(0.06), in: .rect(cornerRadius: 16))
+                        .background(
+                            isLoadingRow ? Theme.blueSolid.opacity(0.11) : Theme.blueSolid.opacity(0.06),
+                            in: .rect(cornerRadius: 16)
+                        )
+                        .overlay {
+                            if isLoadingRow {
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(Theme.blueSolid.opacity(0.35), lineWidth: 1.2)
+                            }
+                        }
+                        .opacity(isOtherDisabled ? 0.55 : 1)
                     }
                     .buttonStyle(.plain)
-                    .disabled(app.isAuthenticating)
+                    .allowsHitTesting(!app.isAuthenticating)
                 }
             }
 
@@ -385,6 +403,7 @@ struct SavedAccountsPickerCard: View {
                 .padding(.vertical, 10)
             }
             .buttonStyle(.plain)
+            .allowsHitTesting(!app.isAuthenticating)
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -131,7 +131,7 @@ struct LoginView: View {
                             .contentShape(.rect(cornerRadius: 18))
                         }
                         .buttonStyle(.plain)
-                        .disabled(app.isAuthenticating)
+                        .allowsHitTesting(!app.isAuthenticating)
                     }
                     .padding(.vertical, 26)
                     .padding(.horizontal, 20)
