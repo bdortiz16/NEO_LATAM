@@ -521,6 +521,13 @@ struct BusinessHomeView: View {
                 senderNameOverride: overview?.business.legalName ?? app.user?.fullName,
                 skipStoreRefresh: true
             )
+            .task(id: liveMovement.id) {
+                if case .collection(let col) = liveMovement,
+                   col.status.lowercased() == "paid",
+                   (col.payerName == nil || col.payerDocument == nil || col.endToEndId == nil) {
+                    await loadAll()
+                }
+            }
         }
     }
 

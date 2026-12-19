@@ -185,8 +185,9 @@ struct CuyPayVoucherCard: View {
     nonisolated static func formatDepositorDocument(_ raw: String, isBrazil: Bool) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isBrazil else { return trimmed }
+        let onlyNumericOrSep = trimmed.allSatisfy { $0.isNumber || $0 == "." || $0 == "-" || $0 == "/" || $0.isWhitespace }
+        guard onlyNumericOrSep else { return trimmed }
         let digits = trimmed.filter(\.isNumber)
-        guard digits.count == trimmed.count else { return trimmed }
         if digits.count == 11 {
             let p1 = digits.prefix(3)
             let p2 = digits.dropFirst(3).prefix(3)
@@ -446,11 +447,23 @@ struct CuyPayVoucherCard: View {
                 if let doc = depositorDocumentFormatted {
                     subtleLine
                     voucherRow(
-                        label: "Documento",
+                        label: isPixBrazilDeposit ? "CPF / CNPJ" : "Documento",
                         primary: doc,
                         secondary: nil,
                         monospaced: true
                     )
+                } else if isPixBrazilDeposit && transaction.status == .completed && !isExporting {
+                    subtleLine
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text("CPF / CNPJ")
+                            .font(Theme.fixedFont(12.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.62))
+                        Spacer(minLength: 8)
+                        Text("Pendiente del proveedor PIX")
+                            .font(Theme.fixedFont(12.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.45))
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
 
                 if let paymentId = depositorPaymentId {
