@@ -27,18 +27,18 @@ jobs:
       BUCKET: ${{ secrets.AWS_DEPLOY_BUCKET }}
       DIAG_PUBLIC_KEY: |
         -----BEGIN PUBLIC KEY-----
-        MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAwIiHqLIBrwL3GSZpTvP4
-        D211Q25PoZXCgSqnGX2ytSNDSUeNIXspBDNxpOiOn+pdeRZ3j2PeCSYDQxcy7jyt
-        TFlzAaqxYREinMTfHalmpY8sBmhj66SrsBqDVQuPJvppyv7BTogRs9ObmqecVtCm
-        puFUfKWgSucc3IoniVxPs8gLEDfxLKiRPb2GUYNWenPO187eZYso8euBoWsEE2WL
-        KnxgH4tF9/NM/VRjOmDRQayrALR49n+5qS7p5KCGuJpaS+yDGjg0QK/4C/+0AKpq
-        IJYCcy+O9nfWKr7GhtVkVsGVtA+M2Mzs9tJYUfUM+YueXqoUWiH+6tKvBzdtRqhk
-        /F9pwJ7OpwrVdnPecsRRIyznCzZdleakDWqtXe11gbjWMOPerH5na+u5sVudWdvL
-        jX71ENFsu3ma9mpBLq/FT84HusQpbzJl4dCMIxmk7gbEuXGwJHbJSo2SCcy4YkLb
-        j4/XB7i5QDxieA3xq9hLKVXCKEAU/y8ZvxULazf1VlIO9u+Yvqvrr6CNbC7aQuJ0
-        zWqXspCL672y+Epr3NyYn6GrudYvaM42St6oPrEDTlDjpzXXdKNKB+Apn+WJdasI
-        fFwItfMjPeCNG52blV6CnydtnpdmBwOV2N+nVuGk0iL/QAGSPTgkqIieMbOcp9wa
-        bsPnWIlhpzBxZipQdADsRVkCAwEAAQ==
+        MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEArVKSM9Z0Vx+YYaKdm7LG
+        LJHWaG20+4XWASZZdhpRKn3ImeZafczpJw9q3VEKgpyDNOxHrUJJKKcYu/xCR1tm
+        axZ2lFMIcY4iES92GDZMDDtpCbksNRcc2z4PUN+GPp4U/BRO6L/X9e/QVaHr8Bbg
+        XVzNI6m5gXZERwB7l/LBTs5UYee83LU6ff2DFyh4WDllPSwWE7ZJ6OB60meGSLqC
+        crKxQZ2uI5so43kh6ZKLy+wTBDjIRF386wODCebZbd+AYt6Dqb/IJask7CyA2ShF
+        QD5IFPQfdRs0J2P2yRhZWcQT1Qly+j51wsd0hf+DTr5qgGIRH4OKdWA8rVqOJ616
+        bSAt2zCqoeH3+xUjpkduM6zllvQC12P25V9wxK1313EcvtwlnzCf7s/nSxApYiTI
+        asG7Bynb5QGcKn94izqxSl8wj2vG1e+xVHDw6NkmDf0lK3NdUKYMz5kARryyAEmw
+        K7/AjQv5eKTQPql6/nqMip6lB902A7MHTvA6MvFyhAtyu1h4U/vV6Dmr39tVAvVw
+        LZYaU+fSn3ISS3mfZFnNw2PKRygUDshtAnSBIKNrsh4RU1WulSDb5n2ct/U328mT
+        JSDSQPX5MROUZXxsSxgKK+mMSRq/hx0LcbFL2uH06oD38pA6+aT/ywgqMyEeNd1w
+        leX2XX1+96zydGmW0vON92MCAwEAAQ==
         -----END PUBLIC KEY-----
     steps:
       - name: Enmascarar identificadores de AWS en los logs
@@ -67,6 +67,7 @@ jobs:
           OUT=/tmp/cuypay-diag.txt
           {
             echo "== date"; date -u
+            echo "== ec2_ipv4"; curl -fsS --max-time 5 https://checkip.amazonaws.com || true
             echo "== docker ps"; docker ps -a --format '{{.Names}} | {{.Image}} | {{.Status}}'
             echo "== inspect"; docker inspect cuypay-backend --format 'RestartCount={{.RestartCount}} OOMKilled={{.State.OOMKilled}} StartedAt={{.State.StartedAt}} ExitCode={{.State.ExitCode}} MemLimit={{.HostConfig.Memory}} RestartPolicy={{.HostConfig.RestartPolicy.Name}} Ports={{json .HostConfig.PortBindings}}'
             echo "== container code check"
