@@ -5,12 +5,21 @@ import UIKit
 struct TransactionDetailSheet: View {
     let transaction: WalletTransaction
     let pocket: Currency
+    var senderNameOverride: String? = nil
+    var skipStoreRefresh: Bool = false
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var copiedRef = false
 
     private var liveTransaction: WalletTransaction {
-        app.store.transactions.first(where: { $0.id == transaction.id }) ?? transaction
+        if skipStoreRefresh { return transaction }
+        return app.store.transactions.first(where: { $0.id == transaction.id }) ?? transaction
+    }
+
+    private var resolvedSenderName: String? {
+        let override = senderNameOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let override, !override.isEmpty { return override }
+        return app.user?.fullName
     }
 
     var body: some View {
@@ -23,7 +32,7 @@ struct TransactionDetailSheet: View {
                         CuyPayVoucherCard(
                             transaction: liveTransaction,
                             pocket: pocket,
-                            senderName: app.user?.fullName,
+                            senderName: resolvedSenderName,
                             copiedReference: copiedRef,
                             onCopyReference: copyReference
                         )
@@ -34,7 +43,7 @@ struct TransactionDetailSheet: View {
                                 VoucherSharePresenter.shareTransactionVoucher(
                                     liveTransaction,
                                     pocket: pocket,
-                                    senderName: app.user?.fullName
+                                    senderName: resolvedSenderName
                                 )
                             } label: {
                                 HStack(spacing: 8) {
@@ -69,6 +78,7 @@ struct TransactionDetailSheet: View {
                 }
             }
             .task(id: transaction.id) {
+                guard !skipStoreRefresh else { return }
                 let current = liveTransaction
                 if current.type == .deposit,
                    current.direction == .in,

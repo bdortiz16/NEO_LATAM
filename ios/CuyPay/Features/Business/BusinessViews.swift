@@ -319,6 +319,7 @@ struct BusinessHomeView: View {
     @State private var isLaunchingBusinessSumsub = false
     @State private var businessQuestionnaireDone = false
     @State private var showVerificationSheet = false
+    @State private var selectedMovement: BusinessMovementItem?
 
     private enum BusinessMovementItem: Identifiable {
         case collection(CollectorCollectionItem)
@@ -511,6 +512,15 @@ struct BusinessHomeView: View {
             )
             .presentationDetents([.large])
             .presentationDragIndicator(.hidden)
+        }
+        .sheet(item: $selectedMovement) { movement in
+            let liveMovement = allMovements.first(where: { $0.id == movement.id }) ?? movement
+            TransactionDetailSheet(
+                transaction: walletTransaction(for: liveMovement),
+                pocket: .cop,
+                senderNameOverride: overview?.business.legalName ?? app.user?.fullName,
+                skipStoreRefresh: true
+            )
         }
     }
 
@@ -1514,67 +1524,181 @@ struct BusinessHomeView: View {
             ? (isOutgoing ? "Envío Bre-B" : "Pago Bre-B")
             : pay.payerName
 
-        let content = HStack(alignment: .top, spacing: 12) {
-            Image(systemName: iconName)
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(accent)
-                .frame(width: 40, height: 40)
-                .background(accent.opacity(0.12), in: Circle())
+        let content = Button {
+            selectedMovement = .payment(pay)
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: iconName)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(accent)
+                    .frame(width: 40, height: 40)
+                    .background(accent.opacity(0.12), in: Circle())
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(1)
-                        if let doc = pay.payerDocument?.trimmingCharacters(in: .whitespacesAndNewlines), !doc.isEmpty {
-                            Text("Doc: \(doc)")
-                                .font(.caption2.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.ink.opacity(0.75))
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Theme.ink)
                                 .lineLimit(1)
+                            if let doc = pay.payerDocument?.trimmingCharacters(in: .whitespacesAndNewlines), !doc.isEmpty {
+                                Text("Doc: \(doc)")
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.ink.opacity(0.75))
+                                    .lineLimit(1)
+                            }
+                            if let subtitle = pay.subtitle, !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(subtitle)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Text(pay.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
-                        if let subtitle = pay.subtitle, !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(subtitle)
-                                .font(.caption2.weight(.medium))
+                        Spacer(minLength: 6)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Text("\(isOutgoing ? "-" : "+") \(formatCop(pay.amountInt64))")
+                                    .font(.subheadline.weight(.heavy))
+                                    .foregroundStyle(isFailed ? .red : (isOutgoing ? Theme.ink : Theme.spruce))
+                                    .monospacedDigit()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Text(paymentTypeLabel(pay.type, outgoing: isOutgoing))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        pill(text: paymentStatusLabel(pay.status), color: paymentStatusColor(pay.status))
+                        if pay.flagged == true {
+                            pill(text: "En revisión", color: .orange)
+                        }
+                        if let e2e = pay.endToEndId?.trimmingCharacters(in: .whitespacesAndNewlines), !e2e.isEmpty {
+                            Text("ID: \(e2e)")
+                                .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
+                        } else if let ref = pay.providerRef, !ref.isEmpty {
+                            Text("Ref: \(ref)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                        Text(pay.createdAt.formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 6)
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(isOutgoing ? "-" : "+") \(formatCop(pay.amountInt64))")
-                            .font(.subheadline.weight(.heavy))
-                            .foregroundStyle(isFailed ? .red : (isOutgoing ? Theme.ink : Theme.spruce))
-                            .monospacedDigit()
-                        Text(paymentTypeLabel(pay.type, outgoing: isOutgoing))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
                     }
                 }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
 
-                HStack(spacing: 8) {
-                    pill(text: paymentStatusLabel(pay.status), color: paymentStatusColor(pay.status))
-                    if pay.flagged == true {
-                        pill(text: "En revisión", color: .orange)
+        if framed {
+            content
+                .padding(14)
+                .neoSurface(cornerRadius: 22)
+        } else {
+            content.padding(.vertical, 6)
+        }
+    }
+
+    @ViewBuilder
+    private func collectionRow(_ col: CollectorCollectionItem, framed: Bool = true) -> some View {
+        let content = VStack(alignment: .leading, spacing: 8) {
+            Button {
+                selectedMovement = .collection(col)
+            } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "arrow.down.left")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(col.status == "paid" ? Theme.spruce : Theme.blueSolid)
+                        .frame(width: 40, height: 40)
+                        .background((col.status == "paid" ? Theme.spruce : Theme.blueSolid).opacity(0.12), in: Circle())
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(flag(col.country)) \(col.collectorName)")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(1)
+                                if let payer = col.payerName, !payer.isEmpty {
+                                    let formattedDoc = col.payerDocument
+                                        .map { CuyPayVoucherCard.formatDepositorDocument($0, isBrazil: col.country == "BR") }
+                                    Text(formattedDoc.map { "Depositado por: \(payer) · Doc: \($0)" } ?? "Depositado por: \(payer)")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                } else if let rawDoc = col.payerDocument, !rawDoc.isEmpty {
+                                    Text("Doc: \(CuyPayVoucherCard.formatDepositorDocument(rawDoc, isBrazil: col.country == "BR"))")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Text(col.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 6)
+                            VStack(alignment: .trailing, spacing: 2) {
+                                HStack(spacing: 4) {
+                                    Text("+ \(formatCop(col.copAmountMinor))")
+                                        .font(.subheadline.weight(.heavy))
+                                        .foregroundStyle(col.status == "paid" ? Theme.spruce : Theme.ink)
+                                        .monospacedDigit()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                Text("\(formatOriginal(col.originalAmountMinor, col.originalCurrency)) · Tasa \(String(format: "%.2f", col.appliedRate))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            pill(text: statusLabel(col.status), color: statusColor(col.status))
+                            if let ref = col.endToEndId ?? col.depositSn {
+                                Text("ID: \(ref)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 0)
+                        }
+
+                        if let reason = col.failureReason, !reason.isEmpty {
+                            Text("Motivo: \(reason)")
+                                .font(.caption2)
+                                .foregroundStyle(.red)
+                        }
                     }
-                    if let e2e = pay.endToEndId?.trimmingCharacters(in: .whitespacesAndNewlines), !e2e.isEmpty {
-                        Text("ID: \(e2e)")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    } else if let ref = pay.providerRef, !ref.isEmpty {
-                        Text("Ref: \(ref)")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if col.status == "pending_settlement" {
+                HStack {
+                    Spacer()
+                    Button("Reintentar") {
+                        Task { await retryCollection(col.id) }
                     }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.orange, in: .capsule)
                 }
             }
         }
@@ -1589,88 +1713,103 @@ struct BusinessHomeView: View {
         }
     }
 
-    @ViewBuilder
-    private func collectionRow(_ col: CollectorCollectionItem, framed: Bool = true) -> some View {
-        let content = HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "arrow.down.left")
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(col.status == "paid" ? Theme.spruce : Theme.blueSolid)
-                .frame(width: 40, height: 40)
-                .background((col.status == "paid" ? Theme.spruce : Theme.blueSolid).opacity(0.12), in: Circle())
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(flag(col.country)) \(col.collectorName)")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(1)
-                        if let payer = col.payerName, !payer.isEmpty {
-                            let formattedDoc = col.payerDocument
-                                .map { CuyPayVoucherCard.formatDepositorDocument($0, isBrazil: col.country == "BR") }
-                            Text(formattedDoc.map { "Depositado por: \(payer) · Doc: \($0)" } ?? "Depositado por: \(payer)")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        } else if let rawDoc = col.payerDocument, !rawDoc.isEmpty {
-                            Text("Doc: \(CuyPayVoucherCard.formatDepositorDocument(rawDoc, isBrazil: col.country == "BR"))")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Text(col.createdAt.formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 6)
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("+ \(formatCop(col.copAmountMinor))")
-                            .font(.subheadline.weight(.heavy))
-                            .foregroundStyle(col.status == "paid" ? Theme.spruce : Theme.ink)
-                            .monospacedDigit()
-                        Text("\(formatOriginal(col.originalAmountMinor, col.originalCurrency)) · Tasa \(String(format: "%.2f", col.appliedRate))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    pill(text: statusLabel(col.status), color: statusColor(col.status))
-                    if let ref = col.endToEndId ?? col.depositSn {
-                        Text("ID: \(ref)")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 0)
-                    if col.status == "pending_settlement" {
-                        Button("Reintentar") {
-                            Task { await retryCollection(col.id) }
-                        }
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.orange, in: .capsule)
-                    }
-                }
-
-                if let reason = col.failureReason, !reason.isEmpty {
-                    Text("Motivo: \(reason)")
-                        .font(.caption2)
-                        .foregroundStyle(.red)
-                }
+    /// Convierte cualquier movimiento de Neo Empresas (recaudo LATAM o pago/envío Bre-B)
+    /// en `WalletTransaction` para desplegar el comprobante oficial Neo con exportación PNG.
+    private func walletTransaction(for movement: BusinessMovementItem) -> WalletTransaction {
+        switch movement {
+        case .collection(let col):
+            let mappedStatus: TransactionStatus = switch col.status.lowercased() {
+            case "paid", "completed", "settled": .completed
+            case "failed", "canceled", "expired", "rejected": .failed
+            case "reversed": .reversed
+            default: .pending
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+            let fromCurrency = Currency(rawValue: col.originalCurrency.uppercased())
+            let conversion: ConversionDetail? = if let fromCurrency, col.originalAmountMinor > 0, col.appliedRate > 0 {
+                ConversionDetail(
+                    fromCurrency: fromCurrency,
+                    fromAmountMinor: col.originalAmountMinor,
+                    toCurrency: .cop,
+                    toAmountMinor: col.copAmountMinor,
+                    rate: Decimal(string: String(format: "%.6f", col.appliedRate)) ?? Decimal(col.appliedRate)
+                )
+            } else {
+                nil
+            }
+            let originalFormatted = formatOriginal(col.originalAmountMinor, col.originalCurrency)
+            let subtitle: String = {
+                if col.originalCurrency.uppercased() == "BRL" {
+                    return "PIX · \(originalFormatted)"
+                }
+                if col.originalCurrency.uppercased() == "PEN" {
+                    return col.appliedRate > 0
+                        ? "Perú · \(originalFormatted) · Tasa \(String(format: "%.2f", col.appliedRate))"
+                        : "Perú · \(originalFormatted)"
+                }
+                return originalFormatted
+            }()
+            let providerRef: String = {
+                let p = col.provider.lowercased()
+                if p == "ia2pay" { return "ia2pay:\(col.providerRequestId)" }
+                if p == "culqi" { return "culqi:\(col.providerRequestId)" }
+                return "foxbit_col:\(col.id)"
+            }()
+            return WalletTransaction(
+                id: col.companyTransactionId ?? col.id,
+                type: .deposit,
+                direction: .in,
+                currency: .cop,
+                amountMinor: col.copAmountMinor,
+                feeMinor: col.feeMinor,
+                status: mappedStatus,
+                title: "Recaudo · \(col.collectorName)",
+                subtitle: subtitle,
+                conversion: conversion,
+                createdAt: col.paidAt ?? col.createdAt,
+                description: nil,
+                failureReason: col.rejectionReason ?? col.failureReason,
+                providerRef: providerRef,
+                payerName: col.payerName,
+                payerDocument: col.payerDocument,
+                payerBankIspb: col.payerBankIspb,
+                endToEndId: col.endToEndId ?? col.depositSn
+            )
 
-        if framed {
-            content
-                .padding(14)
-                .neoSurface(cornerRadius: 22)
-        } else {
-            content.padding(.vertical, 6)
+        case .payment(let pay):
+            let isOutgoing = pay.direction == "out"
+            let mappedType: TransactionType = {
+                if isOutgoing { return .transfer }
+                if pay.type == "conversion" { return .conversion }
+                return .deposit
+            }()
+            let mappedStatus: TransactionStatus = switch pay.status.lowercased() {
+            case "completed", "settled", "paid", "approved": .completed
+            case "failed", "rejected", "canceled": .failed
+            case "reversed": .reversed
+            default: .pending
+            }
+            let cleanTitle = pay.payerName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = cleanTitle.isEmpty ? (isOutgoing ? "Envío Bre-B" : "Depósito Bre-B") : cleanTitle
+            return WalletTransaction(
+                id: pay.id,
+                type: mappedType,
+                direction: isOutgoing ? .out : .in,
+                currency: Currency(rawValue: pay.currency.uppercased()) ?? .cop,
+                amountMinor: pay.amountInt64,
+                feeMinor: 0,
+                status: mappedStatus,
+                title: title,
+                subtitle: pay.subtitle,
+                conversion: nil,
+                createdAt: pay.createdAt,
+                description: nil,
+                failureReason: nil,
+                providerRef: pay.providerRef,
+                payerName: isOutgoing ? nil : (cleanTitle.isEmpty ? nil : cleanTitle),
+                payerDocument: pay.payerDocument,
+                payerBankIspb: pay.payerBankIspb,
+                endToEndId: pay.endToEndId ?? pay.providerRef
+            )
         }
     }
 

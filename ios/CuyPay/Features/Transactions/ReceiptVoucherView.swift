@@ -156,7 +156,7 @@ struct CuyPayVoucherCard: View {
     }
 
     private var depositorDocumentFormatted: String? {
-        guard isExternalDeposit else { return nil }
+        guard isExternalDeposit || transaction.type == .transfer else { return nil }
         let raw = transaction.payerDocument?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? parsedDescriptionMeta.payerDocument
         guard let doc = raw, !doc.isEmpty else { return nil }
@@ -164,7 +164,7 @@ struct CuyPayVoucherCard: View {
     }
 
     private var depositorPaymentId: String? {
-        guard isExternalDeposit else { return nil }
+        guard isExternalDeposit || transaction.type == .transfer else { return nil }
         if let direct = transaction.endToEndId?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
             return direct
         }

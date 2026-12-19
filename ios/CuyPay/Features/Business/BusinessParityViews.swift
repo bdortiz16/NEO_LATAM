@@ -16,6 +16,7 @@ struct BusinessDispersionsTabView: View {
     @State private var isSending = false
     @State private var errorMessage: String?
     @State private var successMessage: String?
+    @State private var selectedDispersion: BusinessDispersionItem?
     /// Idempotency key estable por intento: se conserva ante reintentos/dobles toques y se regenera
     /// tras un envío exitoso o si el usuario cambia los datos del formulario.
     @State private var attemptIdempotencyKey = "ios_disp_\(UUID().uuidString)"
@@ -123,27 +124,37 @@ struct BusinessDispersionsTabView: View {
                                     .foregroundStyle(.secondary)
                             } else {
                                 ForEach(items) { item in
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.destinationHolderName)
-                                                .font(.subheadline.weight(.bold))
-                                                .foregroundStyle(Theme.ink)
-                                            Text("\(item.destinationAccount) · \(item.createdAt.formatted(date: .abbreviated, time: .shortened))")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        VStack(alignment: .trailing, spacing: 2) {
-                                            Text(String(format: "$ %.2f COP", Double(item.amountMinor) / 100.0))
-                                                .font(.subheadline.weight(.bold))
-                                                .foregroundStyle(Theme.ink)
-                                            Text(item.status.uppercased())
+                                    Button {
+                                        selectedDispersion = item
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(item.destinationHolderName)
+                                                    .font(.subheadline.weight(.bold))
+                                                    .foregroundStyle(Theme.ink)
+                                                Text("\(item.destinationAccount) · \(item.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            VStack(alignment: .trailing, spacing: 2) {
+                                                Text(String(format: "$ %.2f COP", Double(item.amountMinor) / 100.0))
+                                                    .font(.subheadline.weight(.bold))
+                                                    .foregroundStyle(Theme.ink)
+                                                    .monospacedDigit()
+                                                Text(item.status.uppercased())
+                                                    .font(.caption2.weight(.bold))
+                                                    .foregroundStyle(item.status == "completed" ? Theme.spruce : (item.status == "failed" ? .red : .orange))
+                                            }
+                                            Image(systemName: "chevron.right")
                                                 .font(.caption2.weight(.bold))
-                                                .foregroundStyle(item.status == "completed" ? Theme.spruce : (item.status == "failed" ? .red : .orange))
+                                                .foregroundStyle(.tertiary)
                                         }
+                                        .padding(12)
+                                        .background(Color.white.opacity(0.75), in: .rect(cornerRadius: 14))
+                                        .contentShape(.rect(cornerRadius: 14))
                                     }
-                                    .padding(12)
-                                    .background(Color.white.opacity(0.75), in: .rect(cornerRadius: 14))
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -160,6 +171,43 @@ struct BusinessDispersionsTabView: View {
             .onChange(of: formFingerprint) { _, _ in
                 attemptIdempotencyKey = "ios_disp_\(UUID().uuidString)"
             }
+            .sheet(item: $selectedDispersion) { item in
+                TransactionDetailSheet(
+                    transaction: walletTransaction(for: item),
+                    pocket: .cop,
+                    senderNameOverride: app.user?.fullName,
+                    skipStoreRefresh: true
+                )
+            }
+    }
+
+    private func walletTransaction(for item: BusinessDispersionItem) -> WalletTransaction {
+        let mappedStatus: TransactionStatus = switch item.status.lowercased() {
+        case "completed", "settled", "paid": .completed
+        case "failed", "rejected", "canceled": .failed
+        case "reversed": .reversed
+        default: .pending
+        }
+        return WalletTransaction(
+            id: item.transactionId ?? item.id,
+            type: .transfer,
+            direction: .out,
+            currency: Currency(rawValue: item.currency.uppercased()) ?? .cop,
+            amountMinor: item.amountMinor,
+            feeMinor: 0,
+            status: mappedStatus,
+            title: item.destinationHolderName,
+            subtitle: item.destinationAccount,
+            conversion: nil,
+            createdAt: item.createdAt,
+            description: item.reference.isEmpty ? nil : item.reference,
+            failureReason: item.failureReason,
+            providerRef: item.providerReference,
+            payerName: nil,
+            payerDocument: nil,
+            payerBankIspb: nil,
+            endToEndId: item.providerReference
+        )
     }
 
     private func load() async {
