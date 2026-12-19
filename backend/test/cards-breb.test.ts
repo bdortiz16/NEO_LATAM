@@ -192,8 +192,8 @@ describe('Card & Bre-B lifecycle endpoints', () => {
     });
     const me1 = (await legacy1.call('GET', '/v1/me')).body;
     const me2 = (await legacy2.call('GET', '/v1/me')).body;
-    expect(me1.email).toMatch(/@pendiente\.cuypay\.com$/);
-    expect(me2.email).toMatch(/@pendiente\.cuypay\.com$/);
+    expect(me1.email).toMatch(/@pendiente\.neolatam\.com$/);
+    expect(me2.email).toMatch(/@pendiente\.neolatam\.com$/);
     expect(me1.email).not.toBe(me2.email);
 
     const u1 = (await env.container.deps.repos.users.byId(legacy1.session.userId))!;
