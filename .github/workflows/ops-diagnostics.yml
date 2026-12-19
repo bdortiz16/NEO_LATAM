@@ -72,9 +72,20 @@ jobs:
             docker exec cuypay-backend node -e '
               const crypto = require("node:crypto");
               const fs = require("node:fs");
-              const key = (process.env.IA2PAY_API_KEY || "").trim();
-              const secret = (process.env.IA2PAY_API_SECRET || "").trim();
-              const base = (process.env.IA2PAY_BASE_URL || "https://api.ia2pay.net").replace(/[/]+$/, "");
+              const envFile = process.env.RUNTIME_ENV_FILE || "/app/.env.runtime";
+              const fileEnv = {};
+              if (fs.existsSync(envFile)) {
+                for (const line of fs.readFileSync(envFile, "utf8").split(/\r?\n/)) {
+                  const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+                  if (!m) continue;
+                  let v = m[2].trim();
+                  if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) v = v.slice(1, -1);
+                  fileEnv[m[1]] = v;
+                }
+              }
+              const key = (fileEnv.IA2PAY_API_KEY || process.env.IA2PAY_API_KEY || "").trim();
+              const secret = (fileEnv.IA2PAY_API_SECRET || process.env.IA2PAY_API_SECRET || "").trim();
+              const base = (fileEnv.IA2PAY_BASE_URL || process.env.IA2PAY_BASE_URL || "https://api.ia2pay.net").replace(/[/]+$/, "");
               async function call(path, query, signQuery) {
                 const ts = String(Date.now());
                 const signTarget = signQuery && query ? (path + "?" + query) : path;
@@ -84,51 +95,36 @@ jobs:
                 return { status: r.status, text: await r.text() };
               }
               (async () => {
-                console.log("HAS_IA2PAY:", Boolean(key && secret), "BASE:", base, "STORE_PATH:", process.env.STORE_PATH);
-                const list = await call("/v2/crypto_api/orders", "page=1&limit=10", false);
+                console.log("HAS_IA2PAY:", Boolean(key && secret), "BASE:", base);
+                const list = await call("/v2/crypto_api/orders", "page=1&limit=5", false);
                 console.log("LIST_STATUS_NOQ:", list.status);
-                console.log("LIST_BODY_NOQ:", list.text.slice(0, 12000));
+                console.log("LIST_BODY_NOQ:", list.text.slice(0, 14000));
                 if (list.status !== 200) {
-                  const listQ = await call("/v2/crypto_api/orders", "page=1&limit=10", true);
+                  const listQ = await call("/v2/crypto_api/orders", "page=1&limit=5", true);
                   console.log("LIST_STATUS_WITHQ:", listQ.status);
-                  console.log("LIST_BODY_WITHQ:", listQ.text.slice(0, 6000));
+                  console.log("LIST_BODY_WITHQ:", listQ.text.slice(0, 8000));
                 }
                 const storePath = process.env.STORE_PATH || "/tmp/cuypay_store.json";
                 const orderIdsToFetch = new Set();
                 if (fs.existsSync(storePath)) {
                   const st = JSON.parse(fs.readFileSync(storePath, "utf8"));
-                  console.log("COLLECTOR_STATE_KEYS:", Object.keys(st.collectorState || {}));
                   const rawCols = (st.collectorState && st.collectorState.collections) || [];
                   const colsArr = Array.isArray(rawCols) ? rawCols.map(x => Array.isArray(x) ? x[1] : x) : Object.values(rawCols);
-                  const lastCols = colsArr.slice(-5);
-                  console.log("STORE_COLLECTIONS:", JSON.stringify(lastCols, null, 2).slice(0, 10000));
-                  for (const c of lastCols) {
-                    if (c && c.provider === "ia2pay" && c.providerOrderId) orderIdsToFetch.add(c.providerOrderId);
-                    else if (c && c.depositSn && String(c.provider || "").includes("ia2")) orderIdsToFetch.add(c.depositSn);
+                  for (const c of colsArr.slice(-3)) {
+                    if (c && c.provider === "ia2pay" && c.providerRequestId) orderIdsToFetch.add(String(c.providerRequestId));
                   }
-                  const txnIds = new Set(lastCols.map(c => c && c.companyTransactionId).filter(Boolean));
-                  const txns = (st.txns || []).map(x => Array.isArray(x) ? x[1] : x).filter(t => t && txnIds.has(t.id));
-                  console.log("MATCHING_TXNS:", JSON.stringify(txns, null, 2).slice(0, 6000));
-                  const pixOrders = (st.pixOrders || []).slice(-3).map(x => Array.isArray(x) ? x[1] : x);
-                  console.log("STORE_PIX_ORDERS:", JSON.stringify(pixOrders, null, 2).slice(0, 6000));
-                } else {
-                  console.log("STORE_NOT_FOUND:", storePath);
+                  const pixOrders = (st.pixOrders || []).slice(-2).map(x => Array.isArray(x) ? x[1] : x);
+                  for (const p of pixOrders) {
+                    if (p && p.provider === "ia2pay" && p.providerOrderId) orderIdsToFetch.add(String(p.providerOrderId));
+                  }
                 }
-                try {
-                  const j = JSON.parse(list.text);
-                  const arr = (j.data && j.data.orders) || j.orders || [];
-                  for (const o of arr.slice(0, 3)) {
-                    if (o && o.order_id) orderIdsToFetch.add(String(o.order_id));
-                  }
-                } catch {}
-                for (const oid of Array.from(orderIdsToFetch).slice(0, 4)) {
+                for (const oid of Array.from(orderIdsToFetch).slice(0, 3)) {
                   const one = await call("/v2/crypto_api/orders/" + encodeURIComponent(oid), "", false);
                   console.log("ONE_ID:", oid, "ONE_STATUS:", one.status);
-                  console.log("ONE_BODY:", one.text.slice(0, 6000));
+                  console.log("ONE_BODY:", one.text.slice(0, 8000));
                 }
               })().catch(e => console.error("PROBE_ERR:", e.message));
             '
-            echo "== logs"; docker logs --since ${SINCE_SAFE} cuypay-backend 2>&1 | grep -iE 'ia2pay|payer|collection|poller|reconcil' | tail -n 200
           } > \$OUT 2>&1
           gzip -f \$OUT
           curl -fsS -X PUT -T \$OUT.gz '${PUT_URL}'
