@@ -481,9 +481,18 @@ describe('Auditoría Backend · Persistencia, Batch Ia2Pay, Recaudadores, Culqi 
       const personWallet = await env.container.services.ledger.wallet(person.session.userId, 'COP');
       expect(personWallet.availableMinor).toBe(BigInt(pOrder.quotedCopMinor));
 
-      // Empresa acreditada en bolsillo Recaudo LATAM
+      // Empresa acreditada en bolsillo Recaudo LATAM (y el recaudador nunca vio COP ni tasa)
+      expect(cOrder.copAmountMinor).toBe(0);
+      expect(cOrder.appliedRate).toBe(0);
+      const bizColsRes = await env.app.inject({
+        method: 'GET',
+        url: '/v1/business/collections',
+        headers: { authorization: `Bearer ${biz.token}` },
+      });
+      const bizCol = (bizColsRes.json().collections as Array<{ id: string; copAmountMinor: number }>).find((c) => c.id === cOrder.id)!;
+      expect(bizCol.copAmountMinor).toBeGreaterThan(0);
       const bizWallet = await env.container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
-      expect(bizWallet.availableMinor).toBe(BigInt(cOrder.copAmountMinor));
+      expect(bizWallet.availableMinor).toBe(BigInt(bizCol.copAmountMinor));
     } finally {
       await env.close();
     }
@@ -1033,13 +1042,23 @@ describe('Auditoría Backend · Persistencia, Batch Ia2Pay, Recaudadores, Culqi 
       expect(colRes.statusCode).toBe(200);
       const col = colRes.json();
 
+      expect(col.copAmountMinor).toBe(0);
+      expect(col.appliedRate).toBe(0);
+
       ia2.markOrderPaid(col.providerRequestId, {
         payers: [],
         transactionHash: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       });
       await runReconcileCycle(env.container);
+      const bizCols1 = await env.app.inject({
+        method: 'GET',
+        url: '/v1/business/collections',
+        headers: { authorization: `Bearer ${biz.token}` },
+      });
+      const bizCol = (bizCols1.json().collections as Array<{ id: string; copAmountMinor: number }>).find((c) => c.id === col.id)!;
+      expect(bizCol.copAmountMinor).toBeGreaterThan(0);
       const bizBal1 = await env.container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
-      expect(bizBal1.availableMinor).toBe(BigInt(col.copAmountMinor));
+      expect(bizBal1.availableMinor).toBe(BigInt(bizCol.copAmountMinor));
 
       ia2.markOrderPaid(col.providerRequestId, {
         payers: [
@@ -1055,7 +1074,7 @@ describe('Auditoría Backend · Persistencia, Batch Ia2Pay, Recaudadores, Culqi 
       });
       await runReconcileCycle(env.container);
       const bizBal2 = await env.container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
-      expect(bizBal2.availableMinor).toBe(BigInt(col.copAmountMinor));
+      expect(bizBal2.availableMinor).toBe(BigInt(bizCol.copAmountMinor));
 
       const bizTxns = await env.container.deps.repos.transactions.listByUser(biz.user.id, { limit: 50 });
       const colTxn = bizTxns.find((t) => t.providerRef === `ia2pay_col:${col.id}`);

@@ -321,7 +321,19 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     expect(col.status).toBe('pending');
     expect(col.copyPaste).toContain('BR.GOV.BCB.PIX');
     expect(col.remainingSeconds).toBeGreaterThan(3500);
-    expect(col.copAmountMinor).toBeGreaterThan(0);
+    // Privacidad: el recaudador nunca debe ver la tasa ni el monto en COP de la empresa
+    expect(col.appliedRate).toBe(0);
+    expect(col.copAmountMinor).toBe(0);
+
+    // La empresa sí ve la tasa y el equivalente en COP del cobro
+    const bizCol1Res = await app.inject({
+      method: 'GET',
+      url: '/v1/business/collections',
+      headers: { authorization: `Bearer ${biz.accessToken}` },
+    });
+    const bizCol1 = (bizCol1Res.json().collections as Array<{ id: string; copAmountMinor: number; appliedRate: number }>).find((c) => c.id === col.id)!;
+    expect(bizCol1.copAmountMinor).toBeGreaterThan(0);
+    expect(bizCol1.appliedRate).toBeGreaterThan(0);
 
     // Idempotencia: misma clave devuelve exactamente el mismo cobro
     const pixDup = await app.inject({
@@ -331,6 +343,7 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
       payload: { amountBrlMinor: 20_000, idempotencyKey: 'idem-pix-200-brl' },
     });
     expect(pixDup.json().id).toBe(col.id);
+    expect(pixDup.json().copAmountMinor).toBe(0);
 
     // 3) Confirmación de pago por webhook SUB_MEMBER_DEPOSIT → barre a empresa y acredita COP
     const depBody = JSON.stringify({
@@ -366,13 +379,13 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
 
     // Verificar saldo COP del bolsillo Recaudo LATAM acreditado exactamente 1 vez, bolsillo Mono = 0 y saldo del recaudador = 0
     const recaudoWallet = await container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
-    expect(recaudoWallet.balanceMinor).toBe(BigInt(col.copAmountMinor));
+    expect(recaudoWallet.balanceMinor).toBe(BigInt(bizCol1.copAmountMinor));
     const monoWallet = await container.services.ledger.wallet(biz.user.id, 'COP');
     expect(monoWallet.balanceMinor).toBe(0n);
     const collectorWallet = await container.services.ledger.wallet(collectorId, 'COP');
     expect(collectorWallet.balanceMinor).toBe(0n);
 
-    // Historial del recaudador muestra totales pagados
+    // Historial del recaudador muestra totales pagados en moneda local y nunca expone COP ni tasa
     const histRes = await app.inject({
       method: 'GET',
       url: '/v1/collectors/collections',
@@ -381,6 +394,8 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     expect(histRes.statusCode).toBe(200);
     expect(histRes.json().summary.todayPaidMinor).toBe(20_000);
     expect(histRes.json().collections[0].status).toBe('paid');
+    expect(histRes.json().collections[0].copAmountMinor).toBe(0);
+    expect(histRes.json().collections[0].appliedRate).toBe(0);
 
     // 4) Prueba de fallo en tramo (internal_sweep) → queda `pending_settlement` y se recupera con retry sin duplicar
     const pix2 = (
@@ -423,9 +438,11 @@ describe('Fase 1: Capa de proveedores, Recaudadores, KYC Foxbit y Código de Emp
     expect(retryRes.statusCode).toBe(200);
     expect(retryRes.json().status).toBe('paid');
     expect(retryRes.json().failedLeg).toBeNull();
+    const bizCol2Cop = retryRes.json().copAmountMinor;
+    expect(bizCol2Cop).toBeGreaterThan(0);
 
     const companyWalletAfter = await container.services.ledger.wallet(`${biz.user.id}:recaudo`, 'COP');
-    expect(companyWalletAfter.balanceMinor).toBe(BigInt(col.copAmountMinor) + BigInt(pix2.copAmountMinor));
+    expect(companyWalletAfter.balanceMinor).toBe(BigInt(bizCol1.copAmountMinor) + BigInt(bizCol2Cop));
   });
 
   it('Fase 3: registro Empresa con campos completos devuelve AuthSession iOS (accountType=business) y companyCode en /business/me', async () => {

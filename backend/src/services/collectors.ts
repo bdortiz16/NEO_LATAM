@@ -1916,10 +1916,14 @@ export class CollectorService {
     return a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth() && a.getUTCDate() === b.getUTCDate();
   }
 
-  private presentCollection(c: CollectorCollection): CollectorCollectionView {
+  private presentCollection(
+    c: CollectorCollection,
+    opts: { hideCompanyFx?: boolean } = {},
+  ): CollectorCollectionView {
     const now = this.d.clock.now();
     const remainingSeconds =
       c.status === 'pending' ? Math.max(0, Math.floor((c.expiresAt.getTime() - now.getTime()) / 1000)) : 0;
+    const hideFx = opts.hideCompanyFx === true;
     return {
       id: c.id,
       collectorUserId: c.collectorUserId,
@@ -1929,9 +1933,9 @@ export class CollectorService {
       country: c.country,
       originalCurrency: c.originalCurrency,
       originalAmountMinor: toSafeNumber(c.originalAmountMinor),
-      appliedRate: c.appliedRate,
-      copAmountMinor: toSafeNumber(c.copAmountMinor),
-      feeMinor: toSafeNumber(c.feeMinor),
+      appliedRate: hideFx ? 0 : c.appliedRate,
+      copAmountMinor: hideFx ? 0 : toSafeNumber(c.copAmountMinor),
+      feeMinor: hideFx ? 0 : toSafeNumber(c.feeMinor),
       status: c.status,
       provider: c.provider,
       providerRequestId: c.providerRequestId,
@@ -2024,7 +2028,7 @@ export class CollectorService {
       const existingId = this.collectionByIdempotency.get(compositeIdem);
       if (existingId) {
         const existing = this.collections.get(existingId);
-        if (existing) return this.presentCollection(existing);
+        if (existing) return this.presentCollection(existing, { hideCompanyFx: true });
       }
 
       // Validar límites configurados por la empresa (por cobro y diario).
@@ -2156,7 +2160,7 @@ export class CollectorService {
         },
       );
 
-      return this.presentCollection(collection);
+      return this.presentCollection(collection, { hideCompanyFx: true });
     });
   }
 
@@ -2698,7 +2702,7 @@ export class CollectorService {
       throw new AppError('NOT_FOUND', 'Cobro no encontrado');
     }
     if (col.status === 'paid') {
-      return this.presentCollection(col);
+      return this.presentCollection(col, { hideCompanyFx: true });
     }
     if (col.status !== 'pending') {
       throw new AppError('CONFLICT', 'Solo se pueden cancelar cobros pendientes', { status: col.status });
@@ -2707,7 +2711,7 @@ export class CollectorService {
     if (col.provider === 'ia2pay' && this.d.ia2pay) {
       await this.pollIa2PayCollection(col);
       if ((col.status as CollectorCollectionStatus) === 'paid') {
-        return this.presentCollection(col);
+        return this.presentCollection(col, { hideCompanyFx: true });
       }
       if ((col.status as CollectorCollectionStatus) === 'pending') {
         await this.d.ia2pay.cancelOrder(col.providerRequestId).catch((err) => {
@@ -2730,7 +2734,7 @@ export class CollectorService {
               depositSn: remote.depositSn,
               endToEndId: remote.endToEndId,
             });
-            return this.presentCollection(col);
+            return this.presentCollection(col, { hideCompanyFx: true });
           }
         }
       } catch (err) {
@@ -2759,7 +2763,7 @@ export class CollectorService {
       );
     }
 
-    return this.presentCollection(col);
+    return this.presentCollection(col, { hideCompanyFx: true });
   }
 
   async getCollectorCollection(user: User, collectionId: string): Promise<CollectorCollectionView> {
@@ -2809,7 +2813,7 @@ export class CollectorService {
         await this.persistState();
       }
     }
-    return this.presentCollection(col);
+    return this.presentCollection(col, { hideCompanyFx: true });
   }
 
   async listCollectorCollections(user: User): Promise<{
@@ -2866,7 +2870,7 @@ export class CollectorService {
         totalPaidCount,
         totalPaidMinor: toSafeNumber(totalPaidMinor),
       },
-      collections: list.map((c) => this.presentCollection(c)),
+      collections: list.map((c) => this.presentCollection(c, { hideCompanyFx: true })),
     };
   }
 

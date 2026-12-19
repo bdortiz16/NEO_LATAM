@@ -1475,8 +1475,8 @@ struct CollectorHomeView: View {
                 } else if c.linkStatus == "approved" {
                     Text(
                         isPt
-                            ? "Os valores cobrados vão automaticamente para a empresa em COP."
-                            : "Cada pago confirmado pasa automáticamente a la empresa en COP."
+                            ? "Os valores cobrados vão automaticamente para a empresa."
+                            : "Cada pago confirmado pasa automáticamente a la empresa."
                     )
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -1600,26 +1600,6 @@ struct CollectorHomeView: View {
                             .font(Theme.font(28, weight: .extrabold, relativeTo: .title))
                             .foregroundStyle(Theme.ink)
                             .monospacedDigit()
-                        if active.copAmountMinor > 0 {
-                            Text(
-                                active.status == "paid"
-                                    ? (isPt ? "Creditado: \(formatCop(active.copAmountMinor))" : "Acreditado: \(formatCop(active.copAmountMinor))")
-                                    : (isPt ? "Estimado em COP: \(formatCop(active.copAmountMinor))" : "Estimado en COP: \(formatCop(active.copAmountMinor))")
-                            )
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(active.status == "paid" ? Theme.spruce : Theme.blueSolid)
-                            .monospacedDigit()
-                        }
-                        if active.appliedRate > 0 {
-                            Text(
-                                isPt
-                                    ? "Taxa aplicada: 1 BRL = \(formatRate(active.appliedRate)) COP"
-                                    : "Tasa aplicada: 1 BRL = \(formatRate(active.appliedRate)) COP"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        }
                     }
 
                     if active.status == "pending" && remaining > 0 {
@@ -1830,8 +1810,8 @@ struct CollectorHomeView: View {
                 Text(
                     usesIa2Pay
                         ? (isPt
-                            ? "Digite o valor em reais (BRL). O cliente pode pagar de qualquer banco e o valor vai automaticamente em COP para \(c.companyName ?? "sua empresa")."
-                            : "Ingresa el valor en reales (BRL). El pagador puede pagar desde cualquier banco y el dinero pasa automáticamente en COP a \(c.companyName ?? "tu empresa").")
+                            ? "Digite o valor em reais (BRL). O cliente pode pagar de qualquer banco e o valor vai automaticamente para \(c.companyName ?? "sua empresa")."
+                            : "Ingresa el valor en reales (BRL). El pagador puede pagar desde cualquier banco y el dinero pasa automáticamente a \(c.companyName ?? "tu empresa").")
                         : (isPt
                             ? "Digite o valor em reais (BRL). O pagamento deve ser feito da sua conta pessoal (mesmo CPF) e vai automaticamente para \(c.companyName ?? "sua empresa")."
                             : "Ingresa el valor en reales (BRL). El pago debe salir de tu cuenta personal (mismo CPF) y pasa automáticamente a \(c.companyName ?? "tu empresa").")
@@ -1931,16 +1911,18 @@ struct CollectorHomeView: View {
                                         .font(.subheadline.weight(.bold))
                                         .foregroundStyle(Theme.ink)
                                         .monospacedDigit()
-                                    if item.copAmountMinor > 0 {
-                                        Text("\(formatCop(item.copAmountMinor)) · \(isPt ? "Taxa" : "Tasa") \(formatRate(item.appliedRate))")
+                                    if let payer = item.payerName?.trimmingCharacters(in: .whitespacesAndNewlines), !payer.isEmpty {
+                                        let formattedDoc = item.payerDocument
+                                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                            .flatMap { $0.isEmpty ? nil : CuyPayVoucherCard.formatDepositorDocument($0, isBrazil: item.country == "BR") }
+                                        Text(formattedDoc.map { "\(payer) · \($0)" } ?? payer)
                                             .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(Theme.blueSolid)
-                                            .monospacedDigit()
-                                    }
-                                    if let payer = item.payerName, !payer.isEmpty {
-                                        Text(payer)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(Theme.ink.opacity(0.75))
+                                            .lineLimit(1)
+                                    } else if let rawDoc = item.payerDocument?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDoc.isEmpty {
+                                        Text(CuyPayVoucherCard.formatDepositorDocument(rawDoc, isBrazil: item.country == "BR"))
+                                            .font(.caption2.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(Theme.ink.opacity(0.75))
                                             .lineLimit(1)
                                     }
                                     Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
@@ -1980,6 +1962,18 @@ struct CollectorHomeView: View {
         default: "exclamationmark.triangle.fill"
         }
         let tint = collectionStatusColor(item.status)
+        let payerName = item.payerName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasPayerName = !(payerName ?? "").isEmpty
+        let rawDoc = item.payerDocument?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formattedDoc: String? = (rawDoc?.isEmpty == false)
+            ? CuyPayVoucherCard.formatDepositorDocument(rawDoc!, isBrazil: item.country == "BR")
+            : nil
+        let e2e = item.endToEndId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasE2E = !(e2e ?? "").isEmpty
+        let ispb = item.payerBankIspb?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasIspb = !(ispb ?? "").isEmpty
+        let showPayerSection = item.status == "paid" || item.status == "pending_settlement" || hasPayerName || formattedDoc != nil || hasE2E
+        let pendingLabel = isPt ? "Aguardando retorno do PIX" : "Pendiente del proveedor PIX"
 
         return NavigationStack {
             ZStack {
@@ -2000,31 +1994,75 @@ struct CollectorHomeView: View {
                         .padding(20)
                         .neoSurface(cornerRadius: Theme.cardRadius)
 
+                        if showPayerSection {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(isPt ? "Dados de quem transferiu" : "Origen de la transferencia")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                                    .textCase(.uppercase)
+
+                                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                    Text(isPt ? "Nome" : "Nombre")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 12)
+                                    Text(verbatim: hasPayerName ? payerName! : pendingLabel)
+                                        .font(Theme.font(15, weight: hasPayerName ? .semibold : .regular, relativeTo: .subheadline))
+                                        .foregroundStyle(hasPayerName ? Theme.ink : Color.secondary)
+                                        .multilineTextAlignment(.trailing)
+                                }
+
+                                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                    Text(item.country == "BR" ? "CPF / CNPJ" : (isPt ? "Documento" : "Documento"))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 12)
+                                    Text(verbatim: formattedDoc ?? pendingLabel)
+                                        .font(formattedDoc != nil ? Theme.font(15, weight: .semibold, relativeTo: .subheadline).monospacedDigit() : Font.subheadline)
+                                        .foregroundStyle(formattedDoc != nil ? Theme.ink : Color.secondary)
+                                        .multilineTextAlignment(.trailing)
+                                }
+
+                                if hasIspb {
+                                    dataRow(isPt ? "Banco (ISPB)" : "Banco (ISPB)", ispb)
+                                }
+
+                                if hasE2E {
+                                    Divider().opacity(0.45)
+                                    CollectorCopyableCodeRow(
+                                        label: isPt ? "ID da transferência (E2E)" : "ID de la transferencia (E2E)",
+                                        code: e2e!,
+                                        isPt: isPt
+                                    )
+                                } else {
+                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        Text(isPt ? "ID da transferência (E2E)" : "ID de la transferencia (E2E)")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                        Spacer(minLength: 12)
+                                        Text(verbatim: pendingLabel)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .multilineTextAlignment(.trailing)
+                                    }
+                                }
+                            }
+                            .padding(18)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .neoSurface(cornerRadius: Theme.cardRadius)
+                        }
+
                         VStack(alignment: .leading, spacing: 12) {
                             dataRow(isPt ? "Empresa" : "Empresa", item.companyName)
-                            if item.copAmountMinor > 0 {
-                                dataRow(isPt ? "Valor em COP" : "Monto en COP", formatCop(item.copAmountMinor))
-                            }
-                            if item.appliedRate > 0 {
-                                dataRow(isPt ? "Taxa aplicada" : "Tasa aplicada", "1 BRL = \(formatRate(item.appliedRate)) COP")
-                            }
+                            dataRow(
+                                isPt ? "Meio de pagamento" : "Red de pago",
+                                item.country == "BR" ? "PIX · Brasil" : "Perú"
+                            )
                             dataRow(
                                 isPt ? "Data" : "Fecha",
                                 (item.paidAt ?? item.createdAt).formatted(date: .long, time: .shortened)
                             )
-                            if let payer = item.payerName, !payer.isEmpty {
-                                dataRow(isPt ? "Pagador" : "Depositado por", payer)
-                            }
-                            if let payerDoc = item.payerDocument, !payerDoc.isEmpty {
-                                dataRow(
-                                    isPt ? "CPF/CNPJ do pagador" : "Documento",
-                                    CuyPayVoucherCard.formatDepositorDocument(payerDoc, isBrazil: item.country == "BR")
-                                )
-                            }
-                            if let e2e = item.endToEndId, !e2e.isEmpty {
-                                dataRow(isPt ? "ID do pagamento (E2E)" : "ID del pago (E2E)", e2e)
-                            }
-                            if let ref = item.depositSn, !ref.isEmpty {
+                            if let ref = item.depositSn ?? (item.providerRequestId.isEmpty ? nil : item.providerRequestId), !ref.isEmpty {
                                 dataRow(isPt ? "Referência" : "Referencia", ref)
                             }
                             if let reason = item.rejectionReason ?? item.failureReason, !reason.isEmpty {
@@ -2061,8 +2099,21 @@ struct CollectorHomeView: View {
                     CloseToolbarButton { selectedReceiptItem = nil }
                 }
             }
+            .task(id: item.id) {
+                guard item.status == "paid" || item.status == "pending_settlement",
+                      !hasPayerName || formattedDoc == nil || !hasE2E
+                else { return }
+                if let updated = try? await app.api.collectorCollection(id: item.id) {
+                    if selectedReceiptItem?.id == updated.id {
+                        selectedReceiptItem = updated
+                    }
+                    if let idx = collections.firstIndex(where: { $0.id == updated.id }) {
+                        collections[idx] = updated
+                    }
+                }
+            }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 
@@ -2071,23 +2122,20 @@ struct CollectorHomeView: View {
             isPt ? "Comprovante de Cobrança PIX · Neo" : "Comprobante de Cobro PIX · Neo",
             "\(isPt ? "Empresa" : "Empresa"): \(item.companyName)",
             "\(isPt ? "Valor" : "Monto"): \(formatBrl(item.originalAmountMinor))",
+            "\(isPt ? "Status" : "Estado"): \(collectionStatusLabel(item.status))",
+            "\(isPt ? "Data" : "Fecha"): \((item.paidAt ?? item.createdAt).formatted(date: .abbreviated, time: .shortened))",
         ]
-        if item.copAmountMinor > 0 {
-            lines.append("\(isPt ? "Equivalente COP" : "Equivalente COP"): \(formatCop(item.copAmountMinor))")
-        }
-        if item.appliedRate > 0 {
-            lines.append("\(isPt ? "Taxa" : "Tasa"): 1 BRL = \(formatRate(item.appliedRate)) COP")
-        }
-        lines.append("\(isPt ? "Status" : "Estado"): \(collectionStatusLabel(item.status))")
-        lines.append("\(isPt ? "Data" : "Fecha"): \((item.paidAt ?? item.createdAt).formatted(date: .abbreviated, time: .shortened))")
         if let payer = item.payerName, !payer.isEmpty {
-            lines.append("\(isPt ? "Pagador" : "Depositado por"): \(payer)")
+            lines.append("\(isPt ? "Pagador" : "Nombre"): \(payer)")
         }
         if let doc = item.payerDocument, !doc.isEmpty {
-            lines.append("\(isPt ? "Documento" : "Documento"): \(CuyPayVoucherCard.formatDepositorDocument(doc, isBrazil: item.country == "BR"))")
+            lines.append("\(item.country == "BR" ? "CPF/CNPJ" : "Documento"): \(CuyPayVoucherCard.formatDepositorDocument(doc, isBrazil: item.country == "BR"))")
         }
         if let e2e = item.endToEndId, !e2e.isEmpty {
-            lines.append("\(isPt ? "ID do pagamento (E2E)" : "ID del pago (E2E)"): \(e2e)")
+            lines.append("\(isPt ? "ID da transferência (E2E)" : "ID de la transferencia (E2E)"): \(e2e)")
+        }
+        if let ref = item.depositSn ?? (item.providerRequestId.isEmpty ? nil : item.providerRequestId), !ref.isEmpty {
+            lines.append("\(isPt ? "Referência" : "Referencia"): \(ref)")
         }
         if let reason = item.rejectionReason ?? item.failureReason, !reason.isEmpty {
             lines.append("Motivo: \(reason)")
@@ -2217,25 +2265,6 @@ struct CollectorHomeView: View {
         f.maximumFractionDigits = 2
         let formatted = f.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
         return "R$ \(formatted)"
-    }
-
-    private func formatCop(_ minor: Int64) -> String {
-        let value = Double(minor) / 100.0
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.locale = Locale(identifier: "es_CO")
-        f.maximumFractionDigits = value.truncatingRemainder(dividingBy: 1) == 0 ? 0 : 2
-        let formatted = f.string(from: NSNumber(value: value)) ?? String(format: "%.0f", value)
-        return "$ \(formatted) COP"
-    }
-
-    private func formatRate(_ rate: Double) -> String {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.locale = Locale(identifier: isPt ? "pt_BR" : "es_CO")
-        f.minimumFractionDigits = 2
-        f.maximumFractionDigits = 2
-        return f.string(from: NSNumber(value: rate)) ?? String(format: "%.2f", rate)
     }
 
     private func formatCountdown(_ totalSeconds: Int) -> String {
@@ -2430,7 +2459,7 @@ struct CollectorHomeView: View {
         var ticks = 0
         while !Task.isCancelled {
             nowTick = Date()
-            if ticks > 0 && ticks % 3 == 0 {
+            if ticks > 0 && ticks % 5 == 0 {
                 if !app.isPrivacyCoverVisible && !app.isLocked {
                     if let current = activeCollection, current.id == activeId, current.status == "pending" {
                         if let updated = try? await app.api.collectorCollection(id: activeId) {
@@ -2631,3 +2660,49 @@ struct IdentityTypeSheet: View {
         .buttonStyle(.plain)
     }
 }
+
+private struct CollectorCopyableCodeRow: View {
+    let label: String
+    let code: String
+    let isPt: Bool
+
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(label)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button {
+                    UIPasteboard.general.string = code
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.snappy) { copied = true }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(2))
+                        withAnimation(.snappy) { copied = false }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(copied ? (isPt ? "Copiado" : "Copiado") : (isPt ? "Copiar" : "Copiar"))
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(copied ? Theme.spruce : Theme.blueSolid)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background((copied ? Theme.spruce : Theme.blueSolid).opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            Text(verbatim: code)
+                .font(.caption.monospaced().weight(.semibold))
+                .foregroundStyle(Theme.ink)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
