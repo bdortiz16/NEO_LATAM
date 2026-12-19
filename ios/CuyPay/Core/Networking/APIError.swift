@@ -31,6 +31,9 @@ enum APIErrorCode: String, Codable, Hashable, Sendable {
     case faceRequired = "FACE_REQUIRED"
     case identityLocked = "IDENTITY_LOCKED"
     case newDeviceCooldown = "NEW_DEVICE_COOLDOWN"
+    case forbidden = "FORBIDDEN"
+    case accountFrozen = "ACCOUNT_FROZEN"
+    case conflict = "CONFLICT"
     case unknown
 
     init(from decoder: any Decoder) throws {
@@ -74,6 +77,8 @@ enum APIError: Error, Hashable, Sendable, LocalizedError {
     case server(status: Int, code: APIErrorCode, message: String?, limit: LimitExceededDetails?)
     /// Sin conexión / timeout. Guarda el `rawValue` de `URLError.Code` (Int es Sendable/Hashable).
     case network(urlErrorCode: Int)
+    /// Tiempo de espera agotado en una operación específica (conserva el mensaje amigable para el usuario).
+    case timeout(String?)
     /// Respuesta inesperada (JSON inválido, etc.).
     case decoding(String)
     /// No hay sesión (refresh falló o no existe).
@@ -99,10 +104,10 @@ enum APIError: Error, Hashable, Sendable, LocalizedError {
             if code == .limitExceeded, let limit {
                 return Self.message(for: code, limit: limit)
             }
-            if let message, !message.trimmingCharacters(in: .whitespaces).isEmpty {
+            if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return message
             }
-            if status >= 500 {
+            if status >= 500 || (status >= 400 && (code == .unknown || code == .internalError)) {
                 // Respuesta sin cuerpo JSON (Cloudflare/balanceador): mostramos el código para soporte.
                 return Self.message(for: code, limit: limit) + " " + String(localized: "(código \(status))")
             }
@@ -116,6 +121,11 @@ enum APIError: Error, Hashable, Sendable, LocalizedError {
             default:
                 return String(localized: "No pudimos conectarnos con Neo. Inténtalo de nuevo.") + " (\(rawCode))"
             }
+        case .timeout(let customMessage):
+            if let customMessage, !customMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return customMessage
+            }
+            return String(localized: "La conexión tardó demasiado. Inténtalo de nuevo.")
         case .decoding:
             return String(localized: "Recibimos una respuesta inesperada. Inténtalo de nuevo en unos minutos.")
         case .notAuthenticated:
@@ -169,7 +179,7 @@ enum APIError: Error, Hashable, Sendable, LocalizedError {
             return String(localized: "No tienes saldo suficiente para esta operación.")
         case .quoteExpired:
             return String(localized: "La cotización expiró. Generamos una nueva para ti.")
-        case .idempotencyConflict:
+        case .idempotencyConflict, .conflict:
             return String(localized: "Esta operación ya está en proceso. Revisa tus movimientos.")
         case .providerError:
             return String(localized: "Nuestro aliado no está respondiendo. Inténtalo de nuevo en unos minutos.")
@@ -191,6 +201,10 @@ enum APIError: Error, Hashable, Sendable, LocalizedError {
             return String(localized: "Tu nombre está verificado con tu documento. Si hay un error, escríbenos.")
         case .newDeviceCooldown:
             return String(localized: "Por seguridad, durante las primeras 24 horas en un dispositivo nuevo puedes enviar hasta $500.000 por operación.")
+        case .forbidden:
+            return String(localized: "No tienes permisos para hacer esta operación.")
+        case .accountFrozen:
+            return String(localized: "Tu cuenta está congelada temporalmente. Escríbenos a soporte.")
         case .internalError, .unknown:
             return String(localized: "Ocurrió un error inesperado. Inténtalo de nuevo.")
         }

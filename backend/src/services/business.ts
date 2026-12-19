@@ -1412,7 +1412,27 @@ export class BusinessService {
       throw new AppError('FORBIDDEN', 'Los envíos por Bre-B no están habilitados para tu empresa.');
     }
     if (!this.d.mono) throw new AppError('PROVIDER_ERROR', 'Envíos Bre-B no disponibles.', { provider: 'mono' });
-    const holder = await this.d.mono.resolveTarget({ value: input.value.trim(), format: input.format });
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let holder: Awaited<ReturnType<NonNullable<ServiceDeps['mono']>['resolveTarget']>>;
+    try {
+      holder = await Promise.race([
+        this.d.mono.resolveTarget({ value: input.value.trim(), format: input.format }),
+        new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(
+              new AppError(
+                'PROVIDER_ERROR',
+                'El directorio Bre-B tardó demasiado en responder. Intenta de nuevo en unos segundos.',
+                { provider: 'mono', code: 'resolve_timeout' },
+              ),
+            );
+          }, 13_000);
+          timeoutHandle.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
     if (!holder) throw new AppError('NOT_FOUND', 'No encontramos esa llave Bre-B. Verifica e intenta de nuevo.');
     return {
       key: holder.alias,

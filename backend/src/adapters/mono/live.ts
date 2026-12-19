@@ -79,7 +79,7 @@ export class LiveMonoGateway implements MonoGateway {
     return verifyMonoWebhookSignature(this.opts.webhookSecret, rawBody, signatureHeader);
   }
 
-  private async getAccessToken(forceRefresh = false): Promise<string> {
+  private async getAccessToken(forceRefresh = false, timeoutOverrideMs?: number): Promise<string> {
     const now = Date.now();
     if (!forceRefresh && this.cachedToken && this.cachedToken.expiresAtMs > now + 60_000) {
       return this.cachedToken.token;
@@ -88,16 +88,20 @@ export class LiveMonoGateway implements MonoGateway {
 
     this.tokenInFlight = (async () => {
       try {
-        const res = await this.fetchJsonWithTimeout(`${this.baseUrl}/api/v1/oauth/token`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            grant_type: 'client_credentials',
-            client_id: this.opts.clientId,
-            client_secret: this.opts.clientSecret,
-            scope: this.scope,
-          }),
-        });
+        const res = await this.fetchJsonWithTimeout(
+          `${this.baseUrl}/api/v1/oauth/token`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              grant_type: 'client_credentials',
+              client_id: this.opts.clientId,
+              client_secret: this.opts.clientSecret,
+              scope: this.scope,
+            }),
+          },
+          timeoutOverrideMs,
+        );
         const body = res.data;
         if (!res.ok) {
           this.opts.logger.error({ status: res.status, body }, 'mono oauth token failed');
@@ -170,7 +174,8 @@ export class LiveMonoGateway implements MonoGateway {
     } = {},
   ): Promise<{ status: number; data: unknown }> {
     const executeOnce = async (forceRefresh: boolean) => {
-      const token = await this.getAccessToken(forceRefresh);
+      const tokenTimeout = opts.timeoutMs ? Math.min(opts.timeoutMs, 5_000) : undefined;
+      const token = await this.getAccessToken(forceRefresh, tokenTimeout);
       const headers: Record<string, string> = {
         Authorization: `Bearer ${token}`,
       };
@@ -265,8 +270,11 @@ export class LiveMonoGateway implements MonoGateway {
     return { code, message };
   }
 
-  async getTenantAccounts(): Promise<MonoTenantAccount[]> {
-    const { data } = await this.request('GET', '/api/v1/tenant/accounts');
+  async getTenantAccounts(timeoutOverrideMs?: number): Promise<MonoTenantAccount[]> {
+    const { data } = await this.request('GET', '/api/v1/tenant/accounts', {
+      timeoutMs: timeoutOverrideMs,
+      maxAttempts: timeoutOverrideMs ? 1 : undefined,
+    });
     const list = Array.isArray(data)
       ? data
       : Array.isArray((data as Record<string, unknown>)?.data)
@@ -294,9 +302,9 @@ export class LiveMonoGateway implements MonoGateway {
       .filter((a) => Boolean(a.id));
   }
 
-  private async resolveTenantAccountId(): Promise<string> {
+  private async resolveTenantAccountId(timeoutOverrideMs?: number): Promise<string> {
     if (this.cachedTenantAccountId) return this.cachedTenantAccountId;
-    const accounts = await this.getTenantAccounts();
+    const accounts = await this.getTenantAccounts(timeoutOverrideMs);
     const first = accounts[0];
     if (!first) {
       throw new AppError('PROVIDER_ERROR', 'No hay cuentas originadoras disponibles en Mono', { provider: 'mono' });
@@ -305,23 +313,93 @@ export class LiveMonoGateway implements MonoGateway {
     return first.id;
   }
 
+  /** Interpreta un código o `state_reason` de resolución de llave Bre-B en Mono. */
+  private classifyResolveErrorCode(rawCode: string | null | undefined): 'not_found' | 'none' {
+    const code = (rawCode ?? '').trim().toLowerCase();
+    if (!code) return 'none';
+    if (code.includes('key_not_found') || code.includes('target_not_found') || code === 'not_found') {
+      return 'not_found';
+    }
+    if (code.includes('key_suspended') || code.includes('key_blocked') || code === 'suspended' || code === 'blocked') {
+      throw new AppError('BREB_ALIAS_NOT_FOUND', 'La llave Bre-B está suspendida o inactiva', {
+        provider: 'mono',
+        code,
+      });
+    }
+    if (
+      code.includes('key_provider_unavailable') ||
+      code.includes('service_is_unavailable') ||
+      code.includes('participant_unavailable') ||
+      code.includes('key_unavailable')
+    ) {
+      throw new AppError(
+        'PROVIDER_ERROR',
+        'La entidad destino de la llave Bre-B no está disponible temporalmente. Intenta de nuevo en unos minutos.',
+        { provider: 'mono', code },
+      );
+    }
+    if (code.includes('timeout')) {
+      throw new AppError(
+        'PROVIDER_ERROR',
+        'El directorio Bre-B tardó demasiado en responder. Intenta de nuevo en unos segundos.',
+        { provider: 'mono', code },
+      );
+    }
+    if (code.includes('invalid_key') || code.includes('invalid_format')) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'El formato de la llave Bre-B no es válido. Verifica que esté bien escrita.',
+        { provider: 'mono', code },
+      );
+    }
+    return 'none';
+  }
+
   async resolveTarget(input: {
     value: string;
     format?: 'plain_key' | 'emvco_qr';
     tenantAccountId?: string;
+    allowFallback?: boolean;
+    timeoutMs?: number;
   }): Promise<BrebAliasHolder | null> {
-    const tenantAccountId = input.tenantAccountId ?? (await this.resolveTenantAccountId());
+    const startedAt = Date.now();
+    const tenantAccountId = input.tenantAccountId ?? (await this.resolveTenantAccountId(5_000));
     const formattedValue =
       input.format === 'emvco_qr' ? input.value.trim() : formatMonoPlainKey(input.value);
-    const maybeCellphoneFallback =
-      input.format !== 'emvco_qr' && /^@3\d{9}$/.test(formattedValue) ? formattedValue.slice(1) : null;
+    const allowFallback = input.allowFallback !== false;
+    // Si el usuario escribe `@3XXXXXXXXX`, respaldamos con `3XXXXXXXXX` (celular sin `@`).
+    // Si escribe `3XXXXXXXXX` y no existe como celular, respaldamos con `@3XXXXXXXXX` (alias alfanumérico) solo si sobra tiempo.
+    const maybeFallbackKey =
+      !allowFallback || input.format === 'emvco_qr'
+        ? null
+        : /^@3\d{9}$/.test(formattedValue)
+          ? formattedValue.slice(1)
+          : /^3\d{9}$/.test(formattedValue)
+            ? `@${formattedValue}`
+            : null;
+    const tryFallbackIfFast = (): Promise<BrebAliasHolder | null> | null => {
+      if (!maybeFallbackKey) return null;
+      const elapsed = Date.now() - startedAt;
+      // Para `@3XXXXXXXXX` → `3XXXXXXXXX` siempre intentamos el celular estándar si quedan >= 2 s;
+      // para `3XXXXXXXXX` → `@3XXXXXXXXX` solo si la consulta principal respondió rápido (< 4 s).
+      const isStripAt = formattedValue.startsWith('@');
+      if (!isStripAt && elapsed >= 4_000) return null;
+      const remaining = Math.max(2_500, (input.timeoutMs ?? 11_000) - elapsed);
+      return this.resolveTarget({
+        value: maybeFallbackKey,
+        format: 'plain_key',
+        tenantAccountId,
+        allowFallback: false,
+        timeoutMs: Math.min(remaining, 4_500),
+      });
+    };
 
     let res: { status: number; data: unknown };
     try {
       res = await this.request('POST', '/api/v1/targets/resolve', {
         idempotencyKey: randomUUID(),
         allowNotFound: true,
-        timeoutMs: 9_000,
+        timeoutMs: input.timeoutMs ?? 11_000,
         maxAttempts: 1,
         body: {
           tenant_account_id: tenantAccountId,
@@ -331,61 +409,47 @@ export class LiveMonoGateway implements MonoGateway {
       });
     } catch (err) {
       if (err instanceof AppError && (err.code === 'VALIDATION_ERROR' || err.code === 'PROVIDER_ERROR')) {
-        const errCode = String(err.details?.code ?? '').toLowerCase();
-        if (errCode.includes('key_not_found') || errCode.includes('target_not_found')) {
-          if (maybeCellphoneFallback) {
-            return this.resolveTarget({ value: maybeCellphoneFallback, format: 'plain_key', tenantAccountId });
-          }
-          return null;
-        }
-        if (errCode.includes('key_suspended')) {
-          throw new AppError('BREB_ALIAS_NOT_FOUND', 'La llave Bre-B está suspendida o inactiva', {
-            provider: 'mono',
-            code: errCode,
-          });
-        }
-        if (errCode.includes('key_provider_unavailable')) {
-          throw new AppError(
-            'PROVIDER_ERROR',
-            'La entidad destino de la llave Bre-B no está disponible temporalmente. Intenta de nuevo en unos minutos.',
-            { provider: 'mono', code: errCode },
-          );
+        const errCode = String(err.details?.code ?? '');
+        if (this.classifyResolveErrorCode(errCode) === 'not_found') {
+          const fb = tryFallbackIfFast();
+          return fb ?? null;
         }
       }
       throw err;
     }
 
     if (res.status === 404) {
-      if (maybeCellphoneFallback) {
-        return this.resolveTarget({ value: maybeCellphoneFallback, format: 'plain_key', tenantAccountId });
-      }
-      return null;
+      const fb = tryFallbackIfFast();
+      return fb ?? null;
     }
 
     const payload = (res.data ?? {}) as Record<string, unknown>;
     const errInfo = this.extractError(payload);
-    const errCodeLower = errInfo.code?.toLowerCase() ?? '';
-    if (errCodeLower.includes('key_not_found') || errCodeLower.includes('target_not_found')) {
-      if (maybeCellphoneFallback) {
-        return this.resolveTarget({ value: maybeCellphoneFallback, format: 'plain_key', tenantAccountId });
+    if (this.classifyResolveErrorCode(errInfo.code) === 'not_found') {
+      const fb = tryFallbackIfFast();
+      return fb ?? null;
+    }
+
+    const resolutionState = typeof payload.state === 'string' ? payload.state.trim().toLowerCase() : '';
+    const stateReason = typeof payload.state_reason === 'string' ? payload.state_reason.trim() : '';
+    if (resolutionState === 'failed' || resolutionState === 'rejected' || resolutionState === 'error') {
+      if (this.classifyResolveErrorCode(stateReason || errInfo.code) === 'not_found') {
+        const fb = tryFallbackIfFast();
+        return fb ?? null;
       }
-      return null;
-    }
-    if (errCodeLower.includes('key_suspended')) {
-      throw new AppError('BREB_ALIAS_NOT_FOUND', 'La llave Bre-B está suspendida o inactiva', {
-        provider: 'mono',
-        code: errInfo.code,
-      });
-    }
-    if (errCodeLower.includes('key_provider_unavailable')) {
+      this.opts.logger.warn(
+        { state: resolutionState, stateReason: stateReason || null, ms: Date.now() - startedAt },
+        'mono target resolve returned failed state',
+      );
       throw new AppError(
         'PROVIDER_ERROR',
-        'La entidad destino de la llave Bre-B no está disponible temporalmente. Intenta de nuevo en unos minutos.',
-        { provider: 'mono', code: errInfo.code },
+        'No pudimos verificar esta llave Bre-B en este momento. Intenta de nuevo en unos segundos.',
+        { provider: 'mono', state: resolutionState, code: stateReason || errInfo.code },
       );
     }
 
-    const target = (payload.target && typeof payload.target === 'object' ? payload.target : payload) as Record<string, unknown>;
+    const hasNestedTarget = Boolean(payload.target && typeof payload.target === 'object');
+    const target = (hasNestedTarget ? payload.target : payload) as Record<string, unknown>;
     const creditor = (
       target.creditor && typeof target.creditor === 'object'
         ? target.creditor
@@ -411,6 +475,19 @@ export class LiveMonoGateway implements MonoGateway {
       const split = splitFullName(fullName);
       firstName = split.firstName;
       lastName = split.lastName;
+    }
+
+    if (
+      (resolutionState === 'pending' || resolutionState === 'created' || resolutionState === 'processing') &&
+      !hasNestedTarget &&
+      !firstName &&
+      !lastName
+    ) {
+      throw new AppError(
+        'PROVIDER_ERROR',
+        'La verificación de la llave en Bre-B sigue en proceso. Intenta de nuevo en unos segundos.',
+        { provider: 'mono', state: resolutionState },
+      );
     }
 
     const docType = String(creditor.document_type ?? creditor.documentType ?? 'CC').trim() || 'CC';

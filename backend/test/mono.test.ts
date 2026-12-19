@@ -597,4 +597,97 @@ describe('Mono directo · Flujo E2E de envíos Bre-B, webhooks y reconciliación
     });
     expect(resolveCalls).toBe(2);
   });
+
+  it('traduce service_is_unavailable/invalid_key_format, detecta estados failed/pending y soporta respaldo celular ↔ @celular', async () => {
+    const requestedValues: string[] = [];
+    const mono = new LiveMonoGateway({
+      baseUrl: 'https://breb-participant.sandbox.mono.la',
+      clientId: 'cli_test',
+      clientSecret: 'sec_test',
+      logger: pino({ level: 'silent' }),
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/oauth/token')) {
+          return new Response(JSON.stringify({ access_token: 'tok_r2', expires_in: 3600 }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/tenant/accounts')) {
+          return new Response(JSON.stringify([{ id: 'bbtacc_1' }]), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/targets/resolve')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { value?: string };
+          requestedValues.push(String(body.value ?? ''));
+          if (body.value === 'sandbox@svc_unavail.err') {
+            return new Response(
+              JSON.stringify({ errors: [{ error_code: 'service_is_unavailable', message: 'The service is unavailable' }] }),
+              { status: 503 },
+            );
+          }
+          if (body.value === 'bad_fmt') {
+            return new Response(
+              JSON.stringify({ errors: [{ error_code: 'invalid_key_format', message: 'Invalid key format' }] }),
+              { status: 400 },
+            );
+          }
+          if (body.value === 'failed_state_key') {
+            return new Response(
+              JSON.stringify({ id: 'bbtgr_1', state: 'failed', state_reason: 'key_not_found', target: null }),
+              { status: 200 },
+            );
+          }
+          if (body.value === 'pending_state_key') {
+            return new Response(JSON.stringify({ id: 'bbtgr_2', state: 'pending', target: null }), { status: 200 });
+          }
+          if (body.value === '3112639360') {
+            return new Response(
+              JSON.stringify({ errors: [{ error_code: 'key_not_found', message: 'Key not found' }] }),
+              { status: 400 },
+            );
+          }
+          if (body.value === '@3112639360') {
+            return new Response(
+              JSON.stringify({
+                id: 'bbtgr_3',
+                state: 'resolved',
+                target: {
+                  id: 'bbtgt_at_cell',
+                  key_value: '@3112639360',
+                  creditor: { full_name: 'Carlos Ruiz', document_type: 'CC', document_number: '99887766' },
+                  participant_name: 'Bancolombia',
+                },
+              }),
+              { status: 200 },
+            );
+          }
+        }
+        return new Response('{}', { status: 404 });
+      },
+    });
+
+    await expect(mono.resolveTarget({ value: 'sandbox@svc_unavail.err' })).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+      message: expect.stringContaining('no está disponible temporalmente'),
+    });
+
+    await expect(mono.resolveTarget({ value: 'bad_fmt' })).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      message: expect.stringContaining('formato de la llave Bre-B'),
+    });
+
+    await expect(mono.resolveTarget({ value: 'failed_state_key' })).resolves.toBeNull();
+
+    await expect(mono.resolveTarget({ value: 'pending_state_key' })).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+      message: expect.stringContaining('sigue en proceso'),
+    });
+
+    const fallbackHolder = await mono.resolveTarget({ value: '3112639360' });
+    expect(fallbackHolder).toMatchObject({
+      alias: '@3112639360',
+      firstName: 'Carlos',
+      lastName: 'Ruiz',
+      bankName: 'Bancolombia',
+      targetId: 'bbtgt_at_cell',
+    });
+    expect(requestedValues.slice(-2)).toEqual(['3112639360', '@3112639360']);
+  });
 });

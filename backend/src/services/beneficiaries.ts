@@ -89,7 +89,7 @@ export class BeneficiaryService {
 
     let resolvedAlias = candidates[0]!;
     let holder: Awaited<ReturnType<ServiceDeps['coinsenda']['resolveBrebAlias']>> = null;
-    const RESOLVE_DEADLINE_MS = 12_000;
+    const RESOLVE_DEADLINE_MS = 13_000;
     const resolveCandidates = async () => {
       for (const candidate of candidates) {
         const found = this.d.mono

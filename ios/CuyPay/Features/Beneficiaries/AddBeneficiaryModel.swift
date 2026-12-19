@@ -162,8 +162,8 @@ final class AddBeneficiaryModel {
                     try await api.resolveAlias(keyToResolve, qrPayload: payloadToResolve)
                 }
                 group.addTask {
-                    try await Task.sleep(for: .seconds(15))
-                    throw APIError.unknown("La verificación Bre-B tardó demasiado. Verifica la llave o intenta de nuevo.")
+                    try await Task.sleep(for: .seconds(20))
+                    throw APIError.timeout("La verificación Bre-B tardó demasiado. Verifica la llave o intenta de nuevo.")
                 }
                 guard let first = try await group.next() else {
                     throw CancellationError()
@@ -173,7 +173,13 @@ final class AddBeneficiaryModel {
             }
             alias = resolution.alias
             phase = .confirm(resolution)
+        } catch is CancellationError {
+            phase = .enterKey
         } catch {
+            if error.isCancelledRequest {
+                phase = .enterKey
+                return
+            }
             errorMessage = error.userMessage
             phase = .enterKey
         }

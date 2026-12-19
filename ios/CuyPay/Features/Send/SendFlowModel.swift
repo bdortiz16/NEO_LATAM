@@ -204,7 +204,7 @@ final class SendFlowModel {
                     api: api,
                     alias: primaryKey,
                     qrPayload: qrPayload,
-                    seconds: 15
+                    seconds: 20
                 )
                 guard !Task.isCancelled, self.resolveGeneration == gen else { return }
                 if let matched = Self.findMatchingActiveBeneficiary(candidates: [resolution.alias], in: existingBeneficiaries) {
@@ -227,7 +227,7 @@ final class SendFlowModel {
             } catch is CancellationError {
                 // Cancelado manualmente por el usuario o al cerrar la vista.
             } catch {
-                guard !Task.isCancelled, self.resolveGeneration == gen else { return }
+                guard !Task.isCancelled, !error.isCancelledRequest, self.resolveGeneration == gen else { return }
                 self.pickerErrorMessage = error.userMessage
             }
         }
@@ -247,7 +247,7 @@ final class SendFlowModel {
             }
             group.addTask {
                 try await Task.sleep(for: .seconds(seconds))
-                throw APIError.unknown("La verificación Bre-B tardó demasiado. Verifica la llave o intenta de nuevo.")
+                throw APIError.timeout("La verificación Bre-B tardó demasiado. Verifica la llave o intenta de nuevo.")
             }
             guard let first = try await group.next() else {
                 throw CancellationError()
@@ -348,7 +348,7 @@ final class SendFlowModel {
             // Solo conservamos la clave de idempotencia ante errores ambiguos (red o 5xx).
             // Ante rechazos definitivos (4xx o biometría), regeneramos para evitar 409 o errores cacheados.
             switch apiError {
-            case .network, .decoding, .unknown:
+            case .network, .decoding, .timeout, .unknown:
                 break
             case .server(let status, _, _, _) where status >= 500:
                 break

@@ -1040,8 +1040,22 @@ struct BusinessSendWizardView: View {
         try? await Task.sleep(for: .milliseconds(650))
         if Task.isCancelled { return }
         withAnimation { isResolving = true }
+        let api = app.api
         do {
-            let target = try await app.api.resolveBusinessBrebTarget(value: value)
+            let target: BusinessBrebTarget = try await withThrowingTaskGroup(of: BusinessBrebTarget.self) { group in
+                group.addTask {
+                    try await api.resolveBusinessBrebTarget(value: value)
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(20))
+                    throw APIError.timeout("La verificación Bre-B tardó demasiado. Verifica la llave o intenta de nuevo.")
+                }
+                guard let first = try await group.next() else {
+                    throw CancellationError()
+                }
+                group.cancelAll()
+                return first
+            }
             if Task.isCancelled { return }
             withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
                 resolved = target

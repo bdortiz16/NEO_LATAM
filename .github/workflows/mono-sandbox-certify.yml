@@ -39,8 +39,10 @@ jobs:
         env:
           MONO_CLIENT_ID: ${{ secrets.MONO_CLIENT_ID }}
           MONO_CLIENT_SECRET: ${{ secrets.MONO_CLIENT_SECRET }}
+          MONO_TENANT_ACCOUNT_ID: ${{ secrets.MONO_TENANT_ACCOUNT_ID }}
         run: |
           node -e '
+            const { randomUUID } = require("node:crypto");
             (async () => {
               const baseUrl = "https://breb-participant.mono.la";
               const authRes = await fetch(`${baseUrl}/api/v1/oauth/token`, {
@@ -66,8 +68,26 @@ jobs:
               });
               const accText = await accRes.text();
               let accCount = "n/d";
-              try { const j = JSON.parse(accText); const arr = Array.isArray(j) ? j : (j?.data ?? j?.items ?? j?.accounts); if (Array.isArray(arr)) accCount = String(arr.length); } catch {}
-              console.log("PROD Tenant accounts status:", accRes.status, "count:", accCount);
+              let discoveredAccountId = null;
+              try {
+                const j = JSON.parse(accText);
+                const arr = Array.isArray(j) ? j : (j?.data ?? j?.items ?? j?.accounts);
+                if (Array.isArray(arr)) {
+                  accCount = String(arr.length);
+                  discoveredAccountId = arr[0]?.id ?? null;
+                }
+              } catch {}
+              const configuredId = (process.env.MONO_TENANT_ACCOUNT_ID || "").trim();
+              console.log(
+                "PROD Tenant accounts status:",
+                accRes.status,
+                "count:",
+                accCount,
+                "configuredSecretSet:",
+                Boolean(configuredId),
+                "matchesDiscovered:",
+                configuredId ? configuredId === discoveredAccountId : "n/a",
+              );
               if (!accRes.ok) process.exit(1);
               console.log("PROD granted scope:", authJson.scope ?? "(no informado)");
               const colRes = await fetch(`${baseUrl}/api/v1/collections`, {
@@ -78,6 +98,48 @@ jobs:
               try { const j = JSON.parse(colText); const arr = Array.isArray(j) ? j : (j?.data ?? j?.items ?? j?.collections); if (Array.isArray(arr)) colCount = String(arr.length); } catch {}
               console.log("PROD GET /api/v1/collections status:", colRes.status, "count:", colCount);
               if (!colRes.ok) process.exit(1);
+              const effectiveAccountId = configuredId || discoveredAccountId;
+              if (effectiveAccountId) {
+                const t0 = Date.now();
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 14000);
+                try {
+                  const res = await fetch(`${baseUrl}/api/v1/targets/resolve`, {
+                    method: "POST",
+                    headers: {
+                      Authorization: `Bearer ${authJson.access_token}`,
+                      "content-type": "application/json",
+                      "x-idempotency-key": randomUUID(),
+                    },
+                    body: JSON.stringify({
+                      tenant_account_id: effectiveAccountId,
+                      format: "plain_key",
+                      value: "3000000000",
+                    }),
+                    signal: ctrl.signal,
+                  });
+                  const rText = await res.text();
+                  let rJson = null;
+                  try { rJson = JSON.parse(rText); } catch {}
+                  const errCode = rJson?.errors?.[0]?.error_code ?? rJson?.error_code ?? rJson?.code ?? null;
+                  console.log(
+                    "PROD POST /api/v1/targets/resolve (synthetic) status:",
+                    res.status,
+                    "ms:",
+                    Date.now() - t0,
+                    "state:",
+                    rJson?.state ?? null,
+                    "state_reason:",
+                    rJson?.state_reason ?? null,
+                    "error_code:",
+                    errCode,
+                  );
+                } catch (e) {
+                  console.log("PROD POST /api/v1/targets/resolve error after ms:", Date.now() - t0, e.message);
+                } finally {
+                  clearTimeout(timer);
+                }
+              }
             })().catch((e) => { console.error(e); process.exit(1); });
           '
 

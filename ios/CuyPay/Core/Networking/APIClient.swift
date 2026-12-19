@@ -66,6 +66,9 @@ actor APIClient: CuyPayAPI {
         do {
             (data, response) = try await session.data(for: request)
         } catch let error as URLError {
+            if error.code == .cancelled {
+                throw CancellationError()
+            }
             throw APIError.network(urlErrorCode: error.code.rawValue)
         }
 
@@ -127,16 +130,30 @@ actor APIClient: CuyPayAPI {
         if let envelope = try? decoder.decode(APIErrorEnvelope.self, from: data) {
             return .server(status: status, code: envelope.error.code, message: envelope.error.message, limit: envelope.error.details)
         }
-        let fallback: APIErrorCode = switch status {
+        let fallback = fallbackErrorCode(for: status)
+        // Respaldo si un proxy o endpoint devuelve JSON plano `{ "message": "..." }` sin envoltorio `error`.
+        if let rawObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let rawMsg = (rawObj["message"] as? String) ?? (rawObj["error"] as? String),
+           !rawMsg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .server(status: status, code: fallback, message: rawMsg, limit: nil)
+        }
+        return .server(status: status, code: fallback, message: nil, limit: nil)
+    }
+
+    private static func fallbackErrorCode(for status: Int) -> APIErrorCode {
+        switch status {
+        case 400: .validationError
         case 401: .unauthorized
+        case 403: .forbidden
         case 404: .notFound
+        case 408: .providerError
         case 409: .brebAliasTaken
         case 422: .validationError
+        case 424: .providerError
         case 429: .rateLimited
         case 502, 503, 504, 520...524: .providerError
         default: .unknown
         }
-        return .server(status: status, code: fallback, message: nil, limit: nil)
     }
 
     private static func map(_ error: DeviceKeyError) -> APIError {

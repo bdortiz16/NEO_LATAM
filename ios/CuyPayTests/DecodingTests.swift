@@ -597,5 +597,26 @@ struct DecodingTests {
             #expect(image.size.height > 400)
         }
     }
+
+    @Test("APIError.timeout conserva el mensaje amigable y parseError mapea 424/403/400 sin ocultar el error")
+    func timeoutAndHttp424ErrorSurfacing() throws {
+        let customTimeout = APIError.timeout("La verificación Bre-B tardó demasiado. Verifica la llave o intenta de nuevo.")
+        #expect(customTimeout.userMessage == "La verificación Bre-B tardó demasiado. Verifica la llave o intenta de nuevo.")
+        #expect(!customTimeout.userMessage.contains("error inesperado"))
+
+        let providerHtml = APIClient.parseError(status: 424, data: Data("<html>Failed Dependency</html>".utf8), decoder: decoder)
+        #expect(providerHtml.code == .providerError)
+        #expect(providerHtml.userMessage.contains("aliado"))
+
+        let plainJson = APIClient.parseError(status: 400, data: Data(#"{"message":"Formato de llave inválido"}"#.utf8), decoder: decoder)
+        #expect(plainJson.code == .validationError)
+        #expect(plainJson.userMessage == "Formato de llave inválido")
+
+        let forbiddenEnvelope = try decode(APIErrorEnvelope.self, #"{"error":{"code":"FORBIDDEN","message":"Sin permiso"}}"#)
+        #expect(forbiddenEnvelope.error.code == .forbidden)
+
+        let unknown418 = APIClient.parseError(status: 418, data: Data("plain".utf8), decoder: decoder)
+        #expect(unknown418.userMessage.contains("418"))
+    }
 }
 
