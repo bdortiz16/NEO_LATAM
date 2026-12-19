@@ -2595,7 +2595,7 @@ export class CollectorService {
           col.provider === 'ia2pay' &&
           col.status === 'paid' &&
           (!col.payerName || !col.payerDocument || !col.endToEndId) &&
-          nowMs - col.createdAt.getTime() < 48 * 60 * 60_000,
+          nowMs - col.createdAt.getTime() < 72 * 60 * 60_000,
       )
       .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
     for (const col of needsMeta) {
@@ -2633,7 +2633,7 @@ export class CollectorService {
         (col) =>
           col.status === 'paid' &&
           (!col.payerName || !col.payerDocument || !col.endToEndId) &&
-          nowMs - col.createdAt.getTime() < 48 * 60 * 60_000 &&
+          nowMs - col.createdAt.getTime() < 72 * 60 * 60_000 &&
           nowMs - (this.lastBackgroundCheck.get(col.id) ?? 0) >= 20_000,
       )
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
@@ -2773,9 +2773,8 @@ export class CollectorService {
     const needsIa2PayMetadata =
       col.status === 'paid' &&
       col.provider === 'ia2pay' &&
-      !col.payerName &&
-      !col.endToEndId &&
-      nowMs - col.createdAt.getTime() < 24 * 60 * 60 * 1000;
+      (!col.payerName || !col.payerDocument || !col.endToEndId) &&
+      nowMs - col.createdAt.getTime() < 72 * 60 * 60 * 1000;
     if ((this.shouldSyncIa2PayCollection(col, nowMs) || needsIa2PayMetadata) && col.provider === 'ia2pay') {
       await this.pollIa2PayCollection(col);
     } else if (col.status === 'pending') {

@@ -119,6 +119,17 @@ export interface LiveIa2PayOptions {
   logger: Logger;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** TTL de caché compartido entre `listOrders` y `getOrder` para no exceder 30 req/min (default 5 s). */
+  orderCacheTtlMs?: number;
+  /** Intervalo mínimo entre consultas individuales `GET /orders/{id}` cuando una orden pagada aún viene sin `payers[]` (default 20 s). */
+  detailCooldownMs?: number;
+  now?: () => number;
+}
+
+interface CachedIa2PayOrder {
+  order: Ia2PayOrder;
+  cachedAt: number;
+  fromDetail: boolean;
 }
 
 export class LiveIa2PayGateway implements Ia2PayGateway {
@@ -127,6 +138,14 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
   private readonly apiSecret: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly orderCacheTtlMs: number;
+  private readonly detailCooldownMs: number;
+  private readonly now: () => number;
+  private readonly orderCache = new Map<string, CachedIa2PayOrder>();
+  private readonly lastDetailFetchAt = new Map<string, number>();
+  private readonly inFlightGetOrder = new Map<string, Promise<Ia2PayOrder | null>>();
+  private readonly inFlightListOrders = new Map<string, Promise<Ia2PayOrder[]>>();
+  private rateLimitedUntilMs = 0;
 
   constructor(private readonly opts: LiveIa2PayOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
@@ -134,6 +153,34 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
     this.apiSecret = opts.apiSecret.trim();
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? 12_000;
+    this.orderCacheTtlMs = opts.orderCacheTtlMs ?? 5_000;
+    this.detailCooldownMs = opts.detailCooldownMs ?? 20_000;
+    this.now = opts.now ?? (() => Date.now());
+  }
+
+  private cacheOrder(order: Ia2PayOrder, fromDetail: boolean, nowMs: number): Ia2PayOrder {
+    if (this.orderCache.size > 400) {
+      for (const [k, entry] of this.orderCache) {
+        if (nowMs - entry.cachedAt > 60_000) this.orderCache.delete(k);
+      }
+      if (this.orderCache.size > 400) this.orderCache.clear();
+    }
+    const existing = order.orderId ? this.orderCache.get(order.orderId) : undefined;
+    // Un listado paginado sin `payers[]` nunca debe sobreescribir `payers[]` ya obtenidos del detalle.
+    const merged: Ia2PayOrder =
+      !fromDetail && existing && existing.order.payers.length > 0 && order.payers.length === 0
+        ? { ...order, payers: existing.order.payers }
+        : order;
+    const entry: CachedIa2PayOrder = {
+      order: merged,
+      cachedAt: nowMs,
+      fromDetail: fromDetail || Boolean(existing?.fromDetail && merged.payers.length > 0),
+    };
+    if (merged.orderId) this.orderCache.set(merged.orderId, entry);
+    if (merged.idempotencyKey && merged.idempotencyKey !== merged.orderId) {
+      this.orderCache.set(merged.idempotencyKey, entry);
+    }
+    return merged;
   }
 
   private async request(
@@ -148,7 +195,7 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
 
     if (opts.auth !== false) {
-      const timestampMs = String(Date.now());
+      const timestampMs = String(this.now());
       headers.Authorization = `Bearer ${this.apiKey}`;
       headers['X-Timestamp'] = timestampMs;
       headers['X-Signature'] = signIa2PayRequest({
@@ -194,6 +241,13 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
       return { status: res.status, data };
     }
 
+    if (res.status === 429) {
+      const retryAfterRaw = res.headers?.get?.('retry-after');
+      const retrySec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
+      const waitMs = Number.isFinite(retrySec) && retrySec > 0 ? Math.min(60_000, Math.max(5_000, retrySec * 1_000)) : 15_000;
+      this.rateLimitedUntilMs = Math.max(this.rateLimitedUntilMs, this.now() + waitMs);
+    }
+
     const obj = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
     const code = typeof obj.code === 'string' ? obj.code : null;
     const message =
@@ -215,7 +269,12 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
   private static parseSinglePayer(item: unknown, allowGenericKeys = true): Ia2PayPayer | null {
     if (!item || typeof item !== 'object') return null;
     const raw = item as Record<string, unknown>;
-    const nested = raw.payer && typeof raw.payer === 'object' ? (raw.payer as Record<string, unknown>) : null;
+    const nested =
+      raw.payer && typeof raw.payer === 'object'
+        ? (raw.payer as Record<string, unknown>)
+        : raw.pagador && typeof raw.pagador === 'object'
+          ? (raw.pagador as Record<string, unknown>)
+          : null;
     const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
     const idStr = (v: unknown) =>
       typeof v === 'string' && v.trim()
@@ -241,38 +300,62 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
       ? pickStr(
           raw.payer_name,
           raw.payerName,
+          raw.nome_pagador,
           raw.name,
+          raw.nome,
           raw.full_name,
           raw.fullName,
           nested?.payer_name,
           nested?.payerName,
+          nested?.nome_pagador,
           nested?.name,
+          nested?.nome,
           nested?.full_name,
         )
-      : pickStr(raw.payer_name, raw.payerName, nested?.payer_name, nested?.payerName, nested?.name, nested?.full_name);
+      : pickStr(
+          raw.payer_name,
+          raw.payerName,
+          raw.nome_pagador,
+          nested?.payer_name,
+          nested?.payerName,
+          nested?.nome_pagador,
+          nested?.name,
+          nested?.nome,
+          nested?.full_name,
+        );
     const payerDocument = allowGenericKeys
       ? pickId(
           raw.payer_document,
           raw.payerDocument,
+          raw.documento_pagador,
           raw.document,
+          raw.documento,
           raw.document_number,
           raw.documentNumber,
           raw.tax_id,
           raw.taxid,
+          raw.cpf_cnpj,
           raw.cpf,
           raw.cnpj,
           nested?.payer_document,
+          nested?.documento_pagador,
           nested?.document,
+          nested?.documento,
           nested?.document_number,
+          nested?.cpf_cnpj,
           nested?.cpf,
           nested?.cnpj,
         )
       : pickId(
           raw.payer_document,
           raw.payerDocument,
+          raw.documento_pagador,
           nested?.payer_document,
+          nested?.documento_pagador,
           nested?.document,
+          nested?.documento,
           nested?.document_number,
+          nested?.cpf_cnpj,
           nested?.cpf,
           nested?.cnpj,
         );
@@ -297,8 +380,10 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
       raw.end_to_end,
       nested?.end_to_end_id,
       nested?.endToEndId,
+      nested?.e2e_id,
+      nested?.e2eId,
     );
-    const amtRaw = raw.amount ?? raw.amount_brl ?? raw.value;
+    const amtRaw = raw.amount ?? raw.amount_brl ?? raw.value ?? raw.valor;
     const amtNum = amtRaw !== undefined && amtRaw !== null ? Number(amtRaw) : NaN;
     if (!payerName && !payerDocument && !payerBankIspb && !endToEndId) return null;
     return {
@@ -312,8 +397,29 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
 
   private static parsePayers(d: Record<string, unknown>): Ia2PayPayer[] {
     const out: Ia2PayPayer[] = [];
-    const listCandidates = [d.payers, d.pix_payers, d.payments];
-    for (const candidate of listCandidates) {
+    const listCandidates = [
+      d.payers,
+      d.pix_payers,
+      d.payments,
+      d.pix_payments,
+      d.pix_payment,
+      d.pix,
+      d.pagadores,
+      d.pagador,
+      d.details,
+    ];
+    for (const rawCandidate of listCandidates) {
+      let candidate = rawCandidate;
+      if (typeof candidate === 'string') {
+        const trimmed = candidate.trim();
+        if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+          try {
+            candidate = JSON.parse(trimmed);
+          } catch {
+            candidate = null;
+          }
+        }
+      }
       if (Array.isArray(candidate)) {
         for (const item of candidate) {
           const parsed = LiveIa2PayGateway.parseSinglePayer(item, true);
@@ -395,35 +501,101 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
   }
 
   async getOrder(orderId: string): Promise<Ia2PayOrder | null> {
-    const { status, data } = await this.request('GET', `/orders/${encodeURIComponent(orderId)}`, { allowNotFound: true });
-    if (status === 404 || !data || typeof data !== 'object') return null;
-    return LiveIa2PayGateway.toOrder(data as Record<string, unknown>);
+    const key = orderId.trim();
+    if (!key) return null;
+    const nowMs = this.now();
+    const cached = this.orderCache.get(key);
+    if (cached) {
+      if (nowMs < this.rateLimitedUntilMs) return cached.order;
+      const ageMs = nowMs - cached.cachedAt;
+      const needsDetailCheck =
+        !cached.fromDetail &&
+        isIa2PayRemoteOrderPaid(cached.order) &&
+        cached.order.payers.length === 0;
+      if (ageMs < this.orderCacheTtlMs) {
+        if (!needsDetailCheck) return cached.order;
+        const lastDetail = this.lastDetailFetchAt.get(key) ?? 0;
+        if (nowMs - lastDetail < this.detailCooldownMs) return cached.order;
+      } else if (
+        cached.fromDetail &&
+        isIa2PayRemoteOrderPaid(cached.order) &&
+        cached.order.payers.length === 0 &&
+        nowMs - (this.lastDetailFetchAt.get(key) ?? cached.cachedAt) < this.detailCooldownMs
+      ) {
+        return cached.order;
+      }
+    }
+
+    if (nowMs < this.rateLimitedUntilMs) {
+      throw new AppError('PROVIDER_ERROR', 'Rate limit exceeded. Please try again later.', {
+        provider: 'ia2pay',
+        status: 429,
+        code: 'RATE_LIMITED_COOLDOWN',
+      });
+    }
+
+    const existing = this.inFlightGetOrder.get(key);
+    if (existing) return existing;
+
+    const promise = (async (): Promise<Ia2PayOrder | null> => {
+      const { status, data } = await this.request('GET', `/orders/${encodeURIComponent(key)}`, { allowNotFound: true });
+      this.lastDetailFetchAt.set(key, this.now());
+      if (status === 404 || !data || typeof data !== 'object') return null;
+      const parsed = LiveIa2PayGateway.toOrder(data as Record<string, unknown>);
+      return this.cacheOrder(parsed, true, this.now());
+    })().finally(() => {
+      this.inFlightGetOrder.delete(key);
+    });
+    this.inFlightGetOrder.set(key, promise);
+    return promise;
   }
 
   async listOrders(page = 1, limit = 50): Promise<Ia2PayOrder[]> {
+    const safePage = Math.max(1, Math.floor(page));
+    const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
+    const cacheKey = `${safePage}:${safeLimit}`;
+    if (this.now() < this.rateLimitedUntilMs) {
+      throw new AppError('PROVIDER_ERROR', 'Rate limit exceeded. Please try again later.', {
+        provider: 'ia2pay',
+        status: 429,
+        code: 'RATE_LIMITED_COOLDOWN',
+      });
+    }
+    const existing = this.inFlightListOrders.get(cacheKey);
+    if (existing) return existing;
+
     const query = new URLSearchParams({
-      page: String(Math.max(1, Math.floor(page))),
-      limit: String(Math.min(100, Math.max(1, Math.floor(limit)))),
+      page: String(safePage),
+      limit: String(safeLimit),
     }).toString();
-    const { data } = await this.request('GET', '/orders', { query });
-    const root = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
-    const inner = (root.data && typeof root.data === 'object' ? root.data : root) as Record<string, unknown>;
-    const rawList = Array.isArray(inner.orders)
-      ? inner.orders
-      : Array.isArray(root.orders)
-        ? root.orders
-        : Array.isArray(root.data)
-          ? root.data
-          : Array.isArray(data)
-            ? data
-            : [];
-    return rawList
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-      .map((item) => LiveIa2PayGateway.toOrder(item));
+
+    const promise = (async (): Promise<Ia2PayOrder[]> => {
+      const { data } = await this.request('GET', '/orders', { query });
+      const root = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+      const inner = (root.data && typeof root.data === 'object' ? root.data : root) as Record<string, unknown>;
+      const rawList = Array.isArray(inner.orders)
+        ? inner.orders
+        : Array.isArray(root.orders)
+          ? root.orders
+          : Array.isArray(root.data)
+            ? root.data
+            : Array.isArray(data)
+              ? data
+              : [];
+      const nowMs = this.now();
+      return rawList
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => this.cacheOrder(LiveIa2PayGateway.toOrder(item), false, nowMs));
+    })().finally(() => {
+      this.inFlightListOrders.delete(cacheKey);
+    });
+    this.inFlightListOrders.set(cacheKey, promise);
+    return promise;
   }
 
   async cancelOrder(orderId: string): Promise<Ia2PayOrder | null> {
     const { status, data } = await this.request('DELETE', `/orders/${encodeURIComponent(orderId)}`, { allowNotFound: true });
+    this.orderCache.delete(orderId.trim());
     if (status === 404 || !data || typeof data !== 'object') return null;
     return LiveIa2PayGateway.toOrder(data as Record<string, unknown>);
   }

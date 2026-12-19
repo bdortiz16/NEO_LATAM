@@ -526,7 +526,7 @@ export class PixService {
         (o) =>
           o.status === 'completed' &&
           (!o.payerName || !o.payerDocument || !o.endToEndId) &&
-          nowMs - o.createdAt.getTime() < 48 * 60 * 60_000,
+          nowMs - o.createdAt.getTime() < 72 * 60 * 60_000,
       )
       .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
     for (const o of needsMeta) {
@@ -564,7 +564,7 @@ export class PixService {
         (o) =>
           o.status === 'completed' &&
           (!o.payerName || !o.payerDocument || !o.endToEndId) &&
-          nowMs - o.createdAt.getTime() < 48 * 60 * 60 * 1000 &&
+          nowMs - o.createdAt.getTime() < 72 * 60 * 60 * 1000 &&
           nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) >= 20_000,
       )
       .slice(0, 2);
@@ -585,8 +585,10 @@ export class PixService {
   async listOrders(userId: string) {
     const orders = await this.d.repos.pixOrders.listByUser(userId);
     const out = [];
+    let syncedActive = 0;
     for (const o of orders.slice(0, 50)) {
-      if (this.shouldSyncOrder(o)) {
+      if ((o.status === 'open' || o.status === 'processing') && syncedActive < 3) {
+        syncedActive += 1;
         const synced = await this.syncIa2PayOrder(o).catch(() => o);
         out.push(this.presentOrder(synced));
       } else {
@@ -602,7 +604,7 @@ export class PixService {
     const needsMetadataBackfill =
       o.status === 'completed' &&
       (!o.payerName || !o.payerDocument || !o.endToEndId) &&
-      this.d.clock.now().getTime() - o.createdAt.getTime() < 48 * 60 * 60 * 1000;
+      this.d.clock.now().getTime() - o.createdAt.getTime() < 72 * 60 * 60 * 1000;
     if (this.shouldSyncOrder(o) || needsMetadataBackfill) {
       return this.presentOrder(await this.syncIa2PayOrder(o).catch(() => o));
     }

@@ -10,6 +10,7 @@ export async function runReconcileCycle(
 ): Promise<{ pix: number; collectors: number; culqi: number }> {
   const { deps, services } = container;
   let prefetched: Map<string, Ia2PayOrder> | undefined;
+  let ia2payRateLimited = false;
   if (deps.ia2pay?.listOrders) {
     try {
       const orders = await deps.ia2pay.listOrders(1, 50);
@@ -19,10 +20,19 @@ export async function runReconcileCycle(
         if (ord.idempotencyKey) prefetched.set(ord.idempotencyKey, ord);
       }
     } catch (err) {
-      deps.logger.warn(
-        { err: (err as Error).message },
-        'ia2pay batch listOrders failed; falling back to per-order reconcile',
-      );
+      const status = (err as { details?: { status?: number } })?.details?.status;
+      if (status === 429) {
+        ia2payRateLimited = true;
+        deps.logger.warn(
+          { err: (err as Error).message },
+          'ia2pay batch listOrders rate-limited (429); skipping per-order reconcile this cycle',
+        );
+      } else {
+        deps.logger.warn(
+          { err: (err as Error).message },
+          'ia2pay batch listOrders failed; falling back to per-order reconcile',
+        );
+      }
     }
   }
 
@@ -30,17 +40,19 @@ export async function runReconcileCycle(
   let collectors = 0;
   let culqi = 0;
 
-  try {
-    pix = await services.pix.reconcilePendingOrders(6, prefetched);
-    if (pix) deps.logger.info({ credited: pix }, 'ia2pay pix orders credited in background');
-  } catch (err) {
-    deps.logger.error({ err: (err as Error).message }, 'ia2pay pix reconcile failed');
-  }
-  try {
-    collectors = await services.collectors.reconcilePendingIa2PayCollections(5, prefetched);
-    if (collectors) deps.logger.info({ settled: collectors }, 'ia2pay collector collections settled in background');
-  } catch (err) {
-    deps.logger.error({ err: (err as Error).message }, 'ia2pay collector reconcile failed');
+  if (!ia2payRateLimited) {
+    try {
+      pix = await services.pix.reconcilePendingOrders(6, prefetched);
+      if (pix) deps.logger.info({ credited: pix }, 'ia2pay pix orders credited in background');
+    } catch (err) {
+      deps.logger.error({ err: (err as Error).message }, 'ia2pay pix reconcile failed');
+    }
+    try {
+      collectors = await services.collectors.reconcilePendingIa2PayCollections(5, prefetched);
+      if (collectors) deps.logger.info({ settled: collectors }, 'ia2pay collector collections settled in background');
+    } catch (err) {
+      deps.logger.error({ err: (err as Error).message }, 'ia2pay collector reconcile failed');
+    }
   }
   try {
     culqi = await services.culqi.reconcilePendingOrders();
@@ -107,8 +119,8 @@ export function startPoller(container: Container): () => void {
   handle.unref();
   void tick();
 
-  // Concilia PIX de Ia2Pay (Personas y Recaudadores) y cobros Perú (Culqi) cada 6 s:
-  // acredita y envía Push APNs en segundos aunque la app esté cerrada o bloqueada.
+  // Concilia PIX de Ia2Pay (Personas y Recaudadores) y cobros Perú (Culqi) cada 8 s
+  // (7.5 req/min en batch, dejando amplio margen bajo el límite de 30 req/min de Ia2Pay).
   let reconciling = false;
   const reconcile = async () => {
     if (reconciling) return;
@@ -119,7 +131,7 @@ export function startPoller(container: Container): () => void {
       reconciling = false;
     }
   };
-  const pixHandle = setInterval(() => void reconcile(), 6_000);
+  const pixHandle = setInterval(() => void reconcile(), 8_000);
   pixHandle.unref();
   return () => {
     clearInterval(handle);

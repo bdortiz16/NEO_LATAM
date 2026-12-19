@@ -307,5 +307,128 @@ describe('Ia2Pay Crypto API v2 · Recepción PIX (Neo Personas)', () => {
       await env.close();
     }
   });
+
+  it('LiveIa2PayGateway comparte caché listOrders→getOrder, coalesca llamadas concurrentes y respeta enfriamiento 429', async () => {
+    let nowMs = 1_700_000_000_000;
+    let listCalls = 0;
+    let detailCalls = 0;
+    let failWith429 = false;
+
+    const fetchMock: typeof fetch = async (input) => {
+      const url = String(input);
+      if (failWith429) {
+        return new Response(JSON.stringify({ success: false, error: 'Rate limit exceeded. Please try again later.' }), {
+          status: 429,
+          headers: { 'retry-after': '15' },
+        });
+      }
+      if (url.includes('/orders?')) {
+        listCalls += 1;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              orders: [
+                {
+                  order_id: 'ord_open_1',
+                  idempotency_key: 'idem_open_1',
+                  type: 'ReceivePix',
+                  coin: 'USDT',
+                  fiat: 'BRL',
+                  crypto_amount: '10',
+                  fiat_amount: '55',
+                  status: 'Open',
+                  pix_code: '000201...',
+                },
+                {
+                  order_id: 'ord_paid_1',
+                  idempotency_key: 'idem_paid_1',
+                  type: 'ReceivePix',
+                  coin: 'USDT',
+                  fiat: 'BRL',
+                  crypto_amount: '10',
+                  fiat_amount: '55',
+                  status: 'Completed',
+                  pix_code: '000201...',
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      detailCalls += 1;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            order_id: 'ord_paid_1',
+            type: 'ReceivePix',
+            coin: 'USDT',
+            fiat: 'BRL',
+            crypto_amount: '10',
+            fiat_amount: '55',
+            status: 'Completed',
+            payers: JSON.stringify([
+              {
+                nome_pagador: 'Carlos Pereira',
+                documento_pagador: '98765432100',
+                ispb: '00000000',
+                e2e_id: 'E00000000202612181500xyz12345678',
+                valor: 55,
+              },
+            ]),
+          },
+        }),
+        { status: 200 },
+      );
+    };
+
+    const gw = new LiveIa2PayGateway({
+      baseUrl: 'https://api.ia2pay.net',
+      apiKey: 'k_test',
+      apiSecret: 's_test',
+      logger: pino({ level: 'silent' }),
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+    });
+
+    // 1) listOrders llena el caché: getOrder de una orden Open reutiliza caché sin golpear Ia2Pay
+    const listed = await gw.listOrders(1, 50);
+    expect(listed).toHaveLength(2);
+    expect(listCalls).toBe(1);
+
+    const openCached = await gw.getOrder('ord_open_1');
+    expect(openCached?.status).toBe('Open');
+    expect(detailCalls).toBe(0);
+
+    // 2) Orden pagada sin payers en el listado hace 1 sola consulta concurrente al detalle (coalescing)
+    const [d1, d2, d3] = await Promise.all([
+      gw.getOrder('ord_paid_1'),
+      gw.getOrder('ord_paid_1'),
+      gw.getOrder('ord_paid_1'),
+    ]);
+    expect(detailCalls).toBe(1);
+    expect(d1?.payers[0]?.payerName).toBe('Carlos Pereira');
+    expect(d2?.payers[0]?.payerDocument).toBe('98765432100');
+    expect(d3?.payers[0]?.endToEndId).toBe('E00000000202612181500xyz12345678');
+
+    // 3) Si el listado posterior vuelve sin payers[], el caché conserva los payers[] ya conocidos
+    nowMs += 6_000;
+    const listed2 = await gw.listOrders(1, 50);
+    expect(listed2.find((o) => o.orderId === 'ord_paid_1')?.payers[0]?.payerName).toBe('Carlos Pereira');
+
+    // 4) Ante HTTP 429, activa enfriamiento de 15 s y evita golpear Ia2Pay mientras dure
+    failWith429 = true;
+    await expect(gw.listOrders(1, 50)).rejects.toThrow(/Rate limit/i);
+    const listCallsBeforeCooldown = listCalls;
+    await expect(gw.listOrders(1, 50)).rejects.toThrow(/Rate limit/i);
+    expect(listCalls).toBe(listCallsBeforeCooldown);
+    // getOrder en enfriamiento devuelve el caché disponible sin generar llamadas de red extra
+    const cachedDuring429 = await gw.getOrder('ord_paid_1');
+    expect(cachedDuring429?.payers[0]?.payerName).toBe('Carlos Pereira');
+    expect(detailCalls).toBe(1);
+  });
 });
+
 
