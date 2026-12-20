@@ -560,4 +560,46 @@ describe('API Bre-B de Neo Empresas (legal, OAuth2, seguridad y operaciones Bre-
     const locked = await issueOAuthToken(brute.client.clientId, brute.clientSecret);
     expect(locked.statusCode).toBe(429);
   });
+
+  it('expone /v1/external/health y especificación OpenAPI 3.0.3 pública en /v1/external/openapi.json', async () => {
+    const health = await env.app.inject({ method: 'GET', url: '/v1/external/health' });
+    expect(health.statusCode).toBe(200);
+    expect(health.json()).toMatchObject({
+      ok: true,
+      service: 'neo-breb-business-api',
+      version: '1.0.0',
+    });
+
+    const specRes = await env.app.inject({ method: 'GET', url: '/v1/external/openapi.json' });
+    expect(specRes.statusCode).toBe(200);
+    expect(specRes.headers['cache-control']).toContain('max-age=300');
+    const spec = specRes.json() as {
+      openapi: string;
+      info: { title: string; version: string };
+      components: { securitySchemes: Record<string, unknown> };
+      paths: Record<string, Record<string, unknown>>;
+    };
+    expect(spec.openapi).toBe('3.0.3');
+    expect(spec.info.title).toContain('Neo Empresas');
+    expect(spec.components.securitySchemes).toHaveProperty('BasicAuth');
+    expect(spec.components.securitySchemes).toHaveProperty('BearerAuth');
+
+    const expectedPaths = [
+      '/health',
+      '/oauth/token',
+      '/breb/balance',
+      '/breb/resolve',
+      '/breb/primary-key',
+      '/breb/qrs',
+      '/breb/collections',
+      '/breb/collections/{id}',
+      '/breb/collections/{id}/qr',
+      '/breb/dispersions',
+      '/breb/dispersions/{id}',
+      '/breb/movements',
+    ];
+    for (const p of expectedPaths) {
+      expect(spec.paths).toHaveProperty(p);
+    }
+  });
 });

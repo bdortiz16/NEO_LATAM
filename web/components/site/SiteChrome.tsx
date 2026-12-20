@@ -77,6 +77,13 @@ export function SiteHeader() {
 
                 {openMenu === "recursos" && (
                   <div className={s.smallDropdown} role="menu">
+                    <Link href="/docs/api/" className={s.smallDropLink} onClick={closeAll}>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
+                        <polyline points="16 18 22 12 16 6" />
+                        <polyline points="8 6 2 12 8 18" />
+                      </svg>
+                      <span>Documentación API Bre-B</span>
+                    </Link>
                     <Link href="/#seguridad" className={s.smallDropLink} onClick={closeAll}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
                         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
@@ -265,6 +272,7 @@ export function SiteHeader() {
           <div className={s.mobileDrawer}>
             <Link href="/#productos" onClick={closeAll}>Productos</Link>
             <Link href="/#empresas" onClick={closeAll}>Empresas</Link>
+            <Link href="/docs/api/" onClick={closeAll}>Documentación API Bre-B</Link>
             <Link href="/#seguridad" onClick={closeAll}>Seguridad y Sumsub</Link>
             <Link href="/#faq" onClick={closeAll}>Preguntas frecuentes</Link>
             <Link href="/privacidad/" onClick={closeAll}>Privacidad</Link>
@@ -343,6 +351,7 @@ export function SiteFooter() {
               <ul>
                 <li><Link href="/#productos">Visión general</Link></li>
                 <li><Link href="/#empresas">Empresas</Link></li>
+                <li><Link href="/docs/api/">Documentación API Bre-B</Link></li>
                 <li><Link href="/#seguridad">Seguridad y Cumplimiento</Link></li>
                 <li><Link href="/#faq">Preguntas frecuentes</Link></li>
               </ul>

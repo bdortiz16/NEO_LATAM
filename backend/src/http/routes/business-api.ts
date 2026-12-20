@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { BUSINESS_API_SCOPES, type BusinessApiScope } from '../../domain/types.js';
 import type { Container } from '../../container.js';
 import { AppError } from '../../lib/errors.js';
+import { AMBIGUOUS_PROVIDER_REASON } from '../../lib/provider-errors.js';
 import { parse, type RouteHelpers } from '../app.js';
+import { buildBusinessApiOpenApiSpec } from '../business-api-openapi.js';
 
 const UseCaseEnum = z.enum(['collections_qr', 'dispersions_payouts', 'erp_reconciliation', 'marketplace_gateway']);
 const VolumeEnum = z.enum(['under_50m', '50m_250m', '250m_1000m', 'over_1000m']);
@@ -252,6 +254,20 @@ export function registerBusinessApiRoutes(app: FastifyInstance, { services }: Co
 
   // ───────────── API Pública B2B Bre-B (/v1/external/*) ─────────────
 
+  const openApiSpec = buildBusinessApiOpenApiSpec();
+  app.get('/external/health', async () => ({
+    ok: true,
+    service: 'neo-breb-business-api',
+    version: '1.0.0',
+    time: new Date().toISOString(),
+  }));
+
+  app.get('/external/openapi.json', async (_req, reply) => {
+    reply.header('Content-Type', 'application/json; charset=utf-8');
+    reply.header('Cache-Control', 'public, max-age=300');
+    return openApiSpec;
+  });
+
   const oauthRl = { config: { rateLimit: { max: 20, timeWindow: 60_000 } } };
 
   app.post('/external/oauth/token', oauthRl, async (req) => {
@@ -393,6 +409,7 @@ export function registerBusinessApiRoutes(app: FastifyInstance, { services }: Co
       externalReference: b.externalReference ?? null,
       idempotencyKey,
     });
-    return reply.status(res.idempotentReplay ? 200 : 201).send(res);
+    const status = res.idempotentReplay ? 200 : res.failureReason === AMBIGUOUS_PROVIDER_REASON ? 202 : 201;
+    return reply.status(status).send(res);
   });
 }

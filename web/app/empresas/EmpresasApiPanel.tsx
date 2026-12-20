@@ -1,6 +1,7 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
+import { BrebApiDocsReference } from "@/components/api-docs/BrebApiDocsReference";
 import {
   empresasApi,
   EmpresasApiError,
@@ -304,6 +305,20 @@ export function EmpresasApiPanel({
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <a
+              href="/docs/api/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className={s.btnGhost}
+              style={{
+                background: "rgba(255,255,255,0.12)",
+                color: "#ffffff",
+                borderColor: "rgba(255,255,255,0.28)",
+                textDecoration: "none",
+              }}
+            >
+              Documentación API ↗
+            </a>
             <button
               type="button"
               className={s.btnGhost}
@@ -553,7 +568,12 @@ export function EmpresasApiPanel({
           )}
         </div>
       ) : subTab === "docs" ? (
-        <ApiDocsSection baseUrl={status.baseUrl} clients={status.clients} />
+        <BrebApiDocsReference
+          baseUrl={status.baseUrl}
+          clients={status.clients
+            .filter((c) => c.status !== "revoked")
+            .map((c) => ({ id: c.id, name: c.name, clientId: c.clientId }))}
+        />
       ) : (
         <div className={s.card} style={{ display: "grid", gap: 12 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
@@ -1885,228 +1905,3 @@ function CertificateModal({ certificate, onClose }: { certificate: BusinessApiCe
   );
 }
 
-// ───────────── Documentación Interactiva (Generar · Consultar · Dispersar) ─────────────
-
-function ApiDocsSection({ baseUrl, clients }: { baseUrl: string; clients: BusinessApiClientItem[] }) {
-  const [lang, setLang] = useState<"curl" | "node" | "python">("curl");
-  const active = clients.filter((c) => c.status !== "revoked");
-  const [selectedClientId, setSelectedClientId] = useState(active[0]?.clientId ?? "neo_live_TU_CLIENT_ID");
-  const cid = selectedClientId || "neo_live_TU_CLIENT_ID";
-
-  const snippets = useMemo(() => {
-    if (lang === "curl") {
-      return {
-        auth: `curl -X POST "${baseUrl}/oauth/token" \\
-  -u "${cid}:TU_CLIENT_SECRET" \\
-  -H "Content-Type: application/json" \\
-  -d '{"grant_type":"client_credentials"}'`,
-        generate: `# 1) Generar QR Bre-B de cobro único ($150.000 COP = 15000000 centavos)
-curl -X POST "${baseUrl}/breb/qrs" \\
-  -H "Authorization: Bearer $ACCESS_TOKEN" \\
-  -H "Idempotency-Key: qr-factura-2026-001" \\
-  -H "Content-Type: application/json" \\
-  -d '{"usageMode":"single_use","amountMinor":15000000,"expirationSeconds":1800,"label":"Factura #1001"}'
-
-# 2) Generar cuenta / cobro Bre-B independiente con llave y QR
-curl -X POST "${baseUrl}/breb/collections" \\
-  -H "Authorization: Bearer $ACCESS_TOKEN" \\
-  -H "Idempotency-Key: col-pedido-2026-001" \\
-  -H "Content-Type: application/json" \\
-  -d '{"usageMode":"single_use","label":"Pedido #450","amountMinor":25000000,"expirationSeconds":3600,"includeQr":true}'`,
-        query: `# Consultar saldo COP y llave principal
-curl "${baseUrl}/breb/balance" -H "Authorization: Bearer $ACCESS_TOKEN"
-
-# Resolver llave Bre-B en el directorio antes de dispersar
-curl -X POST "${baseUrl}/breb/resolve" \\
-  -H "Authorization: Bearer $ACCESS_TOKEN" \\
-  -H "Content-Type: application/json" \\
-  -d '{"value":"3001234567"}'
-
-# Consultar estado de un cobro o de una dispersión (por id o externalReference)
-curl "${baseUrl}/breb/collections/brk_ID" -H "Authorization: Bearer $ACCESS_TOKEN"
-curl "${baseUrl}/breb/dispersions/ERP-PAY-001" -H "Authorization: Bearer $ACCESS_TOKEN"
-curl "${baseUrl}/breb/movements?limit=50" -H "Authorization: Bearer $ACCESS_TOKEN"`,
-        disperse: `# Dispersar por Bre-B ($80.000 COP = 8000000 centavos) — Idempotency-Key OBLIGATORIO
-curl -X POST "${baseUrl}/breb/dispersions" \\
-  -H "Authorization: Bearer $ACCESS_TOKEN" \\
-  -H "Idempotency-Key: disp-erp-2026-0001" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "targetKey": "3001234567",
-    "amountMinor": 8000000,
-    "description": "Pago proveedor factura #980",
-    "externalReference": "ERP-PAY-001"
-  }'`,
-      };
-    }
-
-    if (lang === "node") {
-      return {
-        auth: `const authRes = await fetch("${baseUrl}/oauth/token", {
-  method: "POST",
-  headers: {
-    "Authorization": "Basic " + Buffer.from("${cid}:" + process.env.NEO_CLIENT_SECRET).toString("base64"),
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify({ grant_type: "client_credentials" }),
-});
-const { access_token } = await authRes.json();`,
-        generate: `const col = await fetch("${baseUrl}/breb/collections", {
-  method: "POST",
-  headers: {
-    "Authorization": \`Bearer \${access_token}\`,
-    "Idempotency-Key": "col-pedido-2026-001",
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify({
-    usageMode: "single_use",
-    label: "Pedido #450",
-    amountMinor: 25_000_000, // $250.000 COP en centavos
-    expirationSeconds: 3600,
-    includeQr: true,
-  }),
-}).then((r) => r.json());`,
-        query: `const balance = await fetch("${baseUrl}/breb/balance", {
-  headers: { Authorization: \`Bearer \${access_token}\` },
-}).then((r) => r.json());
-
-const target = await fetch("${baseUrl}/breb/resolve", {
-  method: "POST",
-  headers: { Authorization: \`Bearer \${access_token}\`, "Content-Type": "application/json" },
-  body: JSON.stringify({ value: "3001234567" }),
-}).then((r) => r.json());`,
-        disperse: `const payout = await fetch("${baseUrl}/breb/dispersions", {
-  method: "POST",
-  headers: {
-    "Authorization": \`Bearer \${access_token}\`,
-    "Idempotency-Key": "disp-erp-2026-0001", // Único por operación
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify({
-    targetKey: target.key,
-    targetId: target.targetId,
-    holderName: target.holderName,
-    amountMinor: 8_000_000, // $80.000 COP en centavos
-    description: "Pago proveedor factura #980",
-    externalReference: "ERP-PAY-001",
-  }),
-}).then((r) => r.json());`,
-      };
-    }
-
-    return {
-      auth: `import os, requests
-
-tok = requests.post(
-    "${baseUrl}/oauth/token",
-    auth=("${cid}", os.environ["NEO_CLIENT_SECRET"]),
-    json={"grant_type": "client_credentials"},
-    timeout=10,
-).json()["access_token"]`,
-      generate: `headers = {"Authorization": f"Bearer {tok}", "Idempotency-Key": "col-pedido-2026-001"}
-col = requests.post(
-    "${baseUrl}/breb/collections",
-    headers=headers,
-    json={"usageMode": "single_use", "label": "Pedido #450", "amountMinor": 25000000, "includeQr": True},
-    timeout=15,
-).json()`,
-      query: `headers = {"Authorization": f"Bearer {tok}"}
-balance = requests.get("${baseUrl}/breb/balance", headers=headers, timeout=10).json()
-target = requests.post("${baseUrl}/breb/resolve", headers=headers, json={"value": "3001234567"}, timeout=15).json()
-status = requests.get("${baseUrl}/breb/dispersions/ERP-PAY-001", headers=headers, timeout=10).json()`,
-      disperse: `payout = requests.post(
-    "${baseUrl}/breb/dispersions",
-    headers={"Authorization": f"Bearer {tok}", "Idempotency-Key": "disp-erp-2026-0001"},
-    json={
-        "targetKey": target["key"],
-        "targetId": target["targetId"],
-        "holderName": target["holderName"],
-        "amountMinor": 8000000,
-        "description": "Pago proveedor factura #980",
-        "externalReference": "ERP-PAY-001",
-    },
-    timeout=20,
-).json()`,
-    };
-  }, [baseUrl, cid, lang]);
-
-  return (
-    <div style={{ display: "grid", gap: 16 }}>
-      <div className={s.card} style={{ display: "grid", gap: 14 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <div>
-            <h2>Guía rápida de integración Bre-B</h2>
-            <div className={s.muted}>Todos los montos se expresan en centavos COP (ej. $100.000 COP = <code>10000000</code>).</div>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            {active.length > 0 ? (
-              <select
-                className={s.input}
-                style={{ width: "auto", padding: "7px 10px", fontSize: 12.5 }}
-                value={selectedClientId}
-                onChange={(e) => setSelectedClientId(e.target.value)}
-              >
-                {active.map((c) => (
-                  <option key={c.id} value={c.clientId}>
-                    {c.name} ({c.clientId})
-                  </option>
-                ))}
-              </select>
-            ) : null}
-            {(["curl", "node", "python"] as const).map((l) => (
-              <button
-                key={l}
-                type="button"
-                className={lang === l ? s.btn : s.btnGhost}
-                style={{ padding: "6px 12px", fontSize: 12.5 }}
-                onClick={() => setLang(l)}
-              >
-                {l === "curl" ? "cURL" : l === "node" ? "Node.js" : "Python"}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {(
-          [
-            ["1. Autenticación · OAuth 2.0 (Token 15 min)", "POST /oauth/token", snippets.auth],
-            ["2. Generar · QRs y Cobros Bre-B (scope breb:generate)", "POST /breb/qrs · POST /breb/collections · DELETE /breb/collections/:id", snippets.generate],
-            ["3. Consultar · Saldo, Directorio, Cobros y Movimientos (scope breb:read)", "GET /breb/balance · POST /breb/resolve · GET /breb/collections/:id · GET /breb/dispersions/:id · GET /breb/movements", snippets.query],
-            ["4. Dispersar · Envíos inmediatos Bre-B (scope breb:disperse)", "POST /breb/dispersions (Idempotency-Key obligatorio)", snippets.disperse],
-          ] as const
-        ).map(([title, endpoints, codeBlock]) => (
-          <div key={title} style={{ display: "grid", gap: 6 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <div>
-                <strong style={{ fontSize: 14, color: "#0f172a" }}>{title}</strong>
-                <div style={{ fontSize: 12, color: "#64748b", fontFamily: "var(--font-mono)" }}>{endpoints}</div>
-              </div>
-              <CopyBtn value={codeBlock} />
-            </div>
-            <pre
-              style={{
-                margin: 0,
-                padding: 14,
-                borderRadius: 12,
-                background: "#0b1238",
-                color: "#e2e8f0",
-                fontSize: 12,
-                lineHeight: 1.55,
-                overflowX: "auto",
-              }}
-            >
-              {codeBlock}
-            </pre>
-          </div>
-        ))}
-
-        <div className={s.notice} style={{ fontSize: 13 }}>
-          <strong>Verificación de Webhooks (opcional):</strong> Si configuras una URL HTTPS en tu credencial, Neo enviará eventos{" "}
-          <code>breb.deposit.credited</code>, <code>breb.dispersion.completed</code> y <code>breb.dispersion.failed</code> firmados en el
-          encabezado <code>X-Neo-Signature: t=&lt;unix&gt;,v1=&lt;hmac_sha256&gt;</code> calculado sobre <code>{`\${t}.\${rawBody}`}</code>{" "}
-          con tu <code>NEO_WEBHOOK_SECRET</code>.
-        </div>
-      </div>
-    </div>
-  );
-}

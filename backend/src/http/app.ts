@@ -124,7 +124,9 @@ export async function buildApp(container: Container): Promise<FastifyInstance> {
   });
 
   app.addHook('onSend', async (_req, reply, payload) => {
-    reply.header('Cache-Control', 'no-store');
+    if (!reply.getHeader('cache-control')) {
+      reply.header('Cache-Control', 'no-store');
+    }
     return payload;
   });
 
