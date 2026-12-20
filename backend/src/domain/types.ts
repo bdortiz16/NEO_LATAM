@@ -183,12 +183,15 @@ export interface BusinessFeatures {
   sendBreb: boolean;
   /** Emisión de tarjetas virtuales para clientes con saldo asignado. */
   issueCards: boolean;
+  /** Acceso a la API Bre-B para desarrolladores (solo portal web Neo Empresas). */
+  apiAccess?: boolean;
 }
 
 export const DEFAULT_BUSINESS_FEATURES: BusinessFeatures = {
   receiveBreb: true,
   sendBreb: true,
   issueCards: true,
+  apiAccess: true,
 };
 
 export interface BusinessDocumentRef {
@@ -632,6 +635,9 @@ export interface Transaction {
   providerRef: string | null; // id de depósito / retiro en Coinsenda, o ref. del proveedor BRL
   /** Subcuenta Bre-B de origen cuando una Empresa envía desde una subcuenta (para revertir spentMinor si Mono falla/reversa). */
   sourceAccountId?: string | null;
+  /** Trazabilidad de dispersiones ejecutadas vía API Bre-B de Neo Empresas. */
+  apiClientId?: string | null;
+  externalReference?: string | null;
   /** Datos del pagador (PIX Brasil / Bre-B Mono) para comprobante y trazabilidad. */
   payerName?: string | null;
   payerDocument?: string | null;
@@ -888,5 +894,122 @@ export interface Loan {
   createdAt: Date;
   updatedAt: Date;
 }
+
+// ───────────── API Bre-B para Neo Empresas (Solo Web · OAuth2 Client Credentials + Firma Electrónica Legal) ─────────────
+
+export const BUSINESS_API_SCOPES = ['breb:read', 'breb:generate', 'breb:disperse'] as const;
+export type BusinessApiScope = (typeof BUSINESS_API_SCOPES)[number];
+
+export type BusinessApiUseCase = 'collections_qr' | 'dispersions_payouts' | 'erp_reconciliation' | 'marketplace_gateway';
+
+export type BusinessApiVolumeRange = 'under_50m' | '50m_250m' | '250m_1000m' | 'over_1000m';
+
+export interface BusinessApiAgreementQuestionnaire {
+  signerName: string;
+  signerRole: string;
+  signerDocType: 'CC' | 'CE' | 'PA';
+  signerDocNumber: string;
+  hasLegalAuthority: boolean;
+  useCases: BusinessApiUseCase[];
+  secretStorageConfirmed: boolean;
+  estimatedMonthlyVolumeCop: BusinessApiVolumeRange;
+  securityEmail: string;
+}
+
+export interface BusinessApiAgreementDeclarations {
+  acceptedTerms: boolean;
+  acceptedCredentialCustody: boolean;
+  acceptedBrebRules: boolean;
+  acceptedComplianceSagrilaft: boolean;
+  acceptedDataProcessing: boolean;
+}
+
+export interface BusinessApiSignatureEvidence {
+  method: 'EMAIL_OTP_CLICKWRAP_SHA256';
+  otpId: string;
+  signerEmail: string;
+  signerName: string;
+  signerRole: string;
+  signerDocType: 'CC' | 'CE' | 'PA';
+  signerDocNumber: string;
+  signerIp: string;
+  signerUserAgent: string;
+  signedAt: string;
+}
+
+export interface BusinessApiAgreement {
+  id: string;
+  certificateNumber: string; // Ej: API-LEGAL-2026-000101
+  userId: string;
+  companyLegalName: string;
+  companyNit: string;
+  termsVersion: string;
+  documentMarkdown: string;
+  documentSha256: string;
+  questionnaire: BusinessApiAgreementQuestionnaire;
+  declarations: BusinessApiAgreementDeclarations;
+  signature: BusinessApiSignatureEvidence;
+  createdAt: Date;
+}
+
+export type BusinessApiClientStatus = 'active' | 'paused' | 'revoked';
+
+export interface BusinessApiClient {
+  id: string;
+  userId: string;
+  agreementId: string;
+  name: string;
+  environment: 'live' | 'sandbox';
+  /** Identificador público de la credencial (ej. neo_live_…). */
+  clientId: string;
+  /** Primeros caracteres del secret para identificación visual (nunca el secreto completo). */
+  secretPrefix: string;
+  /** Hash scrypt irreversible del client_secret (jamás se guarda en texto plano). */
+  secretHash: string;
+  /** Versión de token: se incrementa al rotar o revocar para invalidar JWTs activos de inmediato. */
+  tokenVersion: number;
+  scopes: BusinessApiScope[];
+  status: BusinessApiClientStatus;
+  /** Lista opcional de IPs o rangos CIDR IPv4 permitidos (vacío = cualquier IP). */
+  allowedIps: string[];
+  /** Tope máximo por dispersión individual (centavos COP). null = tope de seguridad por defecto. */
+  maxDisbursementMinor: bigint | null;
+  /** Tope máximo diario acumulado por credencial (centavos COP, día calendario Bogotá). */
+  dailyDisbursementLimitMinor: bigint | null;
+  /** Acumulador de dispersiones del día calendario Bogotá (YYYY-MM-DD). */
+  dailyDispersedDate: string | null;
+  dailyDispersedMinor: bigint;
+  /** Webhook opcional HTTPS para notificaciones en tiempo real. */
+  webhookUrl: string | null;
+  /** Secreto HMAC-SHA256 del webhook (solo se usa para firmar eventos salientes). */
+  webhookSecret: string | null;
+  /** Contadores de protección anti fuerza bruta sobre client_secret. */
+  failedAuthAttempts: number;
+  lockedUntil: Date | null;
+  lastUsedAt: Date | null;
+  lastUsedIp: string | null;
+  requestCount: number;
+  createdByEmail: string;
+  createdAt: Date;
+  updatedAt: Date;
+  revokedAt: Date | null;
+  revokedReason: string | null;
+}
+
+export interface BusinessApiAuditLog {
+  id: string;
+  userId: string;
+  clientId: string;
+  clientName: string;
+  method: string;
+  path: string;
+  action: string;
+  statusCode: number;
+  amountMinor: bigint | null;
+  referenceId: string | null;
+  ip: string;
+  createdAt: Date;
+}
+
 
 

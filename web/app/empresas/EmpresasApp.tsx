@@ -25,6 +25,7 @@ import {
 import { EmpresasHomeDashboard } from "./EmpresasHomeDashboard";
 import { BeneficiariosPanel, DispersionesCopPanel, RecaudadoresPanel } from "./EmpresasRecaudoTabs";
 import { EmpresasSendWizard } from "./EmpresasSendWizard";
+import { EmpresasApiPanel } from "./EmpresasApiPanel";
 import s from "./empresas.module.css";
 
 const msg = (e: unknown) => (e instanceof EmpresasApiError || e instanceof Error ? e.message : "Ocurrió un error inesperado.");
@@ -232,7 +233,7 @@ const STATUS_LABEL = {
   blocked: { t: "Bloqueada", c: s.pillBad },
 } as const;
 
-type TabId = "home" | "collectors" | "beneficiaries" | "dispersions" | "accounts" | "send" | "devices" | "cards";
+type TabId = "home" | "collectors" | "beneficiaries" | "dispersions" | "accounts" | "send" | "devices" | "cards" | "api";
 
 const TAB_TITLES: Record<TabId, string> = {
   home: "Cuenta principal",
@@ -243,6 +244,7 @@ const TAB_TITLES: Record<TabId, string> = {
   send: "Cuenta Bre-B · Enviar por Bre-B",
   devices: "Dispositivos · Neo Box",
   cards: "Tarjetas de colaboradores",
+  api: "API Bre-B · Desarrolladores",
 };
 
 type SearchItem = { id: string; label: string; hint: string; keywords: string; run: () => void };
@@ -387,6 +389,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [accounts, setAccounts] = useState<BusinessBrebAccount[]>([]);
   const [devices, setDevices] = useState<BusinessDevice[]>([]);
   const [cards, setCards] = useState<BusinessCard[]>([]);
+  const [apiActiveCount, setApiActiveCount] = useState<number>(0);
   const [tab, setTab] = useState<TabId>("home");
   const [showKey, setShowKey] = useState(false);
   const [showSendPicker, setShowSendPicker] = useState(false);
@@ -395,13 +398,14 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
 
   const load = useCallback(async () => {
     try {
-      const [o, p, q, a, d, c] = await Promise.all([
+      const [o, p, q, a, d, c, apiSt] = await Promise.all([
         empresasApi.me(),
         empresasApi.payments(),
         empresasApi.qrs().catch(() => ({ items: [] })),
         empresasApi.accounts().catch(() => ({ items: [] })),
         empresasApi.devices().catch(() => ({ items: [] })),
         empresasApi.cards().catch(() => ({ items: [] })),
+        empresasApi.apiStatus().catch(() => null),
       ]);
       setData(o);
       setPayments(p.items);
@@ -409,6 +413,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
       setAccounts(a.items);
       setDevices(d.items);
       setCards(c.items);
+      if (apiSt) setApiActiveCount(apiSt.clients.filter((cl) => cl.status === "active").length);
       setErr(null);
     } catch (ex) {
       if (ex instanceof EmpresasApiError && ex.status === 401) {
@@ -446,7 +451,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
 
   const b = data.business;
   const st = STATUS_LABEL[b.status];
-  const feat = b.features ?? { receiveBreb: true, sendBreb: true, issueCards: true };
+  const feat = { receiveBreb: true, sendBreb: true, issueCards: true, apiAccess: true, ...(b.features ?? {}) };
   const activeAccounts = accounts.filter((a) => a.state !== "disabled");
   const activeCards = cards.filter((c) => c.status !== "canceled");
   const searchItems: SearchItem[] = [
@@ -459,6 +464,13 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     { id: "accounts", label: "Cuentas Bre-B", hint: "Subcuentas y QR de cobro", keywords: "cuentas subcuentas qr breb", run: () => setTab("accounts") },
     { id: "devices", label: "Dispositivos", hint: "Neo Box y datáfonos", keywords: "dispositivo neo box terminal", run: () => setTab("devices") },
     { id: "cards", label: "Tarjetas", hint: "Tarjetas de colaboradores", keywords: "tarjeta virtual colaborador", run: () => setTab("cards") },
+    {
+      id: "api",
+      label: "API Bre-B",
+      hint: "Client ID, Secret, generar, consultar y dispersar",
+      keywords: "api breb desarrolladores client id secret oauth webhook dispersion generar consultar",
+      run: () => setTab("api"),
+    },
     ...accounts.slice(0, 20).map((a) => ({
       id: `acc-${a.id}`,
       label: a.label,
@@ -537,6 +549,17 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <rect x="2" y="5" width="20" height="14" rx="2" />
               <line x1="2" y1="10" x2="22" y2="10" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="API Bre-B"
+            className={`${s.railBtn} ${tab === "api" ? s.railBtnOn : ""}`}
+            onClick={() => setTab("api")}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <polyline points="16 18 22 12 16 6" />
+              <polyline points="8 6 2 12 8 18" />
             </svg>
           </button>
         </div>
@@ -675,6 +698,15 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             </svg>
             <span>Tarjetas</span>
             <span className={s.sideBadge}>{feat.issueCards ? activeCards.length : "Off"}</span>
+          </button>
+
+          <button type="button" className={`${s.sideItem} ${tab === "api" ? s.sideItemOn : ""}`} onClick={() => setTab("api")}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <polyline points="16 18 22 12 16 6" />
+              <polyline points="8 6 2 12 8 18" />
+            </svg>
+            <span>API</span>
+            <span className={s.sideBadge}>{feat.apiAccess === false ? "Off" : apiActiveCount > 0 ? apiActiveCount : "Web"}</span>
           </button>
         </nav>
 
@@ -815,6 +847,16 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
             )
           ) : tab === "devices" ? (
             <DevicesPanel devices={devices} accounts={accounts} canManage={b.status === "approved"} onChanged={load} />
+          ) : tab === "api" ? (
+            feat.apiAccess !== false ? (
+              <EmpresasApiPanel business={b} onCountChange={setApiActiveCount} />
+            ) : (
+              <LockedFeature
+                feature="API Bre-B"
+                title="API Bre-B pendiente de activación"
+                desc="Integra nuestros servicios de generación de QRs, consulta y dispersión Bre-B directamente desde tu servidor mediante credenciales OAuth 2.0. Solicita su activación con tu asesor."
+              />
+            )
           ) : feat.issueCards ? (
             <CardsPanel availableMinor={data.balance.availableMinor} cards={cards} onChanged={load} />
           ) : (

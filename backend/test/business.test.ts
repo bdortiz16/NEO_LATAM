@@ -231,7 +231,7 @@ describe('Neo Empresas', () => {
       reason: 'Ajuste permisos',
     });
     expect(featOff.status).toBe(200);
-    expect(featOff.body.features).toEqual({ receiveBreb: false, sendBreb: true, issueCards: true });
+    expect(featOff.body.features).toEqual({ receiveBreb: false, sendBreb: true, issueCards: true, apiAccess: true });
 
     const l1 = await json('POST', '/v1/business/login', { email: 'gerencia@andina.co', password: 'Andina2026!' });
     const lv1 = await json('POST', '/v1/business/login/verify', { otpId: l1.body.otpId, code: '123456' });

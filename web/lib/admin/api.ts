@@ -184,6 +184,7 @@ export interface AdminApi {
   reviewBusiness(id: string, decision: "approved" | "rejected", reason: string): Promise<AdminBusiness>;
   setBusinessStatus(id: string, status: "approved" | "suspended" | "blocked", reason: string): Promise<AdminBusiness>;
   setBusinessFeatures(id: string, patch: Partial<BusinessFeatures>, reason: string): Promise<AdminBusiness>;
+  revokeBusinessApiClient(businessId: string, clientDbId: string, reason: string): Promise<unknown>;
   reconcileBusinesses(): Promise<{ keys: number; credited: number }>;
   businessInvites(): Promise<{ items: BusinessInviteDto[] }>;
   createBusinessInvite(input: {
@@ -377,6 +378,8 @@ export function createHttpApi(baseUrl: string): AdminApi {
       req("PATCH", `/admin/businesses/${encodeURIComponent(id)}/status`, { status, reason }),
     setBusinessFeatures: (id, patch, reason) =>
       req("PATCH", `/admin/businesses/${encodeURIComponent(id)}/features`, { ...patch, reason }),
+    revokeBusinessApiClient: (businessId, clientDbId, reason) =>
+      req("POST", `/admin/businesses/${encodeURIComponent(businessId)}/api-clients/${encodeURIComponent(clientDbId)}/revoke`, { reason }),
     reconcileBusinesses: () => req("POST", "/admin/businesses/reconcile"),
     businessInvites: () => req("GET", "/admin/business-invites"),
     createBusinessInvite: (input) => req("POST", "/admin/business-invites", input),

@@ -2306,9 +2306,16 @@ export function createMockApi(): AdminApi {
       requireReason(reason);
       const b = mockBusinesses.find((x) => x.id === bid);
       if (!b) throw new ApiError(404, "NOT_FOUND", "Empresa no encontrada.");
-      b.features = { receiveBreb: true, sendBreb: false, issueCards: false, ...(b.features ?? {}), ...patch };
+      b.features = { receiveBreb: true, sendBreb: false, issueCards: false, apiAccess: true, ...(b.features ?? {}), ...patch };
       audit("business.features_update", "customer", bid, reason);
       return clone(b);
+    },
+    async revokeBusinessApiClient(bid, clientDbId, reason) {
+      await latency();
+      requirePerm("customers:freeze");
+      requireReason(reason);
+      audit("business.api_client_revoke", "customer", bid, `${clientDbId}: ${reason}`);
+      return { id: clientDbId, status: "revoked" };
     },
     async reconcileBusinesses() {
       await latency();

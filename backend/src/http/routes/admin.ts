@@ -273,7 +273,11 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
   });
   app.get('/admin/businesses/:id', guard('dashboard:read'), async (req) => {
     const { id } = parse(IdParam, req.params);
-    return services.business.adminGet(id);
+    const [detail, api] = await Promise.all([
+      services.business.adminGet(id),
+      services.businessApi.adminGetBusinessApiSummary(id),
+    ]);
+    return { ...detail, api };
   });
   app.get('/admin/businesses/:id/documents/:side', guard('pii:read'), async (req, reply) => {
     const { id, side } = parse(z.object({ id: z.string().min(1), side: z.enum(['front', 'back']) }), req.params);
@@ -312,12 +316,18 @@ export function registerAdminRoutes(app: FastifyInstance, container: Container, 
         receiveBreb: z.boolean().optional(),
         sendBreb: z.boolean().optional(),
         issueCards: z.boolean().optional(),
+        apiAccess: z.boolean().optional(),
         reason: Reason,
       }),
       req.body,
     );
     const { reason, ...patch } = b;
     return services.business.adminSetFeatures(ctx(req), id, patch, reason);
+  });
+  app.post('/admin/businesses/:id/api-clients/:clientId/revoke', guard('customers:freeze'), async (req) => {
+    const { id, clientId } = parse(z.object({ id: z.string().min(1).max(64), clientId: z.string().min(1).max(64) }), req.params);
+    const { reason } = parse(z.object({ reason: Reason }), req.body);
+    return services.businessApi.adminRevokeClient(ctx(req), id, clientId, reason);
   });
   app.post('/admin/businesses/reconcile', guard('treasury:write'), async () => services.business.reconcileAll());
 

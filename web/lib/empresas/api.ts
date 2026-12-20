@@ -36,6 +36,7 @@ export interface BusinessFeatures {
   receiveBreb: boolean;
   sendBreb: boolean;
   issueCards: boolean;
+  apiAccess?: boolean;
 }
 export interface Overview {
   business: {
@@ -418,7 +419,167 @@ export const empresasApi = {
   }) => call<BusinessBeneficiaryItem>("POST", "/business/beneficiaries", input, true),
   deleteBeneficiary: (id: string) =>
     call<{ ok: true; id: string }>("DELETE", `/business/beneficiaries/${encodeURIComponent(id)}`, undefined, true),
+
+  // API Bre-B para desarrolladores (solo portal web Neo Empresas)
+  apiStatus: () => call<BusinessApiStatusPayload>("GET", "/business/api/status", undefined, true),
+  apiPreviewAgreement: (questionnaire: BusinessApiQuestionnaire) =>
+    call<BusinessApiAgreementPreview>("POST", "/business/api/agreement/preview", questionnaire, true),
+  apiAgreementOtp: () => call<CodeChallenge>("POST", "/business/api/agreement/otp", {}, true),
+  apiAcceptAgreement: (input: {
+    questionnaire: BusinessApiQuestionnaire;
+    declarations: BusinessApiDeclarations;
+    documentSha256: string;
+    otpId: string;
+    code: string;
+  }) => call<BusinessApiCertificatePayload>("POST", "/business/api/agreement/accept", input, true),
+  apiCertificate: () => call<BusinessApiCertificatePayload>("GET", "/business/api/agreement/certificate", undefined, true),
+  apiClientOtp: () => call<CodeChallenge>("POST", "/business/api/clients/otp", {}, true),
+  apiCreateClient: (input: {
+    name: string;
+    scopes: BusinessApiScope[];
+    allowedIps?: string[];
+    maxDisbursementMinor?: number | null;
+    dailyDisbursementLimitMinor?: number | null;
+    webhookUrl?: string | null;
+    otpId: string;
+    code: string;
+  }) => call<BusinessApiCreateClientResponse>("POST", "/business/api/clients", input, true),
+  apiUpdateClient: (
+    id: string,
+    patch: {
+      name?: string;
+      status?: "active" | "paused";
+      scopes?: BusinessApiScope[];
+      allowedIps?: string[];
+      maxDisbursementMinor?: number | null;
+      dailyDisbursementLimitMinor?: number | null;
+      webhookUrl?: string | null;
+      otpId?: string;
+      code?: string;
+    },
+  ) => call<{ client: BusinessApiClientItem; webhookSecret?: string }>("PATCH", `/business/api/clients/${encodeURIComponent(id)}`, patch, true),
+  apiRotateClient: (id: string, input: { otpId: string; code: string }) =>
+    call<{ client: BusinessApiClientItem; clientSecret: string }>("POST", `/business/api/clients/${encodeURIComponent(id)}/rotate`, input, true),
+  apiRevokeClient: (id: string, reason?: string) =>
+    call<BusinessApiClientItem>("DELETE", `/business/api/clients/${encodeURIComponent(id)}`, { reason }, true),
 };
+
+export type BusinessApiScope = "breb:read" | "breb:generate" | "breb:disperse";
+export type BusinessApiUseCase = "collections_qr" | "dispersions_payouts" | "erp_reconciliation" | "marketplace_gateway";
+export type BusinessApiVolumeRange = "under_50m" | "50m_250m" | "250m_1000m" | "over_1000m";
+
+export interface BusinessApiQuestionnaire {
+  signerName: string;
+  signerRole: string;
+  signerDocType: "CC" | "CE" | "PA";
+  signerDocNumber: string;
+  hasLegalAuthority: boolean;
+  useCases: BusinessApiUseCase[];
+  secretStorageConfirmed: boolean;
+  estimatedMonthlyVolumeCop: BusinessApiVolumeRange;
+  securityEmail: string;
+}
+
+export interface BusinessApiDeclarations {
+  acceptedTerms: boolean;
+  acceptedCredentialCustody: boolean;
+  acceptedBrebRules: boolean;
+  acceptedComplianceSagrilaft: boolean;
+  acceptedDataProcessing: boolean;
+}
+
+export interface BusinessApiAgreementSummary {
+  id: string;
+  certificateNumber: string;
+  termsVersion: string;
+  isCurrentVersion: boolean;
+  documentSha256: string;
+  integrityVerified: boolean;
+  signerName: string;
+  signerRole: string;
+  signerDocType: "CC" | "CE" | "PA";
+  signerDocNumber: string;
+  signerEmail: string;
+  signerIp: string;
+  signedAt: string;
+  questionnaire: BusinessApiQuestionnaire;
+  declarations: BusinessApiDeclarations;
+}
+
+export interface BusinessApiAgreementPreview {
+  termsVersion: string;
+  documentMarkdown: string;
+  documentSha256: string;
+  questionnaire: BusinessApiQuestionnaire;
+}
+
+export interface BusinessApiCertificatePayload extends BusinessApiAgreementSummary {
+  documentMarkdown: string;
+  printableHtml: string;
+}
+
+export interface BusinessApiClientItem {
+  id: string;
+  name: string;
+  environment: "live" | "sandbox";
+  clientId: string;
+  secretPrefix: string;
+  scopes: BusinessApiScope[];
+  status: "active" | "paused" | "revoked";
+  allowedIps: string[];
+  maxDisbursementMinor: string;
+  dailyDisbursementLimitMinor: string;
+  dailyDispersedMinor: string;
+  webhookUrl: string | null;
+  hasWebhookSecret: boolean;
+  lastUsedAt: string | null;
+  lastUsedIp: string | null;
+  requestCount: number;
+  createdByEmail: string;
+  createdAt: string;
+  updatedAt: string;
+  revokedAt: string | null;
+  revokedReason: string | null;
+}
+
+export interface BusinessApiCreateClientResponse {
+  client: BusinessApiClientItem;
+  clientSecret: string;
+  webhookSecret: string | null;
+}
+
+export interface BusinessApiAuditLogItem {
+  id: string;
+  clientId: string;
+  clientName: string;
+  method: string;
+  path: string;
+  action: string;
+  statusCode: number;
+  amountMinor: string | null;
+  referenceId: string | null;
+  ip: string;
+  createdAt: string;
+}
+
+export interface BusinessApiStatusPayload {
+  apiAccessEnabled: boolean;
+  businessStatus: BusinessStatus;
+  features: BusinessFeatures;
+  termsVersion: string;
+  baseUrl: string;
+  tokenTtlSeconds: number;
+  defaults: {
+    maxDisbursementMinor: string;
+    dailyDisbursementLimitMinor: string;
+    hardMaxDisbursementMinor: string;
+    hardMaxDailyLimitMinor: string;
+  };
+  transferFeeRule?: { mode: string; percent?: number; fixedMinor?: string; minMinor?: string };
+  agreement: BusinessApiAgreementSummary | null;
+  clients: BusinessApiClientItem[];
+  recentLogs: BusinessApiAuditLogItem[];
+}
 
 export interface BusinessBeneficiaryItem {
   id: string;

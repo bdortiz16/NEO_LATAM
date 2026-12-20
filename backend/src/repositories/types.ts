@@ -30,6 +30,9 @@ import type {
   User,
   BusinessDevice,
   BusinessInvite,
+  BusinessApiAgreement,
+  BusinessApiClient,
+  BusinessApiAuditLog,
   SecurityTicket,
 } from '../domain/types.js';
 import type {
@@ -346,6 +349,28 @@ export interface CollectorStateRepo {
   save(snapshot: CollectorStateSnapshot): Promise<void>;
 }
 
+export interface BusinessApiAgreementRepo {
+  create(a: BusinessApiAgreement): Promise<void>;
+  byId(id: string): Promise<BusinessApiAgreement | null>;
+  latestByUser(userId: string): Promise<BusinessApiAgreement | null>;
+  listByUser(userId: string): Promise<BusinessApiAgreement[]>;
+  nextSequence(): Promise<number>;
+}
+
+export interface BusinessApiClientRepo {
+  create(c: BusinessApiClient): Promise<void>;
+  update(c: BusinessApiClient): Promise<void>;
+  byId(id: string): Promise<BusinessApiClient | null>;
+  byClientId(clientId: string): Promise<BusinessApiClient | null>;
+  listByUser(userId: string): Promise<BusinessApiClient[]>;
+  listAll(): Promise<BusinessApiClient[]>;
+}
+
+export interface BusinessApiLogRepo {
+  append(entry: BusinessApiAuditLog): Promise<void>;
+  listByUser(userId: string, limit?: number): Promise<BusinessApiAuditLog[]>;
+}
+
 export interface Repositories {
   users: UserRepo;
   devices: DeviceRepo;
@@ -384,6 +409,9 @@ export interface Repositories {
   securityTickets: SecurityTicketRepo;
   businessInvites: BusinessInviteRepo;
   businessDevices: BusinessDeviceRepo;
+  businessApiAgreements: BusinessApiAgreementRepo;
+  businessApiClients: BusinessApiClientRepo;
+  businessApiLogs: BusinessApiLogRepo;
   collectorState?: CollectorStateRepo;
 }
 

@@ -34,6 +34,7 @@ import { BeneficiaryService } from './services/beneficiaries.js';
 import { TransferService } from './services/transfers.js';
 import { FxService } from './services/fx.js';
 import { BusinessService } from './services/business.js';
+import { BusinessApiService } from './services/business-api.js';
 import { CollectorService } from './services/collectors.js';
 import { DepositService } from './services/deposits.js';
 import { DeviceService, TransactionService } from './services/feed.js';
@@ -63,6 +64,7 @@ export const LOG_REDACT_PATHS = [
   'req.headers["x-payload-digest"]',
   'req.headers["x-admin-key"]',
   'req.headers["cf-access-jwt-assertion"]',
+  'req.headers["x-neo-signature"]',
   'req.headers.cookie',
   '*.password',
   '*.currentPassword',
@@ -76,6 +78,10 @@ export const LOG_REDACT_PATHS = [
   '*.signature',
   '*.refreshToken',
   '*.accessToken',
+  '*.access_token',
+  '*.clientSecret',
+  '*.client_secret',
+  '*.webhookSecret',
   '*.token',
   '*.documentNumber',
   '*.privateKey',
@@ -308,6 +314,8 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
   const deposits = new DepositService(deps, ledger, limits, mutex);
   const authService = new AuthService(deps, mutex);
   const business = new BusinessService(deps, authService, ledger, deposits, audit, mutex);
+  const businessApi = new BusinessApiService(deps, authService, business, ledger, deposits, idempotency, audit, mutex);
+  businessApi.start();
   const collectors = new CollectorService(deps, authService, audit, ledger, push, mutex);
   collectors.hydrateFromStoreSync();
   admin.pixRouting.onUpdated = (routing) => collectors.invalidateProviderCache(routing.collectorProvider);
@@ -333,6 +341,7 @@ export function createContainer(config: AppConfig, o: ContainerOverrides = {}) {
     fx: new FxService(deps, ledger, limits, idempotency, mutex),
     deposits,
     business,
+    businessApi,
     collectors,
     transactions: new TransactionService(deps),
     devices,

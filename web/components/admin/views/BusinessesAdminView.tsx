@@ -689,6 +689,7 @@ function BusinessDetailPanel({ id, onBack }: { id: string; onBack: () => void })
   const [statusModal, setStatusModal] = useState<"approved" | "suspended" | "blocked" | null>(null);
   const [featureModal, setFeatureModal] = useState<{ key: keyof BusinessFeatures; next: boolean; label: string } | null>(null);
   const [reviewModal, setReviewModal] = useState<"approved" | "rejected" | null>(null);
+  const [apiRevokeModal, setApiRevokeModal] = useState<{ id: string; name: string; clientId: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -726,7 +727,7 @@ function BusinessDetailPanel({ id, onBack }: { id: string; onBack: () => void })
   if (error) return <ErrorBox message={error} onRetry={() => void reload()} />;
   if (loading || !data) return <Skeleton rows={8} />;
 
-  const f = data.features ?? { receiveBreb: true, sendBreb: false, issueCards: false };
+  const f = { receiveBreb: true, sendBreb: false, issueCards: false, apiAccess: true, ...(data.features ?? {}) };
 
   return (
     <>
@@ -817,6 +818,7 @@ function BusinessDetailPanel({ id, onBack }: { id: string; onBack: () => void })
                 ["receiveBreb", "Recaudo y QRs Bre-B", "Permite generar llaves/QRs de cobro en Mono y recibir pagos."],
                 ["sendBreb", "Envíos de dinero por Bre-B", "Permite transferir saldo COP hacia cualquier llave Bre-B."],
                 ["issueCards", "Tarjetas virtuales para clientes", "Permite emitir tarjetas con saldo asignado para clientes o equipo."],
+                ["apiAccess", "API Bre-B (solo web)", "Permite firmar el contrato legal y crear credenciales Client ID/Secret para generar, consultar y dispersar vía API."],
               ] as const
             ).map(([key, label, desc]) => (
               <div
@@ -850,6 +852,93 @@ function BusinessDetailPanel({ id, onBack }: { id: string; onBack: () => void })
           </div>
         </Panel>
       </div>
+
+      <Panel title="API Bre-B · Contrato legal y credenciales">
+        {!data.api?.agreement ? (
+          <Empty>Esta empresa todavía no ha firmado el contrato legal para habilitar la API Bre-B.</Empty>
+        ) : (
+          <div style={{ display: "grid", gap: 14 }}>
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 10,
+                background: "#f8f9fc",
+                border: "1px solid #e5e8f0",
+                fontSize: 13,
+                display: "grid",
+                gap: 4,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <strong>Certificado {data.api.agreement.certificateNumber}</strong>
+                <Badge tone={data.api.agreement.integrityVerified ? "ok" : "bad"}>
+                  {data.api.agreement.integrityVerified ? "SHA-256 íntegro ✓" : "Integridad inválida"}
+                </Badge>
+                <span className={s.faint}>v{data.api.agreement.termsVersion}</span>
+              </div>
+              <div>
+                <strong>Firmante:</strong> {data.api.agreement.signerName} ({data.api.agreement.signerRole}) ·{" "}
+                {data.api.agreement.signerDocType} {data.api.agreement.signerDocNumber}
+              </div>
+              <div className={s.faint} style={{ fontSize: 12 }}>
+                Firmado: {formatDateTime(data.api.agreement.signedAt)} · IP: {data.api.agreement.signerIp} · SHA-256:{" "}
+                <code>{data.api.agreement.documentSha256.slice(0, 24)}…</code>
+              </div>
+            </div>
+
+            {data.api.clients.length === 0 ? (
+              <div className={s.faint} style={{ fontSize: 13 }}>
+                Contrato firmado; sin credenciales API creadas todavía.
+              </div>
+            ) : (
+              <div className={s.tableWrap}>
+                <table className={s.table}>
+                  <thead>
+                    <tr>
+                      <th>Credencial</th>
+                      <th>Permisos</th>
+                      <th>Estado</th>
+                      <th>Uso</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.api.clients.map((cl) => (
+                      <tr key={cl.id}>
+                        <td>
+                          <strong>{cl.name}</strong>
+                          <div className={s.faint} style={{ fontSize: 12 }}>
+                            <code>{cl.clientId}</code>
+                          </div>
+                        </td>
+                        <td style={{ fontSize: 12 }}>{cl.scopes.join(", ")}</td>
+                        <td>
+                          <Badge tone={cl.status === "active" ? "ok" : cl.status === "paused" ? "warn" : "bad"}>{cl.status}</Badge>
+                        </td>
+                        <td style={{ fontSize: 12 }}>
+                          {cl.requestCount} reqs
+                          {cl.lastUsedAt ? <div className={s.faint}>{formatDateTime(cl.lastUsedAt)}</div> : null}
+                        </td>
+                        <td className={s.right}>
+                          {cl.status !== "revoked" ? (
+                            <GuardedButton
+                              allowed={can("customers:freeze")}
+                              className={`${s.btnSm} ${s.btnDanger}`}
+                              onClick={() => setApiRevokeModal({ id: cl.id, name: cl.name, clientId: cl.clientId })}
+                            >
+                              Revocar
+                            </GuardedButton>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </Panel>
 
       <Panel title="Documento de identidad del representante (ambos lados)">
         {!data.documents?.hasFront && !data.documents?.hasBack ? (
@@ -932,6 +1021,28 @@ function BusinessDetailPanel({ id, onBack }: { id: string; onBack: () => void })
           await api.setBusinessFeatures(id, { [featureModal.key]: featureModal.next }, reason);
           toast("Funcionalidad actualizada");
           setFeatureModal(null);
+          setTick((t) => t + 1);
+        }}
+      />
+
+      <ReasonDialog
+        open={apiRevokeModal !== null}
+        title={apiRevokeModal ? `Revocar credencial API · ${apiRevokeModal.name}` : ""}
+        description={
+          apiRevokeModal ? (
+            <>
+              Se revocará <code>{apiRevokeModal.clientId}</code> y todos sus tokens Bearer activos quedarán invalidados al instante.
+            </>
+          ) : null
+        }
+        confirmLabel="Revocar credencial"
+        danger
+        onClose={() => setApiRevokeModal(null)}
+        onConfirm={async (reason) => {
+          if (!api || !apiRevokeModal) return;
+          await api.revokeBusinessApiClient(id, apiRevokeModal.id, reason);
+          toast("Credencial API revocada");
+          setApiRevokeModal(null);
           setTick((t) => t + 1);
         }}
       />

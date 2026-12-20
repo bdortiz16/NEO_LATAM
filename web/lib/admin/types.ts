@@ -825,6 +825,7 @@ export interface BusinessFeatures {
   receiveBreb: boolean;
   sendBreb: boolean;
   issueCards: boolean;
+  apiAccess?: boolean;
 }
 export interface BusinessKeyDto {
   id: string;
@@ -853,9 +854,48 @@ export interface AdminBusiness {
   balanceMinor: string;
   key: BusinessKeyDto | null;
 }
+export interface AdminBusinessApiAgreementDto {
+  id: string;
+  certificateNumber: string;
+  termsVersion: string;
+  isCurrentVersion: boolean;
+  documentSha256: string;
+  integrityVerified: boolean;
+  signerName: string;
+  signerRole: string;
+  signerDocType: string;
+  signerDocNumber: string;
+  signerEmail: string;
+  signerIp: string;
+  signedAt: string;
+}
+export interface AdminBusinessApiClientDto {
+  id: string;
+  name: string;
+  environment: "live" | "sandbox";
+  clientId: string;
+  secretPrefix: string;
+  scopes: string[];
+  status: "active" | "paused" | "revoked";
+  allowedIps: string[];
+  maxDisbursementMinor: string;
+  dailyDisbursementLimitMinor: string;
+  dailyDispersedMinor: string;
+  webhookUrl: string | null;
+  lastUsedAt: string | null;
+  lastUsedIp: string | null;
+  requestCount: number;
+  createdAt: string;
+  revokedAt: string | null;
+  revokedReason: string | null;
+}
 export interface AdminBusinessDetail extends AdminBusiness {
   heldMinor: string;
   keys: BusinessKeyDto[];
+  api?: {
+    agreement: AdminBusinessApiAgreementDto | null;
+    clients: AdminBusinessApiClientDto[];
+  };
   recentTransactions: {
     id: string;
     payerName: string;

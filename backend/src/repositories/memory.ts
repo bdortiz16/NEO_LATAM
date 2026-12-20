@@ -30,6 +30,9 @@ import type {
   SavingsConfig,
   BusinessDevice,
   BusinessInvite,
+  BusinessApiAgreement,
+  BusinessApiClient,
+  BusinessApiAuditLog,
   SecurityTicket,
   Transaction,
   User,
@@ -89,6 +92,10 @@ export function createMemoryRepositories(): Repositories {
   const securityTickets = new Map<string, SecurityTicket>();
   const businessInvites = new Map<string, BusinessInvite>();
   const businessDevices = new Map<string, BusinessDevice>();
+  const businessApiAgreements = new Map<string, BusinessApiAgreement>();
+  const businessApiClients = new Map<string, BusinessApiClient>();
+  const businessApiLogs: BusinessApiAuditLog[] = [];
+  let apiAgreementSeq = 100;
   let collectorState: CollectorStateSnapshot | null = null;
   let savingsConfig: SavingsConfig = {
     rates: [
@@ -176,6 +183,10 @@ export function createMemoryRepositories(): Repositories {
         securityTickets: Array.from(securityTickets.entries()),
         businessInvites: Array.from(businessInvites.entries()),
         businessDevices: Array.from(businessDevices.entries()),
+        businessApiAgreements: Array.from(businessApiAgreements.entries()),
+        businessApiClients: Array.from(businessApiClients.entries()),
+        businessApiLogs: businessApiLogs.slice(-2000),
+        apiAgreementSeq,
         pixOrders: Array.from(pixOrders.entries()),
         culqiOrders: Array.from(culqiOrders.entries()),
         collectorState,
@@ -249,6 +260,10 @@ export function createMemoryRepositories(): Repositories {
       if (data.securityTickets) for (const [k, v] of data.securityTickets) securityTickets.set(k, v);
       if (data.businessInvites) for (const [k, v] of data.businessInvites) businessInvites.set(k, v);
       if (data.businessDevices) for (const [k, v] of data.businessDevices) businessDevices.set(k, v);
+      if (data.businessApiAgreements) for (const [k, v] of data.businessApiAgreements) businessApiAgreements.set(k, v);
+      if (data.businessApiClients) for (const [k, v] of data.businessApiClients) businessApiClients.set(k, v);
+      if (data.businessApiLogs) for (const e of data.businessApiLogs) businessApiLogs.push(e);
+      if (typeof data.apiAgreementSeq === 'number') apiAgreementSeq = data.apiAgreementSeq;
       if (data.pixOrders) for (const [k, v] of data.pixOrders) pixOrders.set(k, v);
       if (data.culqiOrders) for (const [k, v] of data.culqiOrders) culqiOrders.set(k, v);
       if (data.collectorState && typeof data.collectorState === 'object') {
@@ -977,6 +992,68 @@ export function createMemoryRepositories(): Repositories {
       },
       async listAll() {
         return [...culqiOrders.values()].sort(byCreatedDesc).map(clone);
+      },
+    },
+    businessApiAgreements: {
+      async create(a) {
+        businessApiAgreements.set(a.id, deep(a));
+        save();
+      },
+      async byId(id) {
+        const v = businessApiAgreements.get(id);
+        return v ? deep(v) : null;
+      },
+      async latestByUser(userId) {
+        const list = [...businessApiAgreements.values()].filter((x) => x.userId === userId).sort(byCreatedDesc);
+        return list[0] ? deep(list[0]) : null;
+      },
+      async listByUser(userId) {
+        return [...businessApiAgreements.values()].filter((x) => x.userId === userId).sort(byCreatedDesc).map((x) => deep(x));
+      },
+      async nextSequence() {
+        apiAgreementSeq += 1;
+        save();
+        return apiAgreementSeq;
+      },
+    },
+    businessApiClients: {
+      async create(c) {
+        businessApiClients.set(c.id, deep(c));
+        save();
+      },
+      async update(c) {
+        businessApiClients.set(c.id, deep(c));
+        save();
+      },
+      async byId(id) {
+        const v = businessApiClients.get(id);
+        return v ? deep(v) : null;
+      },
+      async byClientId(clientId) {
+        const v = find(businessApiClients, (x) => x.clientId === clientId);
+        return v ? deep(v) : null;
+      },
+      async listByUser(userId) {
+        return [...businessApiClients.values()].filter((x) => x.userId === userId).sort(byCreatedDesc).map((x) => deep(x));
+      },
+      async listAll() {
+        return [...businessApiClients.values()].sort(byCreatedDesc).map((x) => deep(x));
+      },
+    },
+    businessApiLogs: {
+      async append(entry) {
+        businessApiLogs.push(deep(entry));
+        if (businessApiLogs.length > 2500) {
+          businessApiLogs.splice(0, businessApiLogs.length - 2000);
+        }
+        save();
+      },
+      async listByUser(userId, limit = 50) {
+        return businessApiLogs
+          .filter((x) => x.userId === userId)
+          .sort(byCreatedDesc)
+          .slice(0, Math.min(Math.max(limit, 1), 200))
+          .map((x) => deep(x));
       },
     },
     collectorState: {
