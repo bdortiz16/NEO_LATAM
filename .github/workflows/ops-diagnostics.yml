@@ -27,18 +27,18 @@ jobs:
       BUCKET: ${{ secrets.AWS_DEPLOY_BUCKET }}
       DIAG_PUBLIC_KEY: |
         -----BEGIN PUBLIC KEY-----
-        MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEArVKSM9Z0Vx+YYaKdm7LG
-        LJHWaG20+4XWASZZdhpRKn3ImeZafczpJw9q3VEKgpyDNOxHrUJJKKcYu/xCR1tm
-        axZ2lFMIcY4iES92GDZMDDtpCbksNRcc2z4PUN+GPp4U/BRO6L/X9e/QVaHr8Bbg
-        XVzNI6m5gXZERwB7l/LBTs5UYee83LU6ff2DFyh4WDllPSwWE7ZJ6OB60meGSLqC
-        crKxQZ2uI5so43kh6ZKLy+wTBDjIRF386wODCebZbd+AYt6Dqb/IJask7CyA2ShF
-        QD5IFPQfdRs0J2P2yRhZWcQT1Qly+j51wsd0hf+DTr5qgGIRH4OKdWA8rVqOJ616
-        bSAt2zCqoeH3+xUjpkduM6zllvQC12P25V9wxK1313EcvtwlnzCf7s/nSxApYiTI
-        asG7Bynb5QGcKn94izqxSl8wj2vG1e+xVHDw6NkmDf0lK3NdUKYMz5kARryyAEmw
-        K7/AjQv5eKTQPql6/nqMip6lB902A7MHTvA6MvFyhAtyu1h4U/vV6Dmr39tVAvVw
-        LZYaU+fSn3ISS3mfZFnNw2PKRygUDshtAnSBIKNrsh4RU1WulSDb5n2ct/U328mT
-        JSDSQPX5MROUZXxsSxgKK+mMSRq/hx0LcbFL2uH06oD38pA6+aT/ywgqMyEeNd1w
-        leX2XX1+96zydGmW0vON92MCAwEAAQ==
+        MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA2QhPU8Y7Vfhrv9/48SXc
+        BpKAG1QAIJZmtJuEk14OanTMHZmwu0Sn2BlI2yoFuc8rGPLQuLObmhxwBhjbj/kL
+        ERiaQunWHkOCM3c9JbzXR1DkoA/xoZAK1MB+YoBrXvTLIT8hLN7EDBG+vGBAsuXR
+        e7peGvJAKJeBwaQGOkpB4R/JcRM1OT0rHT0w7a2ee1nVXOnQinyVxK71VzeF0l3T
+        zRmMZlFkDqvxXcdmUzhzTHcgzxlzyetQKYfb6DsRVN/eon+Q4lRxmsH6FQRBWzMt
+        00dSddNOncBZvmrIa30dzGgA7n/INFDoGu/yWblkHBkqPzjjEEmbDvvG3ZuqZGVC
+        4/MP5BGvSG7FM9lNyhGlT5TlDBTYE0QGtMQLc96VDWcQNaktn4gNXHwg8w9jzM2l
+        6oXSSSRZb3Flhmi+Q6VNr/IDaD0ckUy0opEb/UA52ovWIDi7IjePvPX3FZ/OaVcc
+        oxSPO5JgPcI3v65whVPbaMsZ0F9Km2aO0LM1fxxvgTP4fB/xViCcuxcyq9uPVH+X
+        1zzvs/cs4c43EG3UGxugG7nugbBE2Tmt3Lqq9Do8BVeOXHNKpvj/mzIKJiB601cB
+        N1fd04ojvGJVNfxfost30cDBKdbe4+68MJTaiD965eQGnkesZjfqlz2TTOCjfOlu
+        uZwiGcDF7uUdF2E3mCbasa0CAwEAAQ==
         -----END PUBLIC KEY-----
     steps:
       - name: Enmascarar identificadores de AWS en los logs
@@ -67,21 +67,56 @@ jobs:
           OUT=/tmp/cuypay-diag.txt
           {
             echo "== date"; date -u
-            echo "== ec2_ipv4"; curl -fsS --max-time 5 https://checkip.amazonaws.com || true
             echo "== docker ps"; docker ps -a --format '{{.Names}} | {{.Image}} | {{.Status}}'
-            echo "== inspect"; docker inspect cuypay-backend --format 'RestartCount={{.RestartCount}} OOMKilled={{.State.OOMKilled}} StartedAt={{.State.StartedAt}} ExitCode={{.State.ExitCode}} MemLimit={{.HostConfig.Memory}} RestartPolicy={{.HostConfig.RestartPolicy.Name}} Ports={{json .HostConfig.PortBindings}}'
-            echo "== container code check"
-            docker exec cuypay-backend sh -c 'ls -la /app/dist/src/services/beneficiaries.js /app/dist/src/adapters/mono/live.js /app/dist/services/beneficiaries.js 2>&1; grep -c RESOLVE_DEADLINE_MS /app/dist/src/services/beneficiaries.js /app/dist/services/beneficiaries.js 2>&1; grep -c resolve_timeout /app/dist/src/services/beneficiaries.js /app/dist/services/beneficiaries.js 2>&1; grep -E "^(BREB_PAYOUT_PROVIDER|MONO_BASE_URL|PROVIDERS_MODE|NODE_ENV|OTP_PROVIDER_MODE)=" /app/.env.runtime 2>&1 || true; env | grep -E "^(BREB_PAYOUT_PROVIDER|MONO_BASE_URL|PROVIDERS_MODE|NODE_ENV|OTP_PROVIDER_MODE)=" 2>&1 || true'
-            echo "== ec2 mono reachability"
-            curl -sS -o /dev/null -w 'mono_oauth_head code=%{http_code} dns=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} total=%{time_total}\n' --max-time 10 https://breb-participant.mono.la/api/v1/oauth/token || true
-            echo "== stats"; docker stats --no-stream
-            echo "== free"; free -m
-            echo "== uptime"; uptime
-            echo "== listen"; ss -ltnp
-            echo "== services"; for s in nginx caddy httpd haproxy cloudflared; do printf '%s=' "\$s"; systemctl is-active "\$s" 2>/dev/null || true; done
-            echo "== nginx"; grep -rhiE 'timeout|proxy_pass|keepalive|listen|server_name' /etc/nginx 2>/dev/null | head -80
-            echo "== oom"; dmesg 2>/dev/null | grep -iE 'oom|killed process' | tail -20; journalctl -k --since '-1 day' 2>/dev/null | grep -iE 'oom|killed process' | tail -20
-            echo "== logs"; docker logs --since ${SINCE_SAFE} cuypay-backend 2>&1 | grep -v '/health' | tail -n 5000
+            echo "== ia2pay_live_probe"
+            docker exec cuypay-backend node -e '
+              const crypto = require("node:crypto");
+              const fs = require("node:fs");
+              const envFile = process.env.RUNTIME_ENV_FILE || "/app/.env.runtime";
+              const fileEnv = {};
+              if (fs.existsSync(envFile)) {
+                for (const line of fs.readFileSync(envFile, "utf8").split(/\r?\n/)) {
+                  const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+                  if (!m) continue;
+                  let v = m[2].trim();
+                  if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) v = v.slice(1, -1);
+                  fileEnv[m[1]] = v;
+                }
+              }
+              const key = (fileEnv.IA2PAY_API_KEY || process.env.IA2PAY_API_KEY || "").trim();
+              const secret = (fileEnv.IA2PAY_API_SECRET || process.env.IA2PAY_API_SECRET || "").trim();
+              const base = (fileEnv.IA2PAY_BASE_URL || process.env.IA2PAY_BASE_URL || "https://api.ia2pay.net").replace(/[/]+$/, "");
+              async function call(path, query) {
+                const ts = String(Date.now());
+                const sig = crypto.createHmac("sha256", secret).update("GET" + path + ts).digest("hex");
+                const url = base + path + (query ? "?" + query : "");
+                const r = await fetch(url, { headers: { Accept: "application/json", Authorization: "Bearer " + key, "X-Timestamp": ts, "X-Signature": sig } });
+                return { status: r.status, text: await r.text() };
+              }
+              (async () => {
+                const list = await call("/v2/crypto_api/orders", "page=1&limit=5");
+                console.log("LIST_STATUS:", list.status);
+                console.log("LIST_BODY:", list.text.slice(0, 14000));
+                const storePath = process.env.STORE_PATH || "/tmp/cuypay_store.json";
+                const ids = new Set();
+                if (fs.existsSync(storePath)) {
+                  const st = JSON.parse(fs.readFileSync(storePath, "utf8"));
+                  const rawCols = (st.collectorState && st.collectorState.collections) || [];
+                  const colsArr = Array.isArray(rawCols) ? rawCols.map(x => Array.isArray(x) ? x[1] : x) : Object.values(rawCols);
+                  const latestCols = colsArr.slice(-3);
+                  console.log("STORE_LATEST_COLS:", JSON.stringify(latestCols, null, 2).slice(0, 8000));
+                  for (const c of latestCols) {
+                    if (c && c.provider === "ia2pay" && c.providerRequestId) ids.add(String(c.providerRequestId));
+                  }
+                }
+                for (const oid of Array.from(ids).slice(-2)) {
+                  const one = await call("/v2/crypto_api/orders/" + encodeURIComponent(oid), "");
+                  console.log("ONE_ID:", oid, "ONE_STATUS:", one.status);
+                  console.log("ONE_BODY:", one.text.slice(0, 8000));
+                }
+              })().catch(e => console.error("PROBE_ERR:", e.message));
+            '
+            echo "== webhook_logs"; docker logs --since ${SINCE_SAFE} cuypay-backend 2>&1 | grep -iE 'webhooks/ia2pay|ia2pay api error|ia2pay batch|429' | tail -n 60
           } > \$OUT 2>&1
           gzip -f \$OUT
           curl -fsS -X PUT -T \$OUT.gz '${PUT_URL}'
@@ -99,88 +134,10 @@ jobs:
             case "$STATUS" in Success) break;; Failed|Cancelled|TimedOut) exit 1;; esac
           done
           aws s3 cp "s3://$BUCKET/$KEY" /tmp/diag.txt.gz --only-show-errors
-          # El rol de deploy no tiene s3:DeleteObject fuera de su artefacto: se sobrescribe vacío
-          # (también los diagnósticos anteriores) para no dejar logs en claro en el bucket.
           for k in $(aws s3 ls "s3://$BUCKET/diag/" | awk '{print $4}'); do
             : | aws s3 cp - "s3://$BUCKET/diag/$k" --only-show-errors || true
           done
           aws s3 rm "s3://$BUCKET/$KEY" --only-show-errors || true
-      - name: Collect App Store Connect TestFlight crashes (silencioso → cifrado)
-        env:
-          ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
-        run: |
-          set +e
-          pip install --quiet pyjwt cryptography requests
-          python3 - <<'PY' > /tmp/asc_diag.txt 2>&1
-          import json, os, time, jwt, requests
-          key = os.environ.get("ASC_KEY_CONTENT", "")
-          if not key:
-              print("ASC_KEY_CONTENT missing")
-              raise SystemExit(0)
-          now = int(time.time())
-          token = jwt.encode(
-              {"iss": "a2afdadf-5348-49b3-ae25-ddfc0a930044", "iat": now - 10, "exp": now + 900, "aud": "appstoreconnect-v1"},
-              key,
-              algorithm="ES256",
-              headers={"kid": "Y4G39PY7CG", "typ": "JWT"},
-          )
-          hdrs = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-          def get(url):
-              r = requests.get(url, headers=hdrs, timeout=20)
-              return r.status_code, r.text
-          st, txt = get("https://api.appstoreconnect.apple.com/v1/apps?filter[bundleId]=com.cuypay.app")
-          print("APPS status:", st)
-          if st != 200:
-              print(txt[:1000])
-              raise SystemExit(0)
-          apps = json.loads(txt).get("data", [])
-          if not apps:
-              print("no app")
-              raise SystemExit(0)
-          app_id = apps[0]["id"]
-          print("APP_ID:", app_id)
-          st, txt = get(f"https://api.appstoreconnect.apple.com/v1/apps/{app_id}/betaFeedbackCrashSubmissions?limit=15")
-          print("BETA_CRASHES status:", st)
-          if st == 200:
-              subs = json.loads(txt).get("data", [])
-              print("BETA_CRASHES count:", len(subs))
-              for s in subs[:8]:
-                  attrs = s.get("attributes", {})
-                  print("--- CRASH SUBMISSION", s.get("id"), json.dumps({k: attrs.get(k) for k in ("createdDate","comment","deviceModel","osVersion","appPlatform","buildBundleId","connectionType")}, ensure_ascii=False))
-                  cst, ctxt = get(f"https://api.appstoreconnect.apple.com/v1/betaFeedbackCrashSubmissions/{s['id']}/crashLog")
-                  print("  crashLog status:", cst, "len:", len(ctxt))
-                  print(ctxt[:12000])
-          else:
-              print(txt[:1000])
-          st, txt = get(f"https://api.appstoreconnect.apple.com/v1/apps/{app_id}/builds?sort=-uploadedDate&limit=5")
-          print("BUILDS status:", st)
-          if st == 200:
-              builds = json.loads(txt).get("data", [])
-              for b in builds:
-                  bid = b["id"]
-                  ver = b.get("attributes", {}).get("version")
-                  up = b.get("attributes", {}).get("uploadedDate")
-                  print(f"=== BUILD {ver} ({bid}) uploaded={up}")
-                  dst, dtxt = get(f"https://api.appstoreconnect.apple.com/v1/builds/{bid}/diagnosticSignatures?limit=10")
-                  print("  diagSignatures status:", dst)
-                  if dst == 200:
-                      sigs = json.loads(dtxt).get("data", [])
-                      print("  diagSignatures count:", len(sigs))
-                      for sig in sigs[:5]:
-                          print("   SIG:", sig.get("id"), json.dumps(sig.get("attributes", {}), ensure_ascii=False))
-                          lst, ltxt = get(f"https://api.appstoreconnect.apple.com/v1/diagnosticSignatures/{sig['id']}/logs?limit=2")
-                          print("   LOGS status:", lst, ltxt[:6000])
-          PY
-          if [ -f /tmp/diag.txt.gz ]; then
-            gunzip -c /tmp/diag.txt.gz > /tmp/combined.txt
-          else
-            : > /tmp/combined.txt
-          fi
-          printf '\n\n==================== ASC CRASHES ====================\n' >> /tmp/combined.txt
-          cat /tmp/asc_diag.txt >> /tmp/combined.txt
-          gzip -f /tmp/combined.txt
-          mv /tmp/combined.txt.gz /tmp/diag.txt.gz
-          rm -f /tmp/asc_diag.txt
       - name: Cifrar resultado
         run: |
           set -euo pipefail
