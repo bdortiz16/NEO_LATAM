@@ -27,18 +27,18 @@ jobs:
       BUCKET: ${{ secrets.AWS_DEPLOY_BUCKET }}
       DIAG_PUBLIC_KEY: |
         -----BEGIN PUBLIC KEY-----
-        MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEArVKSM9Z0Vx+YYaKdm7LG
-        LJHWaG20+4XWASZZdhpRKn3ImeZafczpJw9q3VEKgpyDNOxHrUJJKKcYu/xCR1tm
-        axZ2lFMIcY4iES92GDZMDDtpCbksNRcc2z4PUN+GPp4U/BRO6L/X9e/QVaHr8Bbg
-        XVzNI6m5gXZERwB7l/LBTs5UYee83LU6ff2DFyh4WDllPSwWE7ZJ6OB60meGSLqC
-        crKxQZ2uI5so43kh6ZKLy+wTBDjIRF386wODCebZbd+AYt6Dqb/IJask7CyA2ShF
-        QD5IFPQfdRs0J2P2yRhZWcQT1Qly+j51wsd0hf+DTr5qgGIRH4OKdWA8rVqOJ616
-        bSAt2zCqoeH3+xUjpkduM6zllvQC12P25V9wxK1313EcvtwlnzCf7s/nSxApYiTI
-        asG7Bynb5QGcKn94izqxSl8wj2vG1e+xVHDw6NkmDf0lK3NdUKYMz5kARryyAEmw
-        K7/AjQv5eKTQPql6/nqMip6lB902A7MHTvA6MvFyhAtyu1h4U/vV6Dmr39tVAvVw
-        LZYaU+fSn3ISS3mfZFnNw2PKRygUDshtAnSBIKNrsh4RU1WulSDb5n2ct/U328mT
-        JSDSQPX5MROUZXxsSxgKK+mMSRq/hx0LcbFL2uH06oD38pA6+aT/ywgqMyEeNd1w
-        leX2XX1+96zydGmW0vON92MCAwEAAQ==
+        MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAzyi5frwfAagTMUOYA3Lr
+        1/FOYg0lnaoWwZ089ycfXN2vqvZeprrYxWkmvgHZC1rRcsWT8CBjegH59v4Zbxi2
+        fduPGZGYzzfgIdoytsUW2cKWL7N9L1zLs1Om3VyQgBxdSp+GlCSdgmGPa/uCEz6i
+        7Fo9+TaXT2DwOjVoJXfrgyCZqNLoux0zLpGSQpW+VkxHHRh/qSVotafu2OycYnp7
+        lMN1ufWnliIhoKX0IIfiI4oAcW6souhv1ZomjUN4sV7CL3hayFxoAcGRXA2O3tVo
+        TUDtGGtymV7pMimfOnaELJjXopiZR27AgODW2HWf0kqzRg/dy0vGwQDqscfsGO/L
+        mRxdmR1hzNLLuhO6D+prPsmSUjBeDNJDzMYBwKbtzdhzTfy0TRSDX3mU11uZFLIt
+        vppLZHxbx3XoDXUrYky1ldPnp+IlBL/c+/8ZMvJVilpsGpsmFGjJpBatEmB7uTOx
+        RQHhdLZ52bg3sPR7WKoJymD/89gtMkOAiA4tjGJGk6ILZYHFEK5k541HDbUT9cno
+        djwmU/xeeFLASMgW2vAALF3hEElhcCwJyCtgW3+bH5wCqRH563IaIx6Hij5sck3c
+        PgTYEHW+8zHNK0GTYu/zqzCDrA/VxtESAbc9ixkO3ZEY//zUZbk7XnbNBTQvX7tB
+        Ub5tJ1mOyj+MqZsAsBv5ApkCAwEAAQ==
         -----END PUBLIC KEY-----
     steps:
       - name: Enmascarar identificadores de AWS en los logs
@@ -67,21 +67,80 @@ jobs:
           OUT=/tmp/cuypay-diag.txt
           {
             echo "== date"; date -u
-            echo "== ec2_ipv4"; curl -fsS --max-time 5 https://checkip.amazonaws.com || true
-            echo "== docker ps"; docker ps -a --format '{{.Names}} | {{.Image}} | {{.Status}}'
-            echo "== inspect"; docker inspect cuypay-backend --format 'RestartCount={{.RestartCount}} OOMKilled={{.State.OOMKilled}} StartedAt={{.State.StartedAt}} ExitCode={{.State.ExitCode}} MemLimit={{.HostConfig.Memory}} RestartPolicy={{.HostConfig.RestartPolicy.Name}} Ports={{json .HostConfig.PortBindings}}'
-            echo "== container code check"
-            docker exec cuypay-backend sh -c 'ls -la /app/dist/src/services/beneficiaries.js /app/dist/src/adapters/mono/live.js /app/dist/services/beneficiaries.js 2>&1; grep -c RESOLVE_DEADLINE_MS /app/dist/src/services/beneficiaries.js /app/dist/services/beneficiaries.js 2>&1; grep -c resolve_timeout /app/dist/src/services/beneficiaries.js /app/dist/services/beneficiaries.js 2>&1; grep -E "^(BREB_PAYOUT_PROVIDER|MONO_BASE_URL|PROVIDERS_MODE|NODE_ENV|OTP_PROVIDER_MODE)=" /app/.env.runtime 2>&1 || true; env | grep -E "^(BREB_PAYOUT_PROVIDER|MONO_BASE_URL|PROVIDERS_MODE|NODE_ENV|OTP_PROVIDER_MODE)=" 2>&1 || true'
-            echo "== ec2 mono reachability"
-            curl -sS -o /dev/null -w 'mono_oauth_head code=%{http_code} dns=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} total=%{time_total}\n' --max-time 10 https://breb-participant.mono.la/api/v1/oauth/token || true
-            echo "== stats"; docker stats --no-stream
-            echo "== free"; free -m
-            echo "== uptime"; uptime
-            echo "== listen"; ss -ltnp
-            echo "== services"; for s in nginx caddy httpd haproxy cloudflared; do printf '%s=' "\$s"; systemctl is-active "\$s" 2>/dev/null || true; done
-            echo "== nginx"; grep -rhiE 'timeout|proxy_pass|keepalive|listen|server_name' /etc/nginx 2>/dev/null | head -80
-            echo "== oom"; dmesg 2>/dev/null | grep -iE 'oom|killed process' | tail -20; journalctl -k --since '-1 day' 2>/dev/null | grep -iE 'oom|killed process' | tail -20
-            echo "== logs"; docker logs --since ${SINCE_SAFE} cuypay-backend 2>&1 | grep -v '/health' | tail -n 5000
+            echo "== ia2pay_live_probe"
+            docker exec cuypay-backend node -e '
+              const crypto = require("node:crypto");
+              const fs = require("node:fs");
+              const base = (process.env.IA2PAY_BASE_URL || "https://api.ia2pay.net").replace(/\/+$/, "");
+              const apiKey = (process.env.IA2PAY_API_KEY || "").trim();
+              const apiSecret = (process.env.IA2PAY_API_SECRET || "").trim();
+              async function call(path, query) {
+                const ts = String(Date.now());
+                const sig = crypto.createHmac("sha256", apiSecret).update("GET" + path + ts, "utf8").digest("hex");
+                const url = base + path + (query ? "?" + query : "");
+                const r = await fetch(url, {
+                  headers: { Authorization: "Bearer " + apiKey, "X-Timestamp": ts, "X-Signature": sig, Accept: "application/json" }
+                });
+                return { status: r.status, text: await r.text() };
+              }
+              (async () => {
+                const list = await call("/v2/crypto_api/orders", "page=1&limit=5");
+                console.log("LIST_STATUS:", list.status);
+                console.log("LIST_BODY:", list.text);
+                const listIds = [];
+                try {
+                  const parsed = JSON.parse(list.text);
+                  const arr = (parsed.data && parsed.data.orders) || [];
+                  for (const o of arr) {
+                    if (o && o.order_id && String(o.type || "").toLowerCase().includes("receive")) {
+                      listIds.push(String(o.order_id));
+                    }
+                  }
+                } catch {}
+
+                const storePath = process.env.STORE_PATH || "/tmp/cuypay_store.json";
+                const storeIds = [];
+                if (fs.existsSync(storePath)) {
+                  const st = JSON.parse(fs.readFileSync(storePath, "utf8"));
+                  const rawCols = (st.collectorState && st.collectorState.collections) || [];
+                  const colsArr = Array.isArray(rawCols) ? rawCols.map(x => Array.isArray(x) ? x[1] : x) : Object.values(rawCols);
+                  const iaCols = colsArr.filter(c => c && c.provider === "ia2pay").slice(-4);
+                  console.log("LATEST_STORE_COLS:", JSON.stringify(iaCols.map(c => ({
+                    id: c.id, status: c.status, providerRequestId: c.providerRequestId,
+                    payerName: c.payerName, payerDocument: c.payerDocument, payerBankIspb: c.payerBankIspb,
+                    endToEndId: c.endToEndId, payers: c.payers, createdAt: c.createdAt, paidAt: c.paidAt
+                  })), null, 2));
+                  for (const c of iaCols) if (c.providerRequestId) storeIds.push(String(c.providerRequestId));
+
+                  const rawPix = st.pixOrders || [];
+                  const pixArr = Array.isArray(rawPix) ? rawPix.map(x => Array.isArray(x) ? x[1] : x) : Object.values(rawPix);
+                  const latestPix = pixArr.slice(-4);
+                  console.log("LATEST_STORE_PIX:", JSON.stringify(latestPix.map(p => ({
+                    id: p.id, status: p.status, providerOrderId: p.providerOrderId,
+                    payerName: p.payerName, payerDocument: p.payerDocument, payerBankIspb: p.payerBankIspb,
+                    endToEndId: p.endToEndId, payers: p.payers, createdAt: p.createdAt, paidAt: p.paidAt
+                  })), null, 2));
+                  for (const p of latestPix) if (p.providerOrderId) storeIds.push(String(p.providerOrderId));
+
+                  const rawTxns = st.transactions || [];
+                  const txnsArr = Array.isArray(rawTxns) ? rawTxns.map(x => Array.isArray(x) ? x[1] : x) : Object.values(rawTxns);
+                  const pixTxns = txnsArr.filter(t => t && t.type === "deposit" && (String(t.providerRef || "").includes("ia2pay") || String(t.title || "").includes("PIX") || String(t.subtitle || "").includes("PIX"))).slice(-5);
+                  console.log("LATEST_PIX_TXNS:", JSON.stringify(pixTxns.map(t => ({
+                    id: t.id, status: t.status, title: t.title, subtitle: t.subtitle,
+                    payerName: t.payerName, payerDocument: t.payerDocument, payerBankIspb: t.payerBankIspb,
+                    endToEndId: t.endToEndId, description: t.description, providerRef: t.providerRef, createdAt: t.createdAt
+                  })), null, 2));
+                }
+
+                const uniqueIds = Array.from(new Set([...listIds.slice(0, 3), ...storeIds.slice(-3)])).slice(0, 4);
+                for (const oid of uniqueIds) {
+                  const one = await call("/v2/crypto_api/orders/" + encodeURIComponent(oid), "");
+                  console.log("ONE_ID:", oid, "ONE_STATUS:", one.status);
+                  console.log("ONE_BODY:", one.text);
+                }
+              })().catch(e => console.error("PROBE_ERR:", e.message));
+            '
+            echo "== ia2pay_logs"; docker logs --since ${SINCE_SAFE} cuypay-backend 2>&1 | grep -iE 'webhooks/ia2pay|ia2pay api error|ia2pay batch|ia2pay poll|ia2pay order' | tail -n 30
           } > \$OUT 2>&1
           gzip -f \$OUT
           curl -fsS -X PUT -T \$OUT.gz '${PUT_URL}'
