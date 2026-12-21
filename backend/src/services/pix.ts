@@ -526,12 +526,12 @@ export class PixService {
         (o) =>
           o.status === 'completed' &&
           (!o.payerName || !o.payerDocument || !o.endToEndId) &&
-          nowMs - o.createdAt.getTime() < 72 * 60 * 60_000,
+          nowMs - o.createdAt.getTime() < 14 * 24 * 60 * 60_000,
       )
       .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
     for (const o of needsMeta) {
       const remote = lookupPrefetched(o);
-      if (remote && remote.payers.length > 0) {
+      if (remote && remote.payers.some((p) => Boolean(p.payerName && p.payerDocument && p.endToEndId))) {
         this.lastBackgroundCheck.set(o.id, nowMs);
         await this.syncIa2PayOrder(o, remote).catch(() => undefined);
         continue;
@@ -564,7 +564,7 @@ export class PixService {
         (o) =>
           o.status === 'completed' &&
           (!o.payerName || !o.payerDocument || !o.endToEndId) &&
-          nowMs - o.createdAt.getTime() < 72 * 60 * 60 * 1000 &&
+          nowMs - o.createdAt.getTime() < 14 * 24 * 60 * 60 * 1000 &&
           nowMs - (this.lastBackgroundCheck.get(o.id) ?? 0) >= 20_000,
       )
       .slice(0, 2);
@@ -604,7 +604,7 @@ export class PixService {
     const needsMetadataBackfill =
       o.status === 'completed' &&
       (!o.payerName || !o.payerDocument || !o.endToEndId) &&
-      this.d.clock.now().getTime() - o.createdAt.getTime() < 72 * 60 * 60 * 1000;
+      this.d.clock.now().getTime() - o.createdAt.getTime() < 14 * 24 * 60 * 60 * 1000;
     if (this.shouldSyncOrder(o) || needsMetadataBackfill) {
       return this.presentOrder(await this.syncIa2PayOrder(o).catch(() => o));
     }
@@ -643,17 +643,19 @@ export class PixService {
     if (!this.d.ia2pay && !prefetchedRemote) return order;
     let remote = prefetchedRemote ?? (await this.d.ia2pay!.getOrder(order.providerOrderId));
     if (!remote) return order;
-    // Si el listado paginado (prefetchedRemote) confirmó el pago pero no incluyó payers[],
-    // consultamos 1 vez GET /orders/{id} para incluir nombre, documento y E2E desde la primera acreditación.
+    // El listado general GET /orders de Ia2Pay aún no incluye payers[]; cuando una orden pasa a Processing
+    // o ya está pagada sin payers[], consultamos GET /orders/{id} (con enfriamiento en LiveIa2PayGateway)
+    // para acreditar apenas haya E2E y registrar nombre + CPF/CNPJ desde el primer instante.
+    const prefetchedNormalized = normalizeIa2PayOrderStatus(remote.status);
     if (
       prefetchedRemote &&
       this.d.ia2pay &&
-      isIa2PayRemoteOrderPaid(remote) &&
       remote.payers.length === 0 &&
-      !order.transactionId
+      !order.transactionId &&
+      (isIa2PayRemoteOrderPaid(remote) || prefetchedNormalized === 'processing')
     ) {
       const detailed = await this.d.ia2pay.getOrder(order.providerOrderId).catch(() => null);
-      if (detailed && detailed.payers.length > 0) {
+      if (detailed && (detailed.payers.length > 0 || isIa2PayRemoteOrderPaid(detailed))) {
         remote = detailed;
       }
     }

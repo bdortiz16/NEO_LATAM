@@ -508,18 +508,20 @@ export class LiveIa2PayGateway implements Ia2PayGateway {
     if (cached) {
       if (nowMs < this.rateLimitedUntilMs) return cached.order;
       const ageMs = nowMs - cached.cachedAt;
-      const needsDetailCheck =
-        !cached.fromDetail &&
-        isIa2PayRemoteOrderPaid(cached.order) &&
-        cached.order.payers.length === 0;
+      const expectsPayers =
+        isIa2PayRemoteOrderPaid(cached.order) || normalizeIa2PayOrderStatus(cached.order.status) === 'processing';
+      const hasCompletePayer = cached.order.payers.some(
+        (p) => Boolean(p.payerName && p.payerDocument && p.endToEndId),
+      );
+      const needsDetailCheck = !cached.fromDetail && expectsPayers && !hasCompletePayer;
       if (ageMs < this.orderCacheTtlMs) {
         if (!needsDetailCheck) return cached.order;
         const lastDetail = this.lastDetailFetchAt.get(key) ?? 0;
         if (nowMs - lastDetail < this.detailCooldownMs) return cached.order;
       } else if (
         cached.fromDetail &&
-        isIa2PayRemoteOrderPaid(cached.order) &&
-        cached.order.payers.length === 0 &&
+        expectsPayers &&
+        !hasCompletePayer &&
         nowMs - (this.lastDetailFetchAt.get(key) ?? cached.cachedAt) < this.detailCooldownMs
       ) {
         return cached.order;

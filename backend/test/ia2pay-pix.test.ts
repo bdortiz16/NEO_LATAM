@@ -429,6 +429,90 @@ describe('Ia2Pay Crypto API v2 · Recepción PIX (Neo Personas)', () => {
     expect(cachedDuring429?.payers[0]?.payerName).toBe('Carlos Pereira');
     expect(detailCalls).toBe(1);
   });
+
+  it('consulta GET /orders/{id} cuando el listado general devuelve Processing sin payers[] y respeta cooldown', async () => {
+    let nowMs = 2_000_000;
+    let detailCalls = 0;
+
+    const fetchMock: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/v2/crypto_api/orders?')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              orders: [
+                {
+                  order_id: 'ord_proc_1',
+                  type: 'ReceivePix',
+                  coin: 'USDT',
+                  fiat: 'BRL',
+                  crypto_amount: '3.5',
+                  fiat_amount: '20.0',
+                  status: 'Processing',
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      detailCalls += 1;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            order_id: 'ord_proc_1',
+            type: 'ReceivePix',
+            coin: 'USDT',
+            fiat: 'BRL',
+            crypto_amount: '3.5',
+            fiat_amount: '20.0',
+            status: 'Processing',
+            payers: [
+              {
+                payer_name: 'JPVL INTERMEDIACOES DE SERVICOS E NEGOCIOS LTDA',
+                payer_document: '46406250000127',
+                payer_bank_ispb: '33630661',
+                end_to_end_id: 'E33630661202612211200ABC12345678',
+                amount: '20.0',
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    };
+
+    const gw = new LiveIa2PayGateway({
+      baseUrl: 'https://api.ia2pay.net',
+      apiKey: 'k_test',
+      apiSecret: 's_test',
+      logger: pino({ level: 'silent' }),
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+    });
+
+    const listed = await gw.listOrders(1, 50);
+    expect(listed[0]?.payers).toEqual([]);
+    expect(detailCalls).toBe(0);
+
+    // Aunque listOrders acaba de cachear la orden en Processing sin payers[], getOrder consulta el detalle una sola vez.
+    const detail = await gw.getOrder('ord_proc_1');
+    expect(detailCalls).toBe(1);
+    expect(detail?.payers[0]).toMatchObject({
+      payerName: 'JPVL INTERMEDIACOES DE SERVICOS E NEGOCIOS LTDA',
+      payerDocument: '46406250000127',
+      payerBankIspb: '33630661',
+      endToEndId: 'E33630661202612211200ABC12345678',
+    });
+
+    // Llamadas posteriores dentro del TTL no repiten GET /orders/{id}.
+    nowMs += 1_000;
+    const cached = await gw.getOrder('ord_proc_1');
+    expect(detailCalls).toBe(1);
+    expect(cached?.payers[0]?.payerDocument).toBe('46406250000127');
+  });
 });
 
 

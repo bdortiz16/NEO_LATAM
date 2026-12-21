@@ -2469,19 +2469,23 @@ export class CollectorService {
     try {
       let remote = prefetchedRemote ?? (await this.d.ia2pay!.getOrder(col.providerRequestId));
       if (remote) {
-        const st = normalizeIa2PayOrderStatus(remote.status);
-        if (isIa2PayRemoteOrderPaid(remote)) {
-          if (
-            prefetchedRemote &&
-            this.d.ia2pay &&
-            remote.payers.length === 0 &&
-            col.status !== 'paid'
-          ) {
-            const detailed = await this.d.ia2pay.getOrder(col.providerRequestId).catch(() => null);
-            if (detailed && detailed.payers.length > 0) {
-              remote = detailed;
-            }
+        let st = normalizeIa2PayOrderStatus(remote.status);
+        // El listado general GET /orders de Ia2Pay aún no incluye payers[]; si la orden está en Processing
+        // o pagada sin payers[], consultamos GET /orders/{id} (con cooldown) para acreditar al instante con CPF/CNPJ.
+        if (
+          prefetchedRemote &&
+          this.d.ia2pay &&
+          remote.payers.length === 0 &&
+          col.status !== 'paid' &&
+          (isIa2PayRemoteOrderPaid(remote) || st === 'processing')
+        ) {
+          const detailed = await this.d.ia2pay.getOrder(col.providerRequestId).catch(() => null);
+          if (detailed && (detailed.payers.length > 0 || isIa2PayRemoteOrderPaid(detailed))) {
+            remote = detailed;
+            st = normalizeIa2PayOrderStatus(remote.status);
           }
+        }
+        if (isIa2PayRemoteOrderPaid(remote)) {
           const primary = remote.payers[0] ?? null;
           // «payment confirmed» / E2E Bacen ya implica PIX pagado: se acredita sin esperar la entrega final del USDT.
           await this.settlePaidCollection(col, {
@@ -2599,12 +2603,12 @@ export class CollectorService {
           col.provider === 'ia2pay' &&
           col.status === 'paid' &&
           (!col.payerName || !col.payerDocument || !col.endToEndId) &&
-          nowMs - col.createdAt.getTime() < 72 * 60 * 60_000,
+          nowMs - col.createdAt.getTime() < 14 * 24 * 60 * 60_000,
       )
       .sort((a, b) => (this.lastBackgroundCheck.get(a.id) ?? 0) - (this.lastBackgroundCheck.get(b.id) ?? 0));
     for (const col of needsMeta) {
       const remote = this.lookupPrefetchedIa2Pay(col, prefetched);
-      if (remote && remote.payers.length > 0) {
+      if (remote && remote.payers.some((p) => Boolean(p.payerName && p.payerDocument && p.endToEndId))) {
         this.lastBackgroundCheck.set(col.id, nowMs);
         await this.pollIa2PayCollection(col, remote);
         continue;
@@ -2637,7 +2641,7 @@ export class CollectorService {
         (col) =>
           col.status === 'paid' &&
           (!col.payerName || !col.payerDocument || !col.endToEndId) &&
-          nowMs - col.createdAt.getTime() < 72 * 60 * 60_000 &&
+          nowMs - col.createdAt.getTime() < 14 * 24 * 60 * 60_000 &&
           nowMs - (this.lastBackgroundCheck.get(col.id) ?? 0) >= 20_000,
       )
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
@@ -2683,7 +2687,7 @@ export class CollectorService {
     const nowMs = this.d.clock.now().getTime();
     const needsMetaBackfill =
       col.status === 'paid' &&
-      (!col.payerName || !col.endToEndId || !col.transactionHash || !col.payers?.length);
+      (!col.payerName || !col.payerDocument || !col.endToEndId || !col.transactionHash || !col.payers?.length);
     if (this.shouldSyncIa2PayCollection(col, nowMs) || needsMetaBackfill) {
       await this.pollIa2PayCollection(col);
     }
@@ -2778,7 +2782,7 @@ export class CollectorService {
       col.status === 'paid' &&
       col.provider === 'ia2pay' &&
       (!col.payerName || !col.payerDocument || !col.endToEndId) &&
-      nowMs - col.createdAt.getTime() < 72 * 60 * 60 * 1000;
+      nowMs - col.createdAt.getTime() < 14 * 24 * 60 * 60 * 1000;
     if ((this.shouldSyncIa2PayCollection(col, nowMs) || needsIa2PayMetadata) && col.provider === 'ia2pay') {
       await this.pollIa2PayCollection(col);
     } else if (col.status === 'pending') {
