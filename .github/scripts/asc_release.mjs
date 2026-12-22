@@ -110,9 +110,9 @@ async function getEditableVersion(appId) {
     'METADATA_REJECTED',
     'INVALID_BINARY',
   ]);
-  const existing = versions.find(
-    (v) => v.attributes.versionString === TARGET_VERSION && editableStates.has(v.attributes.appStoreState),
-  );
+  const existing =
+    versions.find((v) => v.attributes.versionString === TARGET_VERSION && editableStates.has(v.attributes.appStoreState)) ||
+    versions.find((v) => editableStates.has(v.attributes.appStoreState));
   if (existing) return existing;
   const anyMatching = versions.find((v) => v.attributes.versionString === TARGET_VERSION);
   if (anyMatching) return anyMatching;
@@ -327,12 +327,13 @@ async function runPrepare() {
     console.log('✓ Set contentRightsDeclaration = DOES_NOT_USE_THIRD_PARTY_CONTENT');
   }
 
-  // 2) Attach Build + Copyright + Release Type to Version
+  // 2) Attach Build + VersionString + Copyright + Release Type to Version
   await asc('PATCH', `/v1/appStoreVersions/${version.id}`, {
     data: {
       type: 'appStoreVersions',
       id: version.id,
       attributes: {
+        versionString: TARGET_VERSION,
         copyright: METADATA.copyright,
         releaseType: RELEASE_TYPE,
       },
