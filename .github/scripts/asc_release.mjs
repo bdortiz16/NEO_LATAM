@@ -815,27 +815,65 @@ async function runCiEnableAppStore() {
   const wfRes = await asc('GET', `/v1/ciProducts/${prod.id}/workflows`);
   const workflows = wfRes.json.data || [];
   if (workflows.length === 0) throw new Error('No Xcode Cloud workflows found.');
-  const wf = workflows.find((w) => w.attributes.isEnabled) || workflows[0];
 
-  const actions = (wf.attributes.actions || []).map((a) => {
-    if (a.actionType === 'ARCHIVE') {
-      return { ...a, buildDistributionAudience: 'APP_STORE_ELIGIBLE' };
-    }
-    return a;
-  });
+  let targetWf = workflows.find((w) =>
+    (w.attributes.actions || []).some(
+      (a) => a.actionType === 'ARCHIVE' && a.buildDistributionAudience === 'APP_STORE_ELIGIBLE',
+    ),
+  );
 
-  await asc('PATCH', `/v1/ciWorkflows/${wf.id}`, {
-    data: {
-      type: 'ciWorkflows',
-      id: wf.id,
-      attributes: { actions },
-    },
-  });
-  console.log(`✓ Updated Xcode Cloud workflow "${wf.attributes.name}" (${wf.id}) -> buildDistributionAudience=APP_STORE_ELIGIBLE`);
+  const templateWf = workflows.find((w) => w.attributes.isEnabled) || workflows[0];
+  const fullTpl = await asc(
+    'GET',
+    `/v1/ciWorkflows/${templateWf.id}?include=product,repository,xcodeVersion,macOsVersion`,
+  );
+  const rels = fullTpl.json.data.relationships || {};
+  const repoId = rels.repository?.data?.id;
+
+  if (!targetWf) {
+    const created = await asc('POST', '/v1/ciWorkflows', {
+      data: {
+        type: 'ciWorkflows',
+        attributes: {
+          name: 'App Store Release',
+          description: 'Genera compilaciones elegibles para App Store (APP_STORE_ELIGIBLE) de Neo iOS.',
+          isEnabled: true,
+          clean: true,
+          containerFilePath: templateWf.attributes.containerFilePath || 'ios/CuyPay.xcodeproj',
+          manualBranchStartCondition: {
+            source: {
+              isAllMatch: false,
+              patterns: [{ pattern: 'main', isPrefix: false }],
+            },
+          },
+          actions: [
+            {
+              name: 'Archive - iOS App Store',
+              actionType: 'ARCHIVE',
+              destination: null,
+              buildDistributionAudience: 'APP_STORE_ELIGIBLE',
+              testConfiguration: null,
+              scheme: 'CuyPay-Prod',
+              platform: 'IOS',
+              isRequiredToPass: true,
+            },
+          ],
+        },
+        relationships: {
+          product: { data: { type: 'ciProducts', id: prod.id } },
+          repository: { data: { type: 'scmRepositories', id: repoId } },
+          xcodeVersion: { data: { type: 'ciXcodeVersions', id: rels.xcodeVersion?.data?.id } },
+          macOsVersion: { data: { type: 'ciMacOsVersions', id: rels.macOsVersion?.data?.id } },
+        },
+      },
+    });
+    targetWf = created.json.data;
+    console.log(`✓ Created Xcode Cloud workflow "${targetWf.attributes.name}" (${targetWf.id}) with APP_STORE_ELIGIBLE`);
+  } else {
+    console.log(`✓ Reusing existing APP_STORE_ELIGIBLE workflow "${targetWf.attributes.name}" (${targetWf.id})`);
+  }
 
   // Trigger a fresh APP_STORE_ELIGIBLE build run on main
-  const repoRes = await asc('GET', `/v1/ciWorkflows/${wf.id}/repository`);
-  const repoId = repoRes.json?.data?.id;
   let gitRefId = null;
   if (repoId) {
     const refsRes = await asc('GET', `/v1/scmRepositories/${repoId}/gitReferences?limit=50`);
@@ -845,16 +883,15 @@ async function runCiEnableAppStore() {
     gitRefId = mainRef?.id || null;
   }
 
-  const runBody = {
+  const runRes = await asc('POST', '/v1/ciBuildRuns', {
     data: {
       type: 'ciBuildRuns',
       relationships: {
-        workflow: { data: { type: 'ciWorkflows', id: wf.id } },
+        workflow: { data: { type: 'ciWorkflows', id: targetWf.id } },
         ...(gitRefId ? { sourceBranchOrTag: { data: { type: 'scmGitReferences', id: gitRefId } } } : {}),
       },
     },
-  };
-  const runRes = await asc('POST', '/v1/ciBuildRuns', runBody);
+  });
   const buildRun = runRes.json.data;
   console.log(`✓ Triggered Xcode Cloud APP_STORE_ELIGIBLE build run #${buildRun.attributes.number} (${buildRun.id}) status=${buildRun.attributes.executionProgress}`);
 }
