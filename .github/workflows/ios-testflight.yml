@@ -7,19 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Runner de macOS (macos-26 con fallback automático a macos-15)"
+        description: "Runner de macOS (macos-15 tiene Xcode 26.3 y arranca rápido; fallback a macos-26)"
         required: false
-        default: "macos-26"
+        default: "macos-15"
         type: choice
         options:
-          - macos-26
           - macos-15
+          - macos-26
   push:
     branches: [testflight]
 
 jobs:
   testflight:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     outputs:
       started: ${{ steps.mark.outputs.started }}
     defaults:
@@ -62,7 +62,7 @@ jobs:
   testflight-fallback:
     needs: testflight
     if: ${{ always() && needs.testflight.result != 'success' && needs.testflight.outputs.started != 'true' }}
-    runs-on: macos-15
+    runs-on: macos-26
     defaults:
       run:
         working-directory: ios
