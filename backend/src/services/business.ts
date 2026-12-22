@@ -171,6 +171,13 @@ export class BusinessService {
     const byEmail = await this.d.repos.users.byEmail(email);
     let user: User;
     if (byEmail) {
+      if (byEmail.deletedAt) {
+        throw new AppError(
+          'FORBIDDEN',
+          'Esta cuenta fue cerrada definitivamente y sus registros permanecen en custodia legal de cumplimiento (10 años). Si requieres asistencia, escribe a cumplimiento@neolatam.com.',
+          { code: 'ACCOUNT_CLOSED' },
+        );
+      }
       // Se permite reintentar el registro solo si nunca confirmó el correo.
       if (byEmail.business?.status !== 'email_pending') {
         throw new AppError('ACCOUNT_EXISTS', 'Ya existe una cuenta con este correo. Ingresa con tu contraseña.');
@@ -178,10 +185,24 @@ export class BusinessService {
       user = byEmail;
     } else {
       const byPhone = await this.d.repos.users.byPhone(phone);
+      if (byPhone?.deletedAt) {
+        throw new AppError(
+          'FORBIDDEN',
+          'Esta cuenta fue cerrada definitivamente y sus registros permanecen en custodia legal de cumplimiento (10 años). Si requieres asistencia, escribe a cumplimiento@neolatam.com.',
+          { code: 'ACCOUNT_CLOSED' },
+        );
+      }
       if (byPhone) throw new AppError('ACCOUNT_EXISTS', 'Ya existe una cuenta con este celular.');
       const duplicateNit = (await this.d.repos.users.listAll()).find(
         (u) => u.business && u.business.nit === nit && u.business.status !== 'rejected',
       );
+      if (duplicateNit?.deletedAt) {
+        throw new AppError(
+          'FORBIDDEN',
+          'La empresa con este NIT tiene una cuenta cerrada en custodia legal de cumplimiento. Contacta a cumplimiento@neolatam.com.',
+          { code: 'ACCOUNT_CLOSED' },
+        );
+      }
       if (duplicateNit) throw new AppError('ACCOUNT_EXISTS', 'Ya existe una cuenta de empresa con este NIT.');
       const [first, ...rest] = representativeName.split(' ');
       user = {
@@ -219,7 +240,7 @@ export class BusinessService {
   async signupVerify(input: { otpId: string; code: string; deviceName?: string; devicePublicKey?: string }): Promise<AuthSessionResult> {
     const otp = await this.auth.consumeEmailCode(input.otpId, input.code, 'email_verify');
     const user = otp.userId ? await this.d.repos.users.byId(otp.userId) : null;
-    if (!user?.business) throw new AppError('NOT_FOUND', 'Cuenta no encontrada');
+    if (!user?.business || user.deletedAt) throw new AppError('NOT_FOUND', 'Cuenta no encontrada');
     const now = this.d.clock.now();
     user.emailVerifiedAt = now;
     if (user.business.status === 'email_pending') user.business.status = 'pending_review';
@@ -234,7 +255,7 @@ export class BusinessService {
   /** Contraseña correcta → código al correo (segundo factor). */
   async loginStart(input: { email: string; password: string }) {
     const user = await this.d.repos.users.byEmail(input.email.trim().toLowerCase());
-    if (!user?.business || !this.auth.checkPassword(user, input.password)) {
+    if (!user?.business || user.deletedAt || !this.auth.checkPassword(user, input.password)) {
       throw new AppError('UNAUTHORIZED', 'Correo o contraseña incorrectos');
     }
     if (user.business.status === 'blocked' || user.business.status === 'suspended') {
@@ -249,7 +270,7 @@ export class BusinessService {
     if (otp?.purpose === 'email_verify') return this.signupVerify(input);
     const consumed = await this.auth.consumeEmailCode(input.otpId, input.code, 'login_step_up');
     const user = consumed.userId ? await this.d.repos.users.byId(consumed.userId) : null;
-    if (!user?.business) throw new AppError('UNAUTHORIZED', 'Cuenta no encontrada');
+    if (!user?.business || user.deletedAt) throw new AppError('UNAUTHORIZED', 'Cuenta no encontrada');
     if (user.business.status === 'blocked' || user.business.status === 'suspended') {
       throw new AppError('FORBIDDEN', 'Tu cuenta de empresa está suspendida o bloqueada.');
     }

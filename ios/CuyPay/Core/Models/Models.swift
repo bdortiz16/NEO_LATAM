@@ -235,7 +235,9 @@ struct DeleteAccountRequest: Codable, Hashable, Sendable {
 
 struct DeleteAccountResponse: Codable, Hashable, Sendable {
     var deleted: Bool
+    var closed: Bool? = nil
     var deletedAt: Date? = nil
+    var retentionUntil: Date? = nil
 }
 
 struct UpdateProfileRequest: Codable, Hashable, Sendable {

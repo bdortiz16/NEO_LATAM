@@ -82,6 +82,9 @@ export class AdminCustomerService {
       documentNumber: p.doc(kyc?.documentNumber ?? null),
       frozenAt: control?.frozenAt?.toISOString() ?? null,
       frozenReason: control?.frozenReason ?? null,
+      closedAt: u.deletedAt?.toISOString() ?? null,
+      retentionUntil: u.retentionUntil?.toISOString() ?? null,
+      deletionReason: u.deletionReason ?? null,
       kyc: kyc
         ? {
             provider: kyc.provider,
@@ -138,7 +141,13 @@ export class AdminCustomerService {
   }
 
   async unfreeze(ctx: AdminContext, id: string, reason: string) {
-    await this.getUser(id);
+    const u = await this.getUser(id);
+    if (u.deletedAt) {
+      throw new AppError(
+        'CONFLICT',
+        'La cuenta fue cerrada definitivamente por el titular y se encuentra en custodia legal de retención; no puede reactivarse.',
+      );
+    }
     return this.mutex.run(id, async () => {
       const c = await getCustomerControl(this.d, id);
       if (c.status !== 'frozen') throw new AppError('CONFLICT', 'El cliente no está congelado');

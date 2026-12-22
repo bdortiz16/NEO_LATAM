@@ -166,8 +166,12 @@ export interface User {
   business?: BusinessProfile;
   /** Solo cuentas de recaudadores (Fase 1+). */
   collector?: CollectorProfile;
-  /** Fecha en la que el titular eliminó/cerró permanentemente su cuenta (Apple Guideline 5.1.1(v)). */
+  /** Fecha en la que el titular cerró definitivamente su cuenta (Apple Guideline 5.1.1(v)). */
   deletedAt?: Date | null;
+  /** Fecha límite de retención legal obligatoria (10 años — Código de Comercio Art. 60 / SARLAFT / Ley 1581 Art. 15). */
+  retentionUntil?: Date | null;
+  /** Motivo declarado por el titular al solicitar el cierre definitivo de su cuenta. */
+  deletionReason?: string | null;
   /** Cuenta aislada de revisión para Apple App Review (sin OTP de dispositivo nuevo y sin tocar liquidez real). */
   isAppReviewAccount?: boolean;
   createdAt: Date;

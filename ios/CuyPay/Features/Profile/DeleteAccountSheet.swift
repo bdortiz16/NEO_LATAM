@@ -31,10 +31,10 @@ struct DeleteAccountSheet: View {
                                 .foregroundStyle(Theme.negative)
 
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(isPt ? "Excluir minha conta Neo" : "Eliminar mi cuenta Neo")
+                                Text(isPt ? "Encerrar e excluir minha conta Neo" : "Cerrar y eliminar mi cuenta Neo")
                                     .font(.headline.weight(.bold))
                                     .foregroundStyle(Theme.ink)
-                                Text(isPt ? "Ação permanente e irreversível" : "Acción permanente e irreversible")
+                                Text(isPt ? "Encerramento definitivo e irreversível" : "Cierre definitivo e irreversible")
                                     .font(.footnote)
                                     .foregroundStyle(Theme.negative)
                             }
@@ -44,27 +44,27 @@ struct DeleteAccountSheet: View {
                         .background(Theme.negative.opacity(0.08), in: .rect(cornerRadius: 18))
 
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(isPt ? "Antes de continuar, verifique:" : "Antes de continuar, ten en cuenta:")
+                            Text(isPt ? "O que acontece ao encerrar sua conta:" : "Qué ocurre al cerrar tu cuenta:")
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(Theme.ink)
 
                             bullet(
-                                icon: "dollarsign.circle",
-                                text: isPt
-                                    ? "Seu saldo deve estar zerado (sem valores disponíveis, retidos, poupança ou empréstimos ativos)."
-                                    : "Tu saldo en todos los bolsillos debe estar en $0 y sin ahorros bloqueados, créditos vigentes ni movimientos pendientes."
-                            )
-                            bullet(
                                 icon: "lock.slash",
                                 text: isPt
-                                    ? "Todas as sessões, chaves deste dispositivo, notificações e credenciais vinculadas serão revogadas imediatamente."
-                                    : "Se revocarán al instante tus sesiones, la llave de este dispositivo, notificaciones y credenciales vinculadas."
+                                    ? "O acesso é revogado permanentemente: removemos sua senha, sessões ativas, chave deste dispositivo, notificações push, chaves Bre-B, cartões zerados e credenciais API."
+                                    : "Tu acceso se revoca de forma permanente: eliminamos tu contraseña, sesiones activas, la llave de este dispositivo, tokens de notificaciones push, llaves Bre-B, tarjetas en $0 y credenciales API."
                             )
                             bullet(
-                                icon: "doc.text.magnifyingglass",
+                                icon: "building.columns",
                                 text: isPt
-                                    ? "Seus dados de acesso serão anonimizados; conservamos apenas os registros financeiros mínimos exigidos pela regulação vigente."
-                                    : "Tus datos personales de acceso serán anonimizados; solo conservamos los registros contables y de cumplimiento exigidos por ley (Ley 1581 / SARLAFT)."
+                                    ? "Retenção legal financeira (10 anos): por obrigação legal regulatória, contábil e de prevenção à lavagem de dinheiro (SARLAFT/UIAF e Código de Comércio Art. 60), sua identidade (KYC) e seu histórico completo de transações NÃO são apagados; permanecem bloqueados sob custódia legal restrita por 10 anos."
+                                    : "Retención legal financiera (10 años): por obligación legal en Colombia (Código de Comercio Art. 60, Ley 1581 de 2012 Art. 15 y normas SARLAFT/UIAF), tu identidad (KYC) y tu historial de movimientos y comprobantes NO se borran; quedan bloqueados en custodia legal restringida por 10 años."
+                            )
+                            bullet(
+                                icon: "dollarsign.circle",
+                                text: isPt
+                                    ? "Requisitos: saldo zerado em todos os bolsos, sem poupança, empréstimos, operações pendentes ou revisão de compliance em andamento. Não será possível reabrir ou criar outra conta com os mesmos dados."
+                                    : "Requisitos: saldo en $0 en todos los bolsillos, sin ahorros bloqueados, créditos vigentes, operaciones en curso ni revisión de cumplimiento activa. No podrás volver a iniciar sesión ni crear otra cuenta con estos datos."
                             )
                         }
                         .padding(16)
@@ -96,8 +96,8 @@ struct DeleteAccountSheet: View {
                             Toggle(isOn: $acknowledged) {
                                 Text(
                                     isPt
-                                        ? "Entendo que a exclusão da minha conta é definitiva e não poderá ser revertida."
-                                        : "Entiendo que la eliminación de mi cuenta es definitiva y no se puede deshacer."
+                                        ? "Entendo que o encerramento é definitivo, perderei o acesso ao app e meus dados de identidade e histórico financeiro serão conservados por 10 anos por obrigação legal."
+                                        : "Entiendo que el cierre es definitivo, perderé el acceso a la app y mi identidad e historial financiero se conservarán por 10 años en custodia legal."
                                 )
                                 .font(.footnote)
                                 .foregroundStyle(Theme.ink)
@@ -132,8 +132,8 @@ struct DeleteAccountSheet: View {
                                 }
                                 Text(
                                     isDeleting
-                                        ? (isPt ? "Excluindo conta…" : "Eliminando cuenta…")
-                                        : (isPt ? "Excluir minha conta permanentemente" : "Eliminar mi cuenta permanentemente")
+                                        ? (isPt ? "Encerrando conta…" : "Cerrando cuenta…")
+                                        : (isPt ? "Encerrar e excluir conta permanentemente" : "Cerrar y eliminar cuenta permanentemente")
                                 )
                                 .font(.subheadline.weight(.bold))
                             }

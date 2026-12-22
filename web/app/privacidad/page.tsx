@@ -19,7 +19,7 @@ const TOC = [
   { id: "derechos", label: "8. Tus derechos" },
   { id: "procedimiento", label: "9. Consultas y reclamos" },
   { id: "seguridad", label: "10. Seguridad" },
-  { id: "conservacion", label: "11. Conservación" },
+  { id: "conservacion", label: "11. Conservación y cierre de cuenta" },
   { id: "menores", label: "12. Menores de edad" },
   { id: "cambios", label: "13. Cambios" },
 ];
@@ -169,10 +169,22 @@ export default function PrivacidadPage() {
         avisaremos y lo informaremos a la SIC según la ley.
       </p>
 
-      <h2 id="conservacion">11. Conservación</h2>
+      <h2 id="conservacion">11. Conservación y cierre de cuenta</h2>
       <p>
-        Conservamos tus datos mientras tengas una cuenta activa y, después, durante el tiempo exigido por las normas comerciales,
-        tributarias y de prevención de lavado de activos (en general, al menos 5 años desde la última operación).
+        Puedes iniciar el cierre y eliminación de acceso de tu cuenta directamente desde la aplicación Neo (sección Perfil →
+        Eliminar cuenta) una vez tu saldo esté en $0 y no tengas obligaciones pendientes ni revisiones de cumplimiento activas.
+        Al cerrar tu cuenta, revocamos de forma definitiva tus credenciales de acceso, sesiones, dispositivos, notificaciones
+        push, llaves Bre-B y tarjetas vinculadas.
+      </p>
+      <p>
+        En cumplimiento de las normas colombianas aplicables a servicios financieros y de pago (Código de Comercio art. 60, Ley
+        962 de 2005 art. 28, Ley 1581 de 2012 art. 15 y regulación SARLAFT/UIAF),{" "}
+        <strong>
+          los datos de identificación (KYC/KYB), registros contables, movimientos, comprobantes y trazabilidad de cumplimiento
+          no pueden ser suprimidos antes del vencimiento del término legal y se conservan íntegros en custodia restringida por
+          un mínimo de 10 años
+        </strong>{" "}
+        desde el cierre de la cuenta o la última operación.
       </p>
 
       <h2 id="menores">12. Menores de edad</h2>

@@ -343,7 +343,7 @@ struct BusinessManagementHubView: View {
                                 icon: "trash.fill",
                                 tint: Theme.negative,
                                 title: "Eliminar cuenta",
-                                subtitle: "Cierra y elimina tu cuenta Neo Empresas de forma permanente."
+                                subtitle: "Cierre definitivo de acceso (con retención legal financiera)."
                             )
                         }
                         .buttonStyle(.plain)

@@ -666,6 +666,13 @@ export class CollectorService {
     const existing = await this.d.repos.users.byEmail(email);
     let user: User;
     if (existing) {
+      if (existing.deletedAt) {
+        throw new AppError(
+          'FORBIDDEN',
+          'Esta cuenta fue cerrada definitivamente y sus registros permanecen en custodia legal de cumplimiento (10 años). Para asistencia escribe a cumplimiento@neolatam.com.',
+          { code: 'ACCOUNT_CLOSED' },
+        );
+      }
       if (existing.accountType !== 'collector' || !existing.collector || !existing.collector.emailPending) {
         throw new AppError('CONFLICT', 'Ya existe una cuenta registrada con este correo electrónico');
       }
@@ -738,7 +745,7 @@ export class CollectorService {
   }): Promise<{ session: AuthSessionResult; collector: CollectorMeView }> {
     const otp = await this.auth.consumeEmailCode(input.otpId, input.code, 'email_verify');
     const user = otp.userId ? await this.d.repos.users.byId(otp.userId) : null;
-    if (!user || user.accountType !== 'collector' || !user.collector) {
+    if (!user || user.deletedAt || user.accountType !== 'collector' || !user.collector) {
       throw new AppError('NOT_FOUND', 'Cuenta no encontrada');
     }
     const now = this.d.clock.now();
@@ -772,7 +779,7 @@ export class CollectorService {
     const user = isEmail
       ? await this.d.repos.users.byEmail(raw.toLowerCase())
       : await this.d.repos.users.byPhone(raw);
-    if (!user || user.accountType !== 'collector' || !user.collector || !this.auth.checkPassword(user, input.password)) {
+    if (!user || user.deletedAt || user.accountType !== 'collector' || !user.collector || !this.auth.checkPassword(user, input.password)) {
       throw new AppError('UNAUTHORIZED', 'Correo/teléfono o contraseña incorrectos');
     }
     if (user.collector.emailPending) {

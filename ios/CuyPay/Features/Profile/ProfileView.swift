@@ -157,7 +157,7 @@ struct ProfileView: View {
                         hubButtonRow(
                             icon: "trash",
                             title: "Eliminar cuenta",
-                            subtitle: "Cierra y elimina tu cuenta de forma permanente",
+                            subtitle: "Cierre definitivo de acceso (retención legal financiera)",
                             tint: Theme.negative
                         ) {
                             showDeleteAccountSheet = true

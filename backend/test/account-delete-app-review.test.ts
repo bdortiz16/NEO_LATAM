@@ -14,15 +14,16 @@ describe('Eliminación de cuenta in-app (Apple 5.1.1(v)) y cuenta aislada Apple 
     }
   });
 
-  it('valida contraseña y saldo $0 antes de eliminar la cuenta, revoca sesiones e impide reingreso', async () => {
+  it('exige sin alertas de cumplimiento, contraseña y saldo $0; revoca accesos/Bre-B/tarjetas, conserva identidad por 10 años y bloquea re-registro', async () => {
     env = await makeEnv();
     const now = env.container.deps.clock.now();
     const phone = '+573105551122';
+    const email = 'cliente.cierre@neolatam.com';
     const password = 'MiPasswordSeguro2026!';
     const user = {
       id: newId('usr', now),
       phone,
-      email: 'cliente.cierre@neolatam.com',
+      email,
       firstName: 'Sofía',
       lastName: 'Vargas',
       country: 'CO' as const,
@@ -36,10 +37,53 @@ describe('Eliminación de cuenta in-app (Apple 5.1.1(v)) y cuenta aislada Apple 
       updatedAt: now,
     };
     await env.container.deps.repos.users.create(user);
+    await env.container.deps.repos.brebKeys.create({
+      id: newId('brk', now),
+      userId: user.id,
+      type: 'alias',
+      alias: '@XTSOFIA26',
+      status: 'active',
+      holderName: 'Sofía Vargas',
+      providerKeyId: 'app_review_test_key',
+      provider: 'mono',
+      createdAt: now,
+    });
     const session = await env.container.services.auth.issueWebSession(user);
     const headers = { authorization: `Bearer ${session.accessToken}`, 'content-type': 'application/json' };
 
-    // Con saldo COP > 0, no permite eliminar hasta retirar fondos.
+    // 1) Si tiene una alerta de cumplimiento abierta (SARLAFT), NO puede autocerrar la cuenta.
+    const alertId = newId('alr', now);
+    await env.container.deps.repos.alerts.create({
+      id: alertId,
+      type: 'aml_hit',
+      severity: 'high',
+      customerId: user.id,
+      transactionId: null,
+      description: 'Revisión SARLAFT abierta',
+      uiafSuggested: true,
+      reportToUiaf: false,
+      status: 'open',
+      resolution: null,
+      resolutionNote: null,
+      createdAt: now,
+      resolvedAt: null,
+      resolvedBy: null,
+    });
+    const underReview = await env.app.inject({
+      method: 'POST',
+      url: '/v1/me/delete',
+      headers,
+      payload: JSON.stringify({ password }),
+    });
+    expect(underReview.statusCode).toBe(403);
+    expect(underReview.json().error.details.code).toBe('ACCOUNT_UNDER_COMPLIANCE_REVIEW');
+
+    // Al resolver la alerta, valida contraseña y saldo $0.
+    const resolvedAlert = await env.container.deps.repos.alerts.byId(alertId);
+    resolvedAlert!.status = 'resolved';
+    resolvedAlert!.resolvedAt = now;
+    await env.container.deps.repos.alerts.update(resolvedAlert!);
+
     await env.container.services.ledger.credit(user.id, 'COP', 10_000_00n, 'txn_fund_test');
     const wrongPass = await env.app.inject({
       method: 'POST',
@@ -58,7 +102,7 @@ describe('Eliminación de cuenta in-app (Apple 5.1.1(v)) y cuenta aislada Apple 
     expect(hasBalance.statusCode).toBe(409);
     expect(hasBalance.json().error.details.code).toBe('ACCOUNT_HAS_BALANCE');
 
-    // Al dejar el saldo en $0, permite eliminar permanentemente la cuenta.
+    // 2) Al dejar el saldo en $0, permite cerrar definitivamente la cuenta conservando identidad e historial por 10 años.
     await env.container.services.ledger.hold(user.id, 'COP', 10_000_00n, 'txn_drain_test');
     await env.container.services.ledger.settleHold(user.id, 'COP', 10_000_00n, 0n, 'txn_drain_test');
 
@@ -69,9 +113,12 @@ describe('Eliminación de cuenta in-app (Apple 5.1.1(v)) y cuenta aislada Apple 
       payload: JSON.stringify({ password, reason: 'Ya no necesito la cuenta' }),
     });
     expect(delRes.statusCode).toBe(200);
-    expect(delRes.json().deleted).toBe(true);
+    const delBody = delRes.json();
+    expect(delBody.deleted).toBe(true);
+    expect(delBody.closed).toBe(true);
+    expect(typeof delBody.retentionUntil).toBe('string');
 
-    // El access token anterior y el refresh token quedan revocados al instante.
+    // 3) El access token anterior, refresh token y llave Bre-B quedan revocados al instante.
     const meAfter = await env.app.inject({ method: 'GET', url: '/v1/me', headers });
     expect(meAfter.statusCode).toBe(401);
 
@@ -83,7 +130,10 @@ describe('Eliminación de cuenta in-app (Apple 5.1.1(v)) y cuenta aislada Apple 
     });
     expect(refreshAfter.statusCode).toBe(401);
 
-    // No puede volver a iniciar sesión con el teléfono/contraseña anteriores (PII anonimizada).
+    const keysAfter = await env.container.deps.repos.brebKeys.listByUser(user.id);
+    expect(keysAfter.every((k) => k.status === 'replaced')).toBe(true);
+
+    // 4) No puede volver a iniciar sesión con el teléfono/contraseña anteriores.
     const loginAfter = await env.app.inject({
       method: 'POST',
       url: '/v1/auth/login/password',
@@ -92,12 +142,75 @@ describe('Eliminación de cuenta in-app (Apple 5.1.1(v)) y cuenta aislada Apple 
     });
     expect(loginAfter.statusCode).toBe(401);
 
-    // Verifica que quedó registro de auditoría y anonimización.
+    // 5) NUNCA borra identidad ni historial financiero: conserva nombre, teléfono, correo y retención legal de 10 años.
     const stored = await env.container.deps.repos.users.byId(user.id);
     expect(stored?.deletedAt).toBeTruthy();
-    expect(stored?.phone).toBe(`deleted_${user.id}`);
-    expect(stored?.email).toBe(`deleted+${user.id}@closed.neolatam.com`);
+    expect(stored?.retentionUntil).toBeTruthy();
+    expect(stored!.retentionUntil!.getUTCFullYear()).toBe(now.getUTCFullYear() + 10);
+    expect(stored?.firstName).toBe('Sofía');
+    expect(stored?.lastName).toBe('Vargas');
+    expect(stored?.phone).toBe(phone);
+    expect(stored?.email).toBe(email);
     expect(stored?.passwordHash).toBeUndefined();
+
+    // 6) Anti-evasión AML: NO puede re-registrarse con el mismo celular para "reiniciar" su historial.
+    const otpReq = await env.app.inject({
+      method: 'POST',
+      url: '/v1/auth/otp/request',
+      headers: { 'content-type': 'application/json' },
+      payload: JSON.stringify({ phone }),
+    });
+    expect(otpReq.statusCode).toBe(200);
+    const { otpId } = otpReq.json();
+    const { generateKeyPairSync } = await import('node:crypto');
+    const kp = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const rawPub = kp.publicKey.export({ format: 'der', type: 'spki' }).subarray(-65).toString('base64');
+    const reReg = await env.app.inject({
+      method: 'POST',
+      url: '/v1/auth/register',
+      headers: { 'content-type': 'application/json' },
+      payload: JSON.stringify({
+        otpId,
+        otpCode: '123456',
+        phone,
+        email: 'otro.correo@neolatam.com',
+        firstName: 'Sofía',
+        lastName: 'Vargas',
+        country: 'CO',
+        deviceName: 'iPhone Nuevo',
+        devicePublicKey: rawPub,
+        password: 'OtraPassword2026!',
+      }),
+    });
+    expect(reReg.statusCode).toBe(403);
+    expect(reReg.json().error.details.code).toBe('ACCOUNT_CLOSED');
+
+    // 7) Un operador Admin no puede descongelar/reactivar accidentalmente una cuenta cerrada en retención legal.
+    await expect(
+      env.container.services.admin.customers.unfreeze(
+        {
+          admin: {
+            id: 'adm_test',
+            email: 'admin@neolatam.com',
+            name: 'Admin',
+            role: 'owner',
+            status: 'active',
+            passwordHash: '',
+            totpSecret: '',
+            lastTotpStep: null,
+            failedLoginCount: 0,
+            lockedUntil: null,
+            lastLoginAt: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+          ip: '127.0.0.1',
+          userAgent: 'vitest',
+        },
+        user.id,
+        'Intento de reactivación',
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 
   it('crea cuenta aislada Apple App Review con saldo $0, login directo sin OTP y bloquea proveedores reales', async () => {

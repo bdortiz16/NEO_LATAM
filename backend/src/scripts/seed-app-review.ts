@@ -25,7 +25,7 @@ export async function seedAppReviewAccount(container: Container): Promise<User |
   const at = (hoursAgo: number) => new Date(now.getTime() - hoursAgo * 3_600_000);
 
   const existing = await deps.repos.users.byPhone(phone);
-  if (existing && !existing.deletedAt) {
+  if (existing) {
     let dirty = false;
     if (!existing.isAppReviewAccount) {
       existing.isAppReviewAccount = true;
@@ -35,6 +35,25 @@ export async function seedAppReviewAccount(container: Container): Promise<User |
       existing.kycStatus = 'approved';
       existing.tier = 'full';
       dirty = true;
+    }
+    // Si Apple Review probó el cierre en un ciclo anterior y el servidor se reinicia para una nueva revisión,
+    // restauramos únicamente esta cuenta sintética de prueba (nunca ocurre con clientes reales).
+    if (existing.deletedAt && existing.isAppReviewAccount) {
+      existing.deletedAt = null;
+      existing.retentionUntil = null;
+      existing.deletionReason = null;
+      existing.passwordHash = await hashPassword(password);
+      dirty = true;
+      const ctrl = await deps.repos.customerControls.get(existing.id);
+      if (ctrl && ctrl.status === 'frozen') {
+        await deps.repos.customerControls.upsert({
+          ...ctrl,
+          status: 'active',
+          frozenAt: null,
+          frozenReason: null,
+          updatedAt: now,
+        });
+      }
     }
     if (dirty) {
       existing.updatedAt = now;

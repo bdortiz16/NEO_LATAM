@@ -206,6 +206,8 @@ export class AdminPresenter {
       kycStatus: u.kycStatus,
       tier: u.tier,
       status,
+      closedAt: iso(u.deletedAt),
+      retentionUntil: iso(u.retentionUntil),
       riskLevel,
       balances: Object.fromEntries(wallets.map(([c, v]) => [c, n(v)])) as Record<'COP' | 'BRL', number>,
       createdAt: iso(u.createdAt),

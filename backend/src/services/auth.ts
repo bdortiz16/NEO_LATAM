@@ -333,9 +333,18 @@ export class AuthService {
     p256PublicKeyFromX963(input.devicePublicKey);
     const otp = await this.verifyOtp(input.otpId, input.phone, input.otpCode);
 
-    // 1b) Una cuenta protegida (con contraseña o KYC aprobado) no se re-enrola con solo un OTP de WhatsApp:
-    // debe ingresar con contraseña (step-up de dispositivo nuevo) o recuperarla. Se corta antes de consumir el OTP.
+    // 1b) Una cuenta cerrada definitivamente permanece en custodia legal (10 años) y no puede reabrirse ni resetear historial.
     const existing = await this.d.repos.users.byPhone(input.phone);
+    if (existing?.deletedAt) {
+      this.d.logger.warn({ security: 'register_closed_account', userId: existing.id }, 'register blocked: closed account in legal retention');
+      throw new AppError(
+        'FORBIDDEN',
+        'Esta cuenta fue cerrada definitivamente y su historial permanece en custodia legal de cumplimiento (10 años). No es posible crear una cuenta nueva con estos datos; escribe a cumplimiento@neolatam.com si necesitas asistencia.',
+        { code: 'ACCOUNT_CLOSED' },
+      );
+    }
+    // Una cuenta protegida (con contraseña o KYC aprobado) no se re-enrola con solo un OTP de WhatsApp:
+    // debe ingresar con contraseña (step-up de dispositivo nuevo) o recuperarla. Se corta antes de consumir el OTP.
     const isDemoAccount =
       this.d.config.PROVIDERS_MODE !== 'live' &&
       existing?.email === 'ana.gomez@demo.cuypay.com' &&
@@ -351,6 +360,18 @@ export class AuthService {
     const normalizedEmail = AuthService.isPlaceholderEmail(rawEmail)
       ? `pendiente+${input.phone.replace(/\D/g, '')}@pendiente.neolatam.com`
       : await assertDeliverableEmail(rawEmail, { isLive });
+
+    if (!existing) {
+      const existingByEmail = await this.d.repos.users.byEmail(normalizedEmail);
+      if (existingByEmail?.deletedAt) {
+        this.d.logger.warn({ security: 'register_closed_account_email', userId: existingByEmail.id }, 'register blocked: closed account email');
+        throw new AppError(
+          'FORBIDDEN',
+          'Este correo pertenece a una cuenta cerrada definitivamente en custodia legal de cumplimiento (10 años). Escribe a cumplimiento@neolatam.com si necesitas asistencia.',
+          { code: 'ACCOUNT_CLOSED' },
+        );
+      }
+    }
 
     // 3) Marcar el OTP como consumido una vez validados los datos de entrada.
     const now = this.d.clock.now();
@@ -944,7 +965,7 @@ export class AuthService {
     this.consumeOtpSendSlot(`forgot:${input.phone}`);
     const user = await this.d.repos.users.byPhone(input.phone);
     const pendingPasswordHash = await this.newPasswordHash(input.newPassword);
-    if (!user) return this.decoyStepUp(input.phone);
+    if (!user || user.deletedAt) return this.decoyStepUp(input.phone);
     await assertNotFrozen(this.d, user.id);
     // Cuenta con códigos de recuperación agotados: se responde igual que si no existiera (sin enviar nada).
     const stepUpLock = user.stepUpLockedUntil ? new Date(user.stepUpLockedUntil).getTime() : 0;
@@ -1488,7 +1509,7 @@ export class AuthService {
       throw new AppError('INVALID_SIGNATURE', 'Firma del desafío inválida');
     }
     const user = await this.d.repos.users.byId(device.userId);
-    if (!user) throw new AppError('UNAUTHORIZED', 'Usuario inexistente');
+    if (!user || user.deletedAt) throw new AppError('UNAUTHORIZED', 'Usuario inexistente');
     await assertNotFrozen(this.d, user.id);
     device.lastUsedAt = now;
     await this.d.repos.devices.update(device);
@@ -1521,25 +1542,31 @@ export class AuthService {
   }
 
   /**
-   * Eliminación / cierre definitivo de cuenta iniciado por el propio titular (Apple App Store Guideline 5.1.1(v)
-   * y Ley 1581 de 2012 Colombia). Valida contraseña, verifica saldo $0 y ausencia de obligaciones activas
-   * (ahorros, créditos, movimientos o pagos PIX en curso), revoca sesiones/dispositivos/API keys y anonimiza
-   * credenciales de acceso conservando el libro contable inmutable exigido por regulación SARLAFT/tributaria.
+   * Cierre y eliminación definitiva de acceso iniciada por el propio titular (Apple App Store Guideline 5.1.1(v)
+   * y excepción de industrias financieras altamente reguladas 5.1.1(ix); Código de Comercio Art. 60, Ley 1581 de 2012
+   * Art. 15 y regulación SARLAFT/UIAF en Colombia).
+   *
+   * - Exige contraseña, ausencia de bloqueos/alertas de cumplimiento, saldo $0 y cero obligaciones pendientes.
+   * - Revoca de forma permanente e irreversible: contraseña, sesiones, refresh tokens, dispositivos y tokens push,
+   *   llaves Bre-B activas, tarjetas virtuales en $0 y credenciales de API empresarial.
+   * - CONSERVA ÍNTEGROS e inmutables durante 10 años (`retentionUntil`): identidad del titular (nombres, celular,
+   *   correo, KYC/Sumsub, AML, datos de empresa/recaudador), libro contable, movimientos, comprobantes y auditoría.
+   * - Impide re-registro con el mismo celular/correo/NIT para evitar el reinicio fraudulento de historial AML.
    */
   async deleteAccount(
     userId: string,
     input: { password?: string; reason?: string },
     meta?: { ip?: string; userAgent?: string },
-  ): Promise<{ deleted: true; deletedAt: string }> {
+  ): Promise<{ deleted: true; closed: true; deletedAt: string; retentionUntil: string }> {
     return this.withUserLock(userId, async () => {
       const user = await this.d.repos.users.byId(userId);
       if (!user || user.deletedAt) {
-        throw new AppError('UNAUTHORIZED', 'Cuenta no encontrada o ya eliminada.');
+        throw new AppError('UNAUTHORIZED', 'Cuenta no encontrada o ya cerrada.');
       }
 
       if (user.passwordHash) {
         if (!input.password?.trim()) {
-          throw new AppError('VALIDATION_ERROR', 'Ingresa tu contraseña actual para confirmar la eliminación de tu cuenta.', {
+          throw new AppError('VALIDATION_ERROR', 'Ingresa tu contraseña actual para confirmar el cierre definitivo de tu cuenta.', {
             field: 'password',
           });
         }
@@ -1550,6 +1577,39 @@ export class AuthService {
         );
       }
 
+      // 0) Controles de cumplimiento (SARLAFT / UIAF): una cuenta congelada, bloqueada o con alertas abiertas
+      // NO puede autocerrarse desde la app; debe pasar por revisión del equipo de Cumplimiento.
+      const prevCtrl = await this.d.repos.customerControls.get(user.id);
+      if (prevCtrl?.status === 'frozen') {
+        throw new AppError(
+          'FORBIDDEN',
+          'Tu cuenta se encuentra bajo revisión de cumplimiento y no puede cerrarse automáticamente. Escribe a cumplimiento@neolatam.com.',
+          { code: 'ACCOUNT_UNDER_COMPLIANCE_REVIEW' },
+        );
+      }
+      const openAlerts = (await this.d.repos.alerts.list()).filter((a) => a.customerId === user.id && a.status === 'open');
+      if (openAlerts.length > 0) {
+        throw new AppError(
+          'FORBIDDEN',
+          'Tu cuenta tiene una verificación de cumplimiento en curso y no puede cerrarse desde la app. Escribe a cumplimiento@neolatam.com.',
+          { code: 'ACCOUNT_UNDER_COMPLIANCE_REVIEW' },
+        );
+      }
+      if (user.business && (user.business.status === 'blocked' || user.business.status === 'suspended')) {
+        throw new AppError(
+          'FORBIDDEN',
+          'Tu cuenta de empresa presenta una restricción de cumplimiento activa. Comunícate con cumplimiento@neolatam.com.',
+          { code: 'ACCOUNT_UNDER_COMPLIANCE_REVIEW' },
+        );
+      }
+      if (user.collector && user.collector.linkStatus === 'blocked') {
+        throw new AppError(
+          'FORBIDDEN',
+          'Tu cuenta de recaudador presenta un bloqueo de cumplimiento activo. Comunícate con cumplimiento@neolatam.com.',
+          { code: 'ACCOUNT_UNDER_COMPLIANCE_REVIEW' },
+        );
+      }
+
       // 1) Saldo en todos los bolsillos y tarjeta ($0 obligatorio antes de cerrar la cuenta).
       const userLedgerAccounts = (await this.d.repos.ledger.accounts()).filter((a) => a.userId === user.id);
       for (const acc of userLedgerAccounts) {
@@ -1557,10 +1617,18 @@ export class AuthService {
         if (bal > 0n) {
           throw new AppError(
             'CONFLICT',
-            'Tienes saldo disponible o retenido en tu cuenta. Retira o transfiere tus fondos antes de eliminar tu cuenta.',
+            'Tienes saldo disponible o retenido en tu cuenta. Retira o transfiere tus fondos antes de cerrar tu cuenta.',
             { code: 'ACCOUNT_HAS_BALANCE', currency: acc.currency, accountKind: acc.kind },
           );
         }
+      }
+      const userCards = await this.d.repos.cards.listByUser(user.id);
+      if (userCards.some((c) => c.status !== 'canceled' && (c.allocatedMinor ?? 0n) > 0n)) {
+        throw new AppError(
+          'CONFLICT',
+          'Tienes saldo asignado en una tarjeta activa. Retira los fondos de tus tarjetas antes de cerrar tu cuenta.',
+          { code: 'ACCOUNT_HAS_BALANCE', accountKind: 'user_card_pocket' },
+        );
       }
 
       // 2) Bolsillos de Ahorro activos.
@@ -1568,7 +1636,7 @@ export class AuthService {
       if (savings.some((s) => s.status === 'active' || s.status === 'maturing_soon')) {
         throw new AppError(
           'CONFLICT',
-          'Tienes un Bolsillo de Ahorro activo. Espera a su vencimiento y retira tus fondos antes de eliminar tu cuenta.',
+          'Tienes un Bolsillo de Ahorro activo. Espera a su vencimiento y retira tus fondos antes de cerrar tu cuenta.',
           { code: 'ACCOUNT_HAS_ACTIVE_SAVINGS' },
         );
       }
@@ -1578,17 +1646,17 @@ export class AuthService {
       if (loans.some((l) => l.status === 'pending_review' || l.status === 'approved_active' || l.status === 'overdue')) {
         throw new AppError(
           'CONFLICT',
-          'Tienes un crédito activo o en trámite. Debes estar a paz y salvo antes de eliminar tu cuenta.',
+          'Tienes un crédito activo o en trámite. Debes estar a paz y salvo antes de cerrar tu cuenta.',
           { code: 'ACCOUNT_HAS_ACTIVE_LOAN' },
         );
       }
 
-      // 4) Movimientos pendientes o pagos PIX en procesamiento.
+      // 4) Movimientos pendientes, pagos PIX en procesamiento o recaudos sin liquidar.
       const recentTxns = await this.d.repos.transactions.listByUser(user.id, { limit: 50 });
       if (recentTxns.some((t) => t.status === 'pending')) {
         throw new AppError(
           'CONFLICT',
-          'Tienes movimientos en proceso. Espera a que finalicen antes de eliminar tu cuenta.',
+          'Tienes movimientos en proceso. Espera a que finalicen antes de cerrar tu cuenta.',
           { code: 'ACCOUNT_HAS_PENDING_TRANSACTIONS' },
         );
       }
@@ -1596,16 +1664,44 @@ export class AuthService {
       if (pixOrders.some((p) => p.status === 'processing')) {
         throw new AppError(
           'CONFLICT',
-          'Tienes un pago PIX en proceso de acreditación. Espera unos minutos antes de eliminar tu cuenta.',
+          'Tienes un pago PIX en proceso de acreditación. Espera unos minutos antes de cerrar tu cuenta.',
           { code: 'ACCOUNT_HAS_PENDING_PIX' },
         );
       }
+      if (this.d.repos.collectorState) {
+        const snap = await this.d.repos.collectorState.load();
+        const cols = Array.isArray(snap?.collections) ? snap.collections : [];
+        const hasPendingCollection = cols.some((raw) => {
+          if (!raw || typeof raw !== 'object') return false;
+          const c = raw as { collectorUserId?: unknown; companyId?: unknown; status?: unknown };
+          const belongs = c.collectorUserId === user.id || c.companyId === user.id;
+          return belongs && (c.status === 'pending' || c.status === 'pending_settlement');
+        });
+        if (hasPendingCollection) {
+          throw new AppError(
+            'CONFLICT',
+            'Tienes recaudos pendientes de liquidación. Espera a que se completen antes de cerrar tu cuenta.',
+            { code: 'ACCOUNT_HAS_PENDING_COLLECTIONS' },
+          );
+        }
+      }
 
       const now = this.d.clock.now();
-      const previousEmail = user.email;
-      const previousFirstName = user.firstName;
+      const retentionUntil = new Date(now.getTime());
+      retentionUntil.setUTCFullYear(retentionUntil.getUTCFullYear() + 10);
+      const retentionDateLabel = retentionUntil.toISOString().slice(0, 10);
+      const cleanReason = input.reason?.trim() || null;
 
-      // Revoca todas las sesiones, dispositivos, tokens push y credenciales API empresariales.
+      const bestEffort = (p: Promise<unknown>) =>
+        Promise.race([
+          p.catch(() => undefined),
+          new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 3_000);
+            t.unref?.();
+          }),
+        ]);
+
+      // 5) Revoca de inmediato acceso, sesiones, dispositivos, push tokens, API keys, llaves Bre-B y tarjetas ($0).
       await this.d.repos.refreshTokens.revokeByUser(user.id, now);
       const devices = await this.d.repos.devices.listByUser(user.id);
       for (const dev of devices) {
@@ -1622,69 +1718,117 @@ export class AuthService {
           client.status = 'revoked';
           client.tokenVersion += 1;
           client.revokedAt = now;
-          client.revokedReason = 'account_deleted_by_user';
+          client.revokedReason = 'account_closed_by_user';
           client.updatedAt = now;
           await this.d.repos.businessApiClients.update(client);
         }
       }
 
-      // Marca control de cumplimiento como bloqueado por cierre voluntario.
-      const prevCtrl = await this.d.repos.customerControls.get(user.id);
+      // Desactiva llaves Bre-B para impedir nuevos abonos de terceros sobre una cuenta cerrada.
+      const brebKeys = await this.d.repos.brebKeys.listByUser(user.id);
+      for (const key of brebKeys) {
+        if (key.status !== 'replaced') {
+          key.status = 'replaced';
+          await this.d.repos.brebKeys.update(key);
+          if (!user.isAppReviewAccount && key.providerKeyId && !key.providerKeyId.startsWith('app_review_')) {
+            if (key.provider === 'mono' && this.d.mono?.disableCollection) {
+              await bestEffort(this.d.mono.disableCollection(key.providerKeyId));
+            } else if (key.provider !== 'mono' && this.d.coinsenda.cancelBrebKey) {
+              await bestEffort(this.d.coinsenda.cancelBrebKey(key.providerKeyId));
+            }
+          }
+        }
+      }
+
+      // Cancela tarjetas virtuales activas/congeladas (ya verificadas en saldo $0).
+      for (const card of userCards) {
+        if (card.status !== 'canceled') {
+          card.status = 'canceled';
+          card.canceledAt = now;
+          card.canceledReason = 'user';
+          card.updatedAt = now;
+          await this.d.repos.cards.update(card);
+          if (!user.isAppReviewAccount && card.providerCardId) {
+            await bestEffort(this.d.coinsenda.updateCardWorkingState(card.providerCardId, 'canceled'));
+          }
+        }
+      }
+
+      if (user.business) {
+        user.business.status = 'blocked';
+      }
+      if (user.collector) {
+        user.collector.linkStatus = 'blocked';
+        user.collector.blockedAt = now;
+        user.collector.blockReason = 'Cuenta cerrada definitivamente por el titular';
+      }
+
+      // Bloquea definitivamente el control de cumplimiento con trazabilidad de retención legal.
       await this.d.repos.customerControls.upsert({
         userId: user.id,
         status: 'frozen',
         frozenAt: now,
-        frozenReason: 'Cuenta eliminada voluntariamente por el titular',
+        frozenReason: `Cuenta cerrada definitivamente por el titular (retención legal hasta ${retentionDateLabel})`,
         limitOverrides: prevCtrl?.limitOverrides ?? [],
         heldDepositTxnIds: prevCtrl?.heldDepositTxnIds ?? [],
         updatedAt: now,
       });
 
-      // Anonimiza datos personales de acceso y libera teléfono/correo.
+      // 6) CONSERVA ÍNTEGRA la identidad y el historial financiero (NO sobrescribe nombre, teléfono, correo, KYC ni ledger).
+      // Únicamente invalida la contraseña y sella la cuenta como cerrada en custodia legal de 10 años.
       user.deletedAt = now;
-      user.phone = `deleted_${user.id}`;
-      user.email = `deleted+${user.id}@closed.neolatam.com`;
-      user.firstName = 'Cuenta';
-      user.lastName = 'Eliminada';
+      user.retentionUntil = retentionUntil;
+      user.deletionReason = cleanReason;
       user.passwordHash = undefined;
-      user.phoneVerifiedAt = null;
-      user.emailVerifiedAt = null;
       user.updatedAt = now;
       await this.d.repos.users.update(user);
 
       await this.d.repos.audit.append({
         id: newId('aud', now),
         at: now,
-        actor: { id: user.id, email: previousEmail, role: 'support' },
-        action: 'account.deleted_by_user',
+        actor: { id: user.id, email: user.email, role: 'support' },
+        action: 'account.closed_by_user',
         targetType: 'customer',
         targetId: user.id,
-        reason: input.reason?.trim() || 'Eliminación solicitada por el titular desde la app',
+        reason: cleanReason || 'Cierre definitivo solicitado por el titular desde la app',
         before: null,
-        after: { deletedAt: now.toISOString(), accountType: user.accountType ?? 'person' },
+        after: {
+          deletedAt: now.toISOString(),
+          retentionUntil: retentionUntil.toISOString(),
+          legalRetentionYears: 10,
+          accountType: user.accountType ?? 'person',
+        },
         ip: meta?.ip ?? '0.0.0.0',
         userAgent: (meta?.userAgent ?? 'unknown').slice(0, 300),
       });
 
-      if (previousEmail && !isPlaceholderEmail(previousEmail) && this.d.emailOtp?.sendSecurityNotice) {
+      if (user.email && !isPlaceholderEmail(user.email) && this.d.emailOtp?.sendSecurityNotice) {
         void this.d.emailOtp
           .sendSecurityNotice({
-            email: previousEmail,
-            firstName: user.business?.legalName || previousFirstName,
-            subject: 'Confirmación de eliminación de tu cuenta Neo',
-            title: 'Tu cuenta Neo ha sido eliminada',
+            email: user.email,
+            firstName: user.business?.legalName || user.firstName,
+            subject: 'Confirmación de cierre definitivo de tu cuenta Neo',
+            title: 'Tu cuenta Neo ha sido cerrada definitivamente',
             lines: [
-              'Confirmamos que el cierre y la eliminación de acceso de tu cuenta Neo se completaron correctamente.',
-              'Se revocaron todos tus dispositivos, sesiones activas y credenciales vinculadas.',
-              'De conformidad con la normativa colombiana vigente (Ley 1581 de 2012 y regulación contable/SARLAFT), conservamos únicamente los registros transaccionales mínimos obligatorios por el término legal.',
-              'Si no solicitaste esta acción, escribe de inmediato a seguridad@neolatam.com.',
+              'Confirmamos que el cierre permanente de tu cuenta Neo se completó correctamente y ya no es posible iniciar sesión.',
+              'Se revocaron de inmediato tu contraseña, sesiones activas, dispositivos, notificaciones push, llaves Bre-B, tarjetas y credenciales API.',
+              `Por obligación legal financiera y contable en Colombia (Código de Comercio Art. 60, Ley 1581 de 2012 Art. 15 y normativa SARLAFT/UIAF), tus datos de identidad (KYC) y tu historial de transacciones y comprobantes permanecen conservados íntegros bajo custodia legal restringida hasta el ${retentionDateLabel} (10 años).`,
+              'Si no solicitaste este cierre, escribe de inmediato a seguridad@neolatam.com.',
             ],
           })
           .catch(() => undefined);
       }
 
-      this.d.logger.info({ userId: user.id }, 'user account deleted by owner');
-      return { deleted: true as const, deletedAt: now.toISOString() };
+      this.d.logger.info(
+        { userId: user.id, retentionUntil: retentionUntil.toISOString() },
+        'user account permanently closed by owner (10y legal retention)',
+      );
+      return {
+        deleted: true as const,
+        closed: true as const,
+        deletedAt: now.toISOString(),
+        retentionUntil: retentionUntil.toISOString(),
+      };
     });
   }
 
