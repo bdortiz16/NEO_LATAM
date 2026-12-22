@@ -480,6 +480,7 @@ struct CollectorHomeView: View {
     @State private var showCompanySheet = false
     @State private var showNotifications = false
     @State private var showLogoutConfirm = false
+    @State private var showDeleteAccountSheet = false
     @State private var notifLastRead: Date = .distantPast
     @State private var notifSheetBaseline: Date = .distantPast
 
@@ -1152,6 +1153,14 @@ struct CollectorHomeView: View {
                             }
                             Divider().padding(.leading, 60)
                             accountAction(
+                                icon: "trash",
+                                title: isPt ? "Excluir conta" : "Eliminar cuenta",
+                                tint: .red
+                            ) {
+                                showDeleteAccountSheet = true
+                            }
+                            Divider().padding(.leading, 60)
+                            accountAction(
                                 icon: "rectangle.portrait.and.arrow.right",
                                 title: isPt ? "Sair" : "Cerrar sesión",
                                 tint: .red
@@ -1173,6 +1182,10 @@ struct CollectorHomeView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     CloseToolbarButton { showAccountSheet = false }
                 }
+            }
+            .sheet(isPresented: $showDeleteAccountSheet) {
+                DeleteAccountSheet(isPt: isPt)
+                    .presentationDragIndicator(.visible)
             }
             // Las hojas de identidad/cuestionario cuelgan de esta ventana para poder abrirse encima.
             .sheet(isPresented: $showIdentitySheet) {

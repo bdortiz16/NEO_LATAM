@@ -228,6 +228,16 @@ struct RegisterRequest: Codable, Hashable, Sendable {
     var password: String? = nil
 }
 
+struct DeleteAccountRequest: Codable, Hashable, Sendable {
+    var password: String? = nil
+    var reason: String? = nil
+}
+
+struct DeleteAccountResponse: Codable, Hashable, Sendable {
+    var deleted: Bool
+    var deletedAt: Date? = nil
+}
+
 struct UpdateProfileRequest: Codable, Hashable, Sendable {
     var firstName: String? = nil
     var lastName: String? = nil

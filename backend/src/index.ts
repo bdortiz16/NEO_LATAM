@@ -4,6 +4,7 @@ import { buildApp } from './http/app.js';
 import { startPoller } from './jobs/poller.js';
 import { seedDemo } from './scripts/seed.js';
 import { seedAdmin } from './scripts/seed-admin.js';
+import { seedAppReviewAccount } from './scripts/seed-app-review.js';
 
 async function main() {
   const config = loadConfig();
@@ -15,6 +16,7 @@ async function main() {
   }
   if (config.seedDemo) await seedDemo(container);
   await seedAdmin(container);
+  await seedAppReviewAccount(container);
 
   const app = await buildApp(container);
   const stopPoller = startPoller(container);

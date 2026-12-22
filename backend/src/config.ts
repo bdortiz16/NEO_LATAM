@@ -168,6 +168,11 @@ const EnvSchema = z
     SEED_DEMO: bool.optional(),
     ENABLE_DEV_ROUTES: bool.optional(),
 
+    // Cuenta aislada opcional para Apple App Store Review (solo activa si se definen teléfono y contraseña en secretos).
+    APPLE_REVIEW_PHONE: z.string().regex(/^\+[1-9]\d{7,14}$/).optional(),
+    APPLE_REVIEW_PASSWORD: z.string().min(8).max(128).optional(),
+    APPLE_REVIEW_EMAIL: z.string().email().max(254).optional(),
+
     // Portal admin (docs/ADMIN_API.md)
     ADMIN_JWT_SECRET: z.string().min(32).optional(), // por defecto se deriva de JWT_SECRET (HMAC), nunca es la misma clave
     ADMIN_JWT_AUDIENCE: z.string().default('cuypay-admin'),

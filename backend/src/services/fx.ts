@@ -8,7 +8,7 @@ import type { IdempotencyService } from './idempotency.js';
 import { requireKycApproved } from './kyc.js';
 import type { LedgerService } from './ledger.js';
 import type { LimitsService } from './limits.js';
-import { assertNotFrozen, getFxSettings } from './runtime-config.js';
+import { assertNotAppReviewAccount, assertNotFrozen, getFxSettings } from './runtime-config.js';
 
 const assertPair = (from: string, to: string) => {
   // Fase 1: solo COP→BRL (BRL→COP queda preparado en el modelo).
@@ -106,6 +106,7 @@ export class FxService {
     if (q.usedAt) throw new AppError('QUOTE_EXPIRED', 'La cotización ya fue utilizada', { reason: 'used' });
     if (q.expiresAt <= now) throw new AppError('QUOTE_EXPIRED', 'La cotización venció, solicita una nueva', { reason: 'expired' });
     await assertNotFrozen(this.d, user.id);
+    assertNotAppReviewAccount(user, 'conversiones reales');
     if (!(await getFxSettings(this.d)).value.enabled) {
       throw new AppError('PROVIDER_ERROR', 'Las conversiones están temporalmente deshabilitadas', { reason: 'fx_disabled' }, 503);
     }

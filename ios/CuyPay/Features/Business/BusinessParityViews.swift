@@ -271,6 +271,7 @@ struct BusinessDispersionsTabView: View {
 
 struct BusinessManagementHubView: View {
     var collectorsView: AnyView? = nil
+    @State private var showDeleteAccountSheet = false
 
     var body: some View {
         NavigationStack {
@@ -334,11 +335,27 @@ struct BusinessManagementHubView: View {
                                 subtitle: "Vincula terminales de cobro y envía pruebas de voz."
                             )
                         }
+
+                        Button {
+                            showDeleteAccountSheet = true
+                        } label: {
+                            hubRow(
+                                icon: "trash.fill",
+                                tint: Theme.negative,
+                                title: "Eliminar cuenta",
+                                subtitle: "Cierra y elimina tu cuenta Neo Empresas de forma permanente."
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
                     .padding(20)
                 }
             }
             .navigationTitle("Gestión Empresa")
+            .sheet(isPresented: $showDeleteAccountSheet) {
+                DeleteAccountSheet()
+                    .presentationDragIndicator(.visible)
+            }
         }
     }
 

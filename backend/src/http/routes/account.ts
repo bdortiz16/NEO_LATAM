@@ -206,5 +206,23 @@ export function registerAccountRoutes(app: FastifyInstance, { deps, services }: 
     await services.identity.consumeFaceProof(proof);
     return { updated: true };
   });
+
+  // ── Eliminación / cierre definitivo de cuenta por el titular (Apple Guideline 5.1.1(v)) ──
+  const DeleteAccountBody = z.object({
+    password: z.string().min(1).max(128).optional(),
+    reason: z.string().trim().max(300).optional(),
+  });
+
+  const handleDeleteAccount = async (req: { auth?: { userId: string }; body: unknown; ip?: string; headers: Record<string, string | string[] | undefined> }) => {
+    const body = parse(DeleteAccountBody, req.body ?? {});
+    const ua = req.headers['user-agent'];
+    return services.auth.deleteAccount(req.auth!.userId, body, {
+      ip: req.ip,
+      userAgent: typeof ua === 'string' ? ua : undefined,
+    });
+  };
+
+  app.post('/me/delete', authRl, async (req) => handleDeleteAccount(req));
+  app.delete('/me', authRl, async (req) => handleDeleteAccount(req));
 }
 

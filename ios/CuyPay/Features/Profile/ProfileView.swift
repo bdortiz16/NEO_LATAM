@@ -15,6 +15,7 @@ struct ProfileView: View {
     @State private var showHelpSheet = false
     @State private var showKYCSheet = false
     @State private var confirmLogout = false
+    @State private var showDeleteAccountSheet = false
 
     var body: some View {
         ZStack {
@@ -154,6 +155,17 @@ struct ProfileView: View {
                         Divider().padding(.leading, 56)
 
                         hubButtonRow(
+                            icon: "trash",
+                            title: "Eliminar cuenta",
+                            subtitle: "Cierra y elimina tu cuenta de forma permanente",
+                            tint: Theme.negative
+                        ) {
+                            showDeleteAccountSheet = true
+                        }
+
+                        Divider().padding(.leading, 56)
+
+                        hubButtonRow(
                             icon: "arrow.turn.down.left",
                             title: "Salir de la aplicación",
                             subtitle: nil,
@@ -219,6 +231,10 @@ struct ProfileView: View {
         }
         .sheet(isPresented: $showKYCSheet) {
             KYCFlowSheet()
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showDeleteAccountSheet) {
+            DeleteAccountSheet()
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $confirmLogout) {

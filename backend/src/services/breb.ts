@@ -4,6 +4,7 @@ import { newId } from '../lib/clock.js';
 import { AppError, isAppError } from '../lib/errors.js';
 import type { ServiceDeps } from './deps.js';
 import { requireKycApproved } from './kyc.js';
+import { assertNotAppReviewAccount } from './runtime-config.js';
 
 export const CORPORATE_BREB_PREFIX = 'xatechservic';
 
@@ -88,7 +89,7 @@ export class BrebService {
     const key = await this.d.repos.brebKeys.byUser(userId);
     if (!key) throw new AppError('NOT_FOUND', 'Aún no tienes llave Bre-B');
 
-    if (key.provider === 'mono' && key.providerKeyId && this.d.mono?.getCollection) {
+    if (key.provider === 'mono' && key.providerKeyId && !key.providerKeyId.startsWith('app_review_') && this.d.mono?.getCollection) {
       if (key.status === 'pending' || !key.alias || !key.qrPayload) {
         try {
           const col = await withTimeout(this.d.mono.getCollection(key.providerKeyId), 3_000);
@@ -207,6 +208,7 @@ export class BrebService {
 
   async create(user: User, preferredAlias?: string): Promise<BrebKey> {
     requireKycApproved(user);
+    assertNotAppReviewAccount(user, 'creación de llaves Bre-B');
     if (await this.d.repos.brebKeys.byUser(user.id)) {
       throw new AppError('BREB_KEY_EXISTS', 'Ya tienes una llave Bre-B activa.');
     }
@@ -342,6 +344,7 @@ export class BrebService {
 
   async change(user: User, preferredAlias?: string): Promise<BrebKey> {
     requireKycApproved(user);
+    assertNotAppReviewAccount(user, 'cambio de llave Bre-B');
     // Primero se crea la llave nueva; las anteriores solo se retiran si el proveedor la aceptó.
     const fresh = await this.issueNewKey(user, preferredAlias);
     await this.retireAllUserAliasKeys(user.id, fresh);
@@ -349,6 +352,7 @@ export class BrebService {
   }
 
   async delete(user: User): Promise<void> {
+    assertNotAppReviewAccount(user, 'eliminación de llave Bre-B');
     await this.retireAllUserAliasKeys(user.id);
   }
 }

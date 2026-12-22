@@ -10,7 +10,7 @@ import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { IdempotencyService } from './idempotency.js';
 import { requireKycApproved } from './kyc.js';
 import type { LedgerService } from './ledger.js';
-import { assertNotFrozen } from './runtime-config.js';
+import { assertNotAppReviewAccount, assertNotFrozen } from './runtime-config.js';
 
 export interface IssueCardInput {
   label?: string;
@@ -311,6 +311,7 @@ export class CardService {
   async issueVirtual(user: User, input?: IssueCardInput): Promise<Card> {
     requireKycApproved(user);
     await assertNotFrozen(this.d, user.id);
+    assertNotAppReviewAccount(user, 'emisión de tarjetas virtuales');
     const kind: CardKind = input?.kind ?? 'fixed';
     const purpose: CardPurpose = input?.purpose ?? (kind === 'temporary' ? 'online' : 'personal');
 

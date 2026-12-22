@@ -203,6 +203,20 @@ export async function assertNotFrozen(d: ServiceDeps, userId: string): Promise<v
   }
 }
 
+/** Impide que la cuenta aislada de Apple App Review invoque proveedores reales o mueva fondos productivos. */
+export function assertNotAppReviewAccount(
+  user: { isAppReviewAccount?: boolean },
+  action = 'esta operación',
+): void {
+  if (user.isAppReviewAccount) {
+    throw new AppError(
+      'FORBIDDEN',
+      `La cuenta de revisión de App Store está en modo de evaluación seguro y no ejecuta ${action} con fondos reales.`,
+      { code: 'APP_REVIEW_SANDBOX_ONLY' },
+    );
+  }
+}
+
 // ── Ruteo de proveedores PIX (BRL) · cambio en caliente desde el portal admin ──
 
 export type PixProviderId = 'foxbit' | 'ia2pay';

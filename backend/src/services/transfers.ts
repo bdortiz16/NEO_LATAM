@@ -13,7 +13,7 @@ import { requireKycApproved } from './kyc.js';
 import type { LedgerService } from './ledger.js';
 import type { LimitsService } from './limits.js';
 import { assertNewDeviceCooldown } from './identity.js';
-import { assertNotFrozen, computeTransferFeeMinor, getTransferFeesSettings } from './runtime-config.js';
+import { assertNotAppReviewAccount, assertNotFrozen, computeTransferFeeMinor, getTransferFeesSettings } from './runtime-config.js';
 
 const FINAL_OK: WithdrawState[] = ['accepted'];
 const FINAL_FAIL: WithdrawState[] = ['rejected', 'canceled', 'failed'];
@@ -136,6 +136,7 @@ export class TransferService {
     input: { beneficiaryId: string; targetId?: string | null; amountMinor: number; description?: string; idempotencyKey: string },
   ): Promise<Transaction> {
     await assertNotFrozen(this.d, user.id);
+    assertNotAppReviewAccount(user, 'envíos Bre-B');
     const b = await this.activeBeneficiary(user.id, input.beneficiaryId);
     const amount = BigInt(input.amountMinor);
     const fee = await this.feeFor(amount);

@@ -111,6 +111,9 @@ jobs:
           CULQI_PUBLIC_KEY: ${{ secrets.CULQI_PUBLIC_KEY }}
           CULQI_SECRET_KEY: ${{ secrets.CULQI_SECRET_KEY }}
           CULQI_PAYMENT_PAGE_BASE_URL: ${{ vars.CULQI_PAYMENT_PAGE_BASE_URL }}
+          APPLE_REVIEW_PHONE: ${{ secrets.APPLE_REVIEW_PHONE }}
+          APPLE_REVIEW_PASSWORD: ${{ secrets.APPLE_REVIEW_PASSWORD }}
+          APPLE_REVIEW_EMAIL: ${{ secrets.APPLE_REVIEW_EMAIL }}
         run: |
           rm -f .env.runtime
           touch .env.runtime
@@ -207,6 +210,11 @@ jobs:
           fi
           if [ -n "$CULQI_PAYMENT_PAGE_BASE_URL" ]; then
             echo "CULQI_PAYMENT_PAGE_BASE_URL=$CULQI_PAYMENT_PAGE_BASE_URL" >> .env.runtime
+          fi
+          if [ -n "$APPLE_REVIEW_PHONE" ] && [ -n "$APPLE_REVIEW_PASSWORD" ]; then
+            echo "APPLE_REVIEW_PHONE=$APPLE_REVIEW_PHONE" >> .env.runtime
+            echo "APPLE_REVIEW_PASSWORD=$APPLE_REVIEW_PASSWORD" >> .env.runtime
+            if [ -n "$APPLE_REVIEW_EMAIL" ]; then echo "APPLE_REVIEW_EMAIL=$APPLE_REVIEW_EMAIL" >> .env.runtime; fi
           fi
           tar -czf /tmp/backend-dist.tar.gz dist .env.runtime
           rm -f .env.runtime

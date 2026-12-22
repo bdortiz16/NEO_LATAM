@@ -240,6 +240,11 @@ actor MockAPIClient: CuyPayAPI {
         await tokens.clearSession()
     }
 
+    func deleteAccount(password: String?, reason: String?) async throws {
+        await simulateLatency(0.5)
+        await tokens.clearAll()
+    }
+
     func me() async throws -> User {
         await simulateLatency(0.5)
         return user

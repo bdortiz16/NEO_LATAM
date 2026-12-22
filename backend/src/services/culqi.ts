@@ -7,7 +7,7 @@ import { applySpread, convertMinor, parseRate, rateToNumber } from '../lib/money
 import type { KeyedMutex, ServiceDeps } from './deps.js';
 import type { LedgerService } from './ledger.js';
 import type { LimitsService } from './limits.js';
-import { assertNotFrozen, getCustomerControl, getFxSettings } from './runtime-config.js';
+import { assertNotAppReviewAccount, assertNotFrozen, getCustomerControl, getFxSettings } from './runtime-config.js';
 
 const MIN_PEN_MINOR = 600; // S/ 6.00 (mínimo de billeteras móviles Yape/Plin en Culqi)
 const MAX_PEN_MINOR = 500_000; // S/ 5.000,00
@@ -202,6 +202,7 @@ export class CulqiService {
     input: { amountPenMinor: number; description?: string; idempotencyKey?: string },
   ) {
     await assertNotFrozen(this.d, user.id);
+    assertNotAppReviewAccount(user, 'cobros Culqi reales');
     if (user.kycStatus !== 'approved') {
       throw new AppError('KYC_REQUIRED', 'Completa y aprueba tu verificación de identidad (KYC) para recibir pagos de Perú.');
     }

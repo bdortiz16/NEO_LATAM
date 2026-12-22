@@ -751,6 +751,29 @@ final class AppModel {
         }
     }
 
+    /// Elimina permanentemente la cuenta en el servidor (Apple Guideline 5.1.1(v)) y borra sesiones,
+    /// llaves del Secure Enclave y credenciales locales de este dispositivo.
+    func deleteAccount(password: String?, reason: String?) async throws {
+        try await api.deleteAccount(password: password, reason: reason)
+        sessionGeneration &+= 1
+        lastRegisteredPushKey = nil
+        lastPushRegisteredAt = nil
+        lastPushAttemptAt = nil
+        store.isRemotePushRegistered = false
+        await api.forgetDevice()
+        try? deviceKeys.deleteKey()
+        clearProfileHint()
+        savedAccounts = []
+        store.reset()
+        withAnimation(.smooth) {
+            route = .onboarding
+            user = nil
+            loginError = nil
+            isLocked = false
+            isPrivacyCoverVisible = false
+        }
+    }
+
     // MARK: - Ciclo de vida (privacidad + bloqueo + refresco automático)
 
     func handleScenePhase(_ phase: ScenePhase) {

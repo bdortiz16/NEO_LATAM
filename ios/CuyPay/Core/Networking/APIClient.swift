@@ -348,6 +348,13 @@ actor APIClient: CuyPayAPI {
         await tokens.clearSession()
     }
 
+    func deleteAccount(password: String?, reason: String?) async throws {
+        let req = DeleteAccountRequest(password: password, reason: reason)
+        let _: DeleteAccountResponse = try await send(.post("/me/delete", body: req))
+        cancelInFlightRefresh()
+        await tokens.clearAll()
+    }
+
     func me() async throws -> User {
         try await send(.get("/me"))
     }

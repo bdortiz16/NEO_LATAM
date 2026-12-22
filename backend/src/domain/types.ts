@@ -166,6 +166,10 @@ export interface User {
   business?: BusinessProfile;
   /** Solo cuentas de recaudadores (Fase 1+). */
   collector?: CollectorProfile;
+  /** Fecha en la que el titular eliminó/cerró permanentemente su cuenta (Apple Guideline 5.1.1(v)). */
+  deletedAt?: Date | null;
+  /** Cuenta aislada de revisión para Apple App Review (sin OTP de dispositivo nuevo y sin tocar liquidez real). */
+  isAppReviewAccount?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }

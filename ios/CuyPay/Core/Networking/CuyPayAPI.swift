@@ -31,6 +31,7 @@ protocol CuyPayAPI: Sendable {
     func faceCheckToken(actionId: String) async throws -> FaceSession
     func completeFaceCheck(actionId: String) async throws -> FaceProofResponse
     func logout() async throws
+    func deleteAccount(password: String?, reason: String?) async throws
     func me() async throws -> User
     func updateProfile(_ request: UpdateProfileRequest) async throws -> User
     func requestContactOTP(_ request: ContactOTPRequest) async throws -> ContactOTPResponse

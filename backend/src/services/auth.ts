@@ -864,8 +864,8 @@ export class AuthService {
     devicePublicKey?: string;
   }): Promise<PasswordLoginResult> {
     const found = await this.d.repos.users.byPhone(input.phone);
-    // Celular inexistente: mismo costo (scrypt señuelo), mismo error y mismo bloqueo que una contraseña errónea.
-    if (!found) await this.rejectUnknownLogin(input.phone, input.password);
+    // Celular inexistente o cuenta eliminada: mismo costo (scrypt señuelo), mismo error y mismo bloqueo.
+    if (!found || found.deletedAt) await this.rejectUnknownLogin(input.phone, input.password);
     const knownId = found!.id;
 
     let user: User = found!;
@@ -897,6 +897,28 @@ export class AuthService {
         await this.d.repos.devices.update(device);
         return { kind: 'session', session: await this.issueSession(user, device, newId('sfm', now)) };
       }
+    }
+
+    // Cuenta aislada de revisión Apple App Review: permite ingresar desde un iPhone nuevo de Apple
+    // sin depender de WhatsApp colombiano ni Sumsub facial (solo activa si coincide con APPLE_REVIEW_PHONE).
+    const configuredReviewPhone = this.d.config.APPLE_REVIEW_PHONE?.trim();
+    if (
+      user.isAppReviewAccount &&
+      configuredReviewPhone &&
+      this.d.config.APPLE_REVIEW_PASSWORD &&
+      user.phone === configuredReviewPhone
+    ) {
+      const reviewDevice: Device = {
+        id: newId('dev', now),
+        userId: user.id,
+        name: input.deviceName?.trim() || 'App Review iPhone',
+        publicKey: trimmedPubKey ?? 'app-review-device',
+        createdAt: now,
+        lastUsedAt: now,
+        revokedAt: null,
+      };
+      await this.d.repos.devices.create(reviewDevice);
+      return { kind: 'session', session: await this.issueSession(user, reviewDevice, newId('sfm', now)) };
     }
 
     const stepUp = await this.createStepUp(user, {
@@ -1487,7 +1509,7 @@ export class AuthService {
     }
     const device = await this.d.repos.devices.byId(rec.deviceId);
     const user = await this.d.repos.users.byId(rec.userId);
-    if (!device || device.revokedAt || !user) throw new AppError('UNAUTHORIZED', 'Sesión revocada');
+    if (!device || device.revokedAt || !user || user.deletedAt) throw new AppError('UNAUTHORIZED', 'Sesión revocada');
     await assertNotFrozen(this.d, user.id);
     device.lastUsedAt = now;
     await this.d.repos.devices.update(device);
@@ -1496,6 +1518,174 @@ export class AuthService {
 
   async logout(claims: AccessClaims): Promise<void> {
     await this.d.repos.refreshTokens.revokeFamily(claims.sessionFamilyId, this.d.clock.now());
+  }
+
+  /**
+   * Eliminación / cierre definitivo de cuenta iniciado por el propio titular (Apple App Store Guideline 5.1.1(v)
+   * y Ley 1581 de 2012 Colombia). Valida contraseña, verifica saldo $0 y ausencia de obligaciones activas
+   * (ahorros, créditos, movimientos o pagos PIX en curso), revoca sesiones/dispositivos/API keys y anonimiza
+   * credenciales de acceso conservando el libro contable inmutable exigido por regulación SARLAFT/tributaria.
+   */
+  async deleteAccount(
+    userId: string,
+    input: { password?: string; reason?: string },
+    meta?: { ip?: string; userAgent?: string },
+  ): Promise<{ deleted: true; deletedAt: string }> {
+    return this.withUserLock(userId, async () => {
+      const user = await this.d.repos.users.byId(userId);
+      if (!user || user.deletedAt) {
+        throw new AppError('UNAUTHORIZED', 'Cuenta no encontrada o ya eliminada.');
+      }
+
+      if (user.passwordHash) {
+        if (!input.password?.trim()) {
+          throw new AppError('VALIDATION_ERROR', 'Ingresa tu contraseña actual para confirmar la eliminación de tu cuenta.', {
+            field: 'password',
+          });
+        }
+        await this.verifyPasswordWithLockout(
+          user.id,
+          input.password,
+          () => new AppError('UNAUTHORIZED', 'Contraseña incorrecta. Verifica e intenta de nuevo.'),
+        );
+      }
+
+      // 1) Saldo en todos los bolsillos y tarjeta ($0 obligatorio antes de cerrar la cuenta).
+      const userLedgerAccounts = (await this.d.repos.ledger.accounts()).filter((a) => a.userId === user.id);
+      for (const acc of userLedgerAccounts) {
+        const bal = await this.d.repos.ledger.balance(acc.id);
+        if (bal > 0n) {
+          throw new AppError(
+            'CONFLICT',
+            'Tienes saldo disponible o retenido en tu cuenta. Retira o transfiere tus fondos antes de eliminar tu cuenta.',
+            { code: 'ACCOUNT_HAS_BALANCE', currency: acc.currency, accountKind: acc.kind },
+          );
+        }
+      }
+
+      // 2) Bolsillos de Ahorro activos.
+      const savings = await this.d.repos.savingsBlocks.listByUser(user.id);
+      if (savings.some((s) => s.status === 'active' || s.status === 'maturing_soon')) {
+        throw new AppError(
+          'CONFLICT',
+          'Tienes un Bolsillo de Ahorro activo. Espera a su vencimiento y retira tus fondos antes de eliminar tu cuenta.',
+          { code: 'ACCOUNT_HAS_ACTIVE_SAVINGS' },
+        );
+      }
+
+      // 3) Créditos activos, en revisión o en mora.
+      const loans = await this.d.repos.loans.listByUser(user.id);
+      if (loans.some((l) => l.status === 'pending_review' || l.status === 'approved_active' || l.status === 'overdue')) {
+        throw new AppError(
+          'CONFLICT',
+          'Tienes un crédito activo o en trámite. Debes estar a paz y salvo antes de eliminar tu cuenta.',
+          { code: 'ACCOUNT_HAS_ACTIVE_LOAN' },
+        );
+      }
+
+      // 4) Movimientos pendientes o pagos PIX en procesamiento.
+      const recentTxns = await this.d.repos.transactions.listByUser(user.id, { limit: 50 });
+      if (recentTxns.some((t) => t.status === 'pending')) {
+        throw new AppError(
+          'CONFLICT',
+          'Tienes movimientos en proceso. Espera a que finalicen antes de eliminar tu cuenta.',
+          { code: 'ACCOUNT_HAS_PENDING_TRANSACTIONS' },
+        );
+      }
+      const pixOrders = await this.d.repos.pixOrders.listByUser(user.id);
+      if (pixOrders.some((p) => p.status === 'processing')) {
+        throw new AppError(
+          'CONFLICT',
+          'Tienes un pago PIX en proceso de acreditación. Espera unos minutos antes de eliminar tu cuenta.',
+          { code: 'ACCOUNT_HAS_PENDING_PIX' },
+        );
+      }
+
+      const now = this.d.clock.now();
+      const previousEmail = user.email;
+      const previousFirstName = user.firstName;
+
+      // Revoca todas las sesiones, dispositivos, tokens push y credenciales API empresariales.
+      await this.d.repos.refreshTokens.revokeByUser(user.id, now);
+      const devices = await this.d.repos.devices.listByUser(user.id);
+      for (const dev of devices) {
+        if (!dev.revokedAt || dev.pushToken) {
+          dev.revokedAt = dev.revokedAt ?? now;
+          dev.pushToken = null;
+          dev.pushEnvironment = null;
+          await this.d.repos.devices.update(dev);
+        }
+      }
+      const apiClients = await this.d.repos.businessApiClients.listByUser(user.id);
+      for (const client of apiClients) {
+        if (client.status !== 'revoked') {
+          client.status = 'revoked';
+          client.tokenVersion += 1;
+          client.revokedAt = now;
+          client.revokedReason = 'account_deleted_by_user';
+          client.updatedAt = now;
+          await this.d.repos.businessApiClients.update(client);
+        }
+      }
+
+      // Marca control de cumplimiento como bloqueado por cierre voluntario.
+      const prevCtrl = await this.d.repos.customerControls.get(user.id);
+      await this.d.repos.customerControls.upsert({
+        userId: user.id,
+        status: 'frozen',
+        frozenAt: now,
+        frozenReason: 'Cuenta eliminada voluntariamente por el titular',
+        limitOverrides: prevCtrl?.limitOverrides ?? [],
+        heldDepositTxnIds: prevCtrl?.heldDepositTxnIds ?? [],
+        updatedAt: now,
+      });
+
+      // Anonimiza datos personales de acceso y libera teléfono/correo.
+      user.deletedAt = now;
+      user.phone = `deleted_${user.id}`;
+      user.email = `deleted+${user.id}@closed.neolatam.com`;
+      user.firstName = 'Cuenta';
+      user.lastName = 'Eliminada';
+      user.passwordHash = undefined;
+      user.phoneVerifiedAt = null;
+      user.emailVerifiedAt = null;
+      user.updatedAt = now;
+      await this.d.repos.users.update(user);
+
+      await this.d.repos.audit.append({
+        id: newId('aud', now),
+        at: now,
+        actor: { id: user.id, email: previousEmail, role: 'support' },
+        action: 'account.deleted_by_user',
+        targetType: 'customer',
+        targetId: user.id,
+        reason: input.reason?.trim() || 'Eliminación solicitada por el titular desde la app',
+        before: null,
+        after: { deletedAt: now.toISOString(), accountType: user.accountType ?? 'person' },
+        ip: meta?.ip ?? '0.0.0.0',
+        userAgent: (meta?.userAgent ?? 'unknown').slice(0, 300),
+      });
+
+      if (previousEmail && !isPlaceholderEmail(previousEmail) && this.d.emailOtp?.sendSecurityNotice) {
+        void this.d.emailOtp
+          .sendSecurityNotice({
+            email: previousEmail,
+            firstName: user.business?.legalName || previousFirstName,
+            subject: 'Confirmación de eliminación de tu cuenta Neo',
+            title: 'Tu cuenta Neo ha sido eliminada',
+            lines: [
+              'Confirmamos que el cierre y la eliminación de acceso de tu cuenta Neo se completaron correctamente.',
+              'Se revocaron todos tus dispositivos, sesiones activas y credenciales vinculadas.',
+              'De conformidad con la normativa colombiana vigente (Ley 1581 de 2012 y regulación contable/SARLAFT), conservamos únicamente los registros transaccionales mínimos obligatorios por el término legal.',
+              'Si no solicitaste esta acción, escribe de inmediato a seguridad@neolatam.com.',
+            ],
+          })
+          .catch(() => undefined);
+      }
+
+      this.d.logger.info({ userId: user.id }, 'user account deleted by owner');
+      return { deleted: true as const, deletedAt: now.toISOString() };
+    });
   }
 
   // ───────────── Tokens ─────────────
@@ -1790,6 +1980,8 @@ export class AuthService {
     }
     const device = await this.d.repos.devices.byId(deviceId);
     if (!device || device.revokedAt || device.userId !== userId) throw new AppError('UNAUTHORIZED', 'Sesión revocada');
+    const user = await this.d.repos.users.byId(userId);
+    if (!user || user.deletedAt) throw new AppError('UNAUTHORIZED', 'Sesión revocada');
     return { userId, deviceId, sessionFamilyId };
   }
 }
