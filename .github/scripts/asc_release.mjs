@@ -88,13 +88,20 @@ async function getApp() {
 }
 
 async function getLatestValidBuild(appId) {
-  const { json } = await asc('GET', `/v1/builds?filter[app]=${appId}&sort=-uploadedDate&limit=10`);
+  const { json } = await asc('GET', `/v1/builds?filter[app]=${appId}&sort=-uploadedDate&limit=20`);
   const builds = json?.data || [];
   if (TARGET_BUILD_NUM) {
     const found = builds.find((b) => String(b.attributes.version) === TARGET_BUILD_NUM);
-    if (!found) throw new Error(`Build ${TARGET_BUILD_NUM} not found in latest 10 builds.`);
+    if (!found) throw new Error(`Build ${TARGET_BUILD_NUM} not found in latest 20 builds.`);
     return found;
   }
+  const eligible = builds.find(
+    (b) =>
+      b.attributes.processingState === 'VALID' &&
+      !b.attributes.expired &&
+      b.attributes.buildAudienceType === 'APP_STORE_ELIGIBLE',
+  );
+  if (eligible) return eligible;
   const valid = builds.find((b) => b.attributes.processingState === 'VALID' && !b.attributes.expired);
   if (!valid) throw new Error('No VALID non-expired build found.');
   return valid;
@@ -145,9 +152,11 @@ async function runAudit() {
   }, null, 2));
 
   console.log('\n=== LATEST BUILDS ===');
-  const buildsRes = await asc('GET', `/v1/builds?filter[app]=${appId}&sort=-uploadedDate&limit=5`);
+  const buildsRes = await asc('GET', `/v1/builds?filter[app]=${appId}&include=preReleaseVersion&sort=-uploadedDate&limit=10`);
+  const preById = new Map((buildsRes.json.included || []).filter((x) => x.type === 'preReleaseVersions').map((x) => [x.id, x.attributes.version]));
   for (const b of buildsRes.json.data || []) {
-    console.log(`BUILD ${b.attributes.version} id=${b.id} state=${b.attributes.processingState} expired=${b.attributes.expired} enc=${b.attributes.usesNonExemptEncryption} uploaded=${b.attributes.uploadedDate}`);
+    const pv = preById.get(b.relationships?.preReleaseVersion?.data?.id) || '?';
+    console.log(`BUILD ${b.attributes.version} (v${pv}) id=${b.id} audience=${b.attributes.buildAudienceType} state=${b.attributes.processingState} expired=${b.attributes.expired} enc=${b.attributes.usesNonExemptEncryption} minOS=${b.attributes.minOsVersion} uploaded=${b.attributes.uploadedDate}`);
   }
 
   console.log('\n=== APP STORE VERSIONS ===');
@@ -342,10 +351,20 @@ async function runPrepare() {
   console.log(`✓ Updated versionString=${TARGET_VERSION} + copyright + releaseType=${RELEASE_TYPE}`);
 
   // 2b) Attach Build via dedicated relationships/build endpoint
-  await asc('PATCH', `/v1/appStoreVersions/${version.id}/relationships/build`, {
-    data: { type: 'builds', id: build.id },
-  });
-  console.log(`✓ Attached BUILD ${build.attributes.version} (${build.id})`);
+  console.log(`Selected BUILD ${build.attributes.version} audience=${build.attributes.buildAudienceType} state=${build.attributes.processingState}`);
+  const attachRes = await asc(
+    'PATCH',
+    `/v1/appStoreVersions/${version.id}/relationships/build`,
+    { data: { type: 'builds', id: build.id } },
+    { allowError: true },
+  );
+  if (attachRes.ok) {
+    console.log(`✓ Attached BUILD ${build.attributes.version} (${build.id})`);
+  } else {
+    const errMsg = attachRes.json?.errors?.map((e) => `${e.code}: ${e.detail}`).join(' | ') || attachRes.status;
+    console.warn(`⚠️ Could not attach BUILD ${build.attributes.version} (audience=${build.attributes.buildAudienceType}): ${errMsg}`);
+    console.warn('Continuing to configure all remaining App Store metadata, pricing, availability, review details, and screenshots...');
+  }
 
   // 3) Version Localization
   const vLocsRes = await asc('GET', `/v1/appStoreVersions/${version.id}/appStoreVersionLocalizations`);
