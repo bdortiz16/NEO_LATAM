@@ -500,36 +500,48 @@ async function runPrepare() {
     console.log('✓ Created appStoreReviewDetail (demo credentials + review notes)');
   }
 
-  // 6) Free Price Schedule (if not already configured)
-  const priceCheck = await asc('GET', `/v1/apps/${appId}/appPriceSchedule`, undefined, { allowError: true });
-  if (!priceCheck.ok) {
-    const ppRes = await asc('GET', `/v1/apps/${appId}/appPricePoints?filter[territory]=COL&limit=50`);
-    const freePoint = (ppRes.json.data || []).find((p) => Number(p.attributes.customerPrice) === 0);
-    if (freePoint) {
-      await asc('POST', '/v1/appPriceSchedules', {
-        data: {
-          type: 'appPriceSchedules',
+  // 6) Free Price Schedule (verify manualPrices actually exist, otherwise configure Free = 0)
+  const priceCheck = await asc('GET', `/v1/apps/${appId}/appPriceSchedule?include=manualPrices`, undefined, { allowError: true });
+  const hasManualPrices = Boolean(priceCheck.ok && (priceCheck.json?.data?.relationships?.manualPrices?.data || []).length > 0);
+  if (!hasManualPrices) {
+    let freePoint = null;
+    let baseTerr = 'USA';
+    for (const terr of ['COL', 'USA']) {
+      let url = `/v1/apps/${appId}/appPricePoints?filter[territory]=${terr}&limit=200`;
+      while (url && !freePoint) {
+        const ppRes = await asc('GET', url);
+        freePoint = (ppRes.json.data || []).find((p) => Number(p.attributes.customerPrice) === 0);
+        url = ppRes.json.links?.next || null;
+      }
+      if (freePoint) {
+        baseTerr = terr;
+        break;
+      }
+    }
+    if (!freePoint) throw new Error('Could not find Free (0.0) appPricePoint.');
+    await asc('POST', '/v1/appPriceSchedules', {
+      data: {
+        type: 'appPriceSchedules',
+        relationships: {
+          app: { data: { type: 'apps', id: appId } },
+          baseTerritory: { data: { type: 'territories', id: baseTerr } },
+          manualPrices: { data: [{ type: 'appPrices', id: '${price-0}' }] },
+        },
+      },
+      included: [
+        {
+          type: 'appPrices',
+          id: '${price-0}',
+          attributes: { startDate: null },
           relationships: {
-            app: { data: { type: 'apps', id: appId } },
-            baseTerritory: { data: { type: 'territories', id: 'COL' } },
-            manualPrices: { data: [{ type: 'appPrices', id: '${price-0}' }] },
+            appPricePoint: { data: { type: 'appPricePoints', id: freePoint.id } },
           },
         },
-        included: [
-          {
-            type: 'appPrices',
-            id: '${price-0}',
-            attributes: { startDate: null },
-            relationships: {
-              appPricePoint: { data: { type: 'appPricePoints', id: freePoint.id } },
-            },
-          },
-        ],
-      });
-      console.log('✓ Configured Free (0 COP) appPriceSchedule');
-    }
+      ],
+    });
+    console.log(`✓ Configured Free (0 ${baseTerr}) appPriceSchedule (${freePoint.id})`);
   } else {
-    console.log('✓ appPriceSchedule already configured');
+    console.log('✓ appPriceSchedule already configured with manualPrices');
   }
 
   // 7) Territory Availability v2 (all territories except CHN to avoid ICP filing requirement)
@@ -807,15 +819,44 @@ async function runCiEnableAppStore() {
 
   const actions = (wf.attributes.actions || []).map((a) => {
     if (a.actionType === 'ARCHIVE') {
-      const updated = { ...a };
-      if ('destination' in updated) updated.destination = updated.destination;
-      // Switch internal-only TestFlight preparation to App Store eligible
-      updated.testConfiguration = updated.testConfiguration;
-      return updated;
+      return { ...a, buildDistributionAudience: 'APP_STORE_ELIGIBLE' };
     }
     return a;
   });
-  console.log('Current workflow actions:', JSON.stringify(actions, null, 2));
+
+  await asc('PATCH', `/v1/ciWorkflows/${wf.id}`, {
+    data: {
+      type: 'ciWorkflows',
+      id: wf.id,
+      attributes: { actions },
+    },
+  });
+  console.log(`✓ Updated Xcode Cloud workflow "${wf.attributes.name}" (${wf.id}) -> buildDistributionAudience=APP_STORE_ELIGIBLE`);
+
+  // Trigger a fresh APP_STORE_ELIGIBLE build run on main
+  const repoRes = await asc('GET', `/v1/ciWorkflows/${wf.id}/repository`);
+  const repoId = repoRes.json?.data?.id;
+  let gitRefId = null;
+  if (repoId) {
+    const refsRes = await asc('GET', `/v1/scmRepositories/${repoId}/gitReferences?limit=50`);
+    const mainRef = (refsRes.json.data || []).find(
+      (r) => r.attributes.name === 'main' && r.attributes.kind === 'BRANCH',
+    );
+    gitRefId = mainRef?.id || null;
+  }
+
+  const runBody = {
+    data: {
+      type: 'ciBuildRuns',
+      relationships: {
+        workflow: { data: { type: 'ciWorkflows', id: wf.id } },
+        ...(gitRefId ? { sourceBranchOrTag: { data: { type: 'scmGitReferences', id: gitRefId } } } : {}),
+      },
+    },
+  };
+  const runRes = await asc('POST', '/v1/ciBuildRuns', runBody);
+  const buildRun = runRes.json.data;
+  console.log(`✓ Triggered Xcode Cloud APP_STORE_ELIGIBLE build run #${buildRun.attributes.number} (${buildRun.id}) status=${buildRun.attributes.executionProgress}`);
 }
 
 try {
