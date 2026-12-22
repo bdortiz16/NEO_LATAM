@@ -327,7 +327,7 @@ async function runPrepare() {
     console.log('✓ Set contentRightsDeclaration = DOES_NOT_USE_THIRD_PARTY_CONTENT');
   }
 
-  // 2) Attach Build + VersionString + Copyright + Release Type to Version
+  // 2a) Update VersionString (e.g. 1.0 -> 1.0.0), Copyright, and Release Type first
   await asc('PATCH', `/v1/appStoreVersions/${version.id}`, {
     data: {
       type: 'appStoreVersions',
@@ -337,12 +337,15 @@ async function runPrepare() {
         copyright: METADATA.copyright,
         releaseType: RELEASE_TYPE,
       },
-      relationships: {
-        build: { data: { type: 'builds', id: build.id } },
-      },
     },
   });
-  console.log(`✓ Attached BUILD ${build.attributes.version} + copyright + releaseType=${RELEASE_TYPE}`);
+  console.log(`✓ Updated versionString=${TARGET_VERSION} + copyright + releaseType=${RELEASE_TYPE}`);
+
+  // 2b) Attach Build via dedicated relationships/build endpoint
+  await asc('PATCH', `/v1/appStoreVersions/${version.id}/relationships/build`, {
+    data: { type: 'builds', id: build.id },
+  });
+  console.log(`✓ Attached BUILD ${build.attributes.version} (${build.id})`);
 
   // 3) Version Localization
   const vLocsRes = await asc('GET', `/v1/appStoreVersions/${version.id}/appStoreVersionLocalizations`);
