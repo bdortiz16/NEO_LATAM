@@ -22,11 +22,11 @@ on:
       release_type:
         description: "Tipo de publicación tras aprobación de Apple"
         required: false
-        default: "MANUAL"
+        default: "AFTER_APPROVAL"
         type: choice
         options:
-          - MANUAL
           - AFTER_APPROVAL
+          - MANUAL
 
 jobs:
   asc:

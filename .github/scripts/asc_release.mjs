@@ -397,7 +397,7 @@ async function runPrepare() {
       console.log(`✓ Updated appInfoLocalization (${l.attributes.locale}) subtitle + privacyPolicyUrl`);
     }
 
-    // Age Rating Declaration (4+ clean financial app)
+    // Age Rating Declaration (4+ clean financial app — full 2026 ASC API 4.6.1 schema)
     const ageRef = info.relationships?.ageRatingDeclaration?.data;
     if (ageRef) {
       const agePayload = {
@@ -405,6 +405,7 @@ async function runPrepare() {
         contests: 'NONE',
         gambling: false,
         gamblingSimulated: 'NONE',
+        gunsOrOtherWeapons: 'NONE',
         horrorOrFearThemes: 'NONE',
         matureOrSuggestiveThemes: 'NONE',
         medicalOrTreatmentInformation: 'NONE',
@@ -418,39 +419,19 @@ async function runPrepare() {
         lootBox: false,
         advertising: false,
         ageAssurance: false,
-        gunsOrOtherWeapons: 'NONE',
         healthOrWellnessTopics: false,
         messagingAndChat: false,
         parentalControls: false,
         userGeneratedContent: false,
+        sharedLocation: false,
+        datingAndRelationships: false,
+        socialMedia: false,
+        socialMediaAgeRestricted: false,
       };
-      const ageRes = await asc('PATCH', `/v1/ageRatingDeclarations/${ageRef.id}`, {
+      await asc('PATCH', `/v1/ageRatingDeclarations/${ageRef.id}`, {
         data: { type: 'ageRatingDeclarations', id: ageRef.id, attributes: agePayload },
-      }, { allowError: true });
-      if (!ageRes.ok) {
-        // Fallback for older ASC schema without newer optional keys
-        const minimalAge = {
-          alcoholTobaccoOrDrugUseOrReferences: 'NONE',
-          contests: 'NONE',
-          gambling: false,
-          gamblingSimulated: 'NONE',
-          horrorOrFearThemes: 'NONE',
-          matureOrSuggestiveThemes: 'NONE',
-          medicalOrTreatmentInformation: 'NONE',
-          profanityOrCrudeHumor: 'NONE',
-          sexualContentGraphicAndNudity: 'NONE',
-          sexualContentOrNudity: 'NONE',
-          unrestrictedWebAccess: false,
-          violenceCartoonOrFantasy: 'NONE',
-          violenceRealistic: 'NONE',
-          violenceRealisticProlongedGraphicOrSadistic: 'NONE',
-          lootBox: false,
-        };
-        await asc('PATCH', `/v1/ageRatingDeclarations/${ageRef.id}`, {
-          data: { type: 'ageRatingDeclarations', id: ageRef.id, attributes: minimalAge },
-        });
-      }
-      console.log('✓ Updated ageRatingDeclaration (4+)');
+      });
+      console.log('✓ Updated ageRatingDeclaration (4+ · 2026 schema)');
     }
   }
 
@@ -460,7 +441,7 @@ async function runPrepare() {
   const contactFirst = process.env.ASC_CONTACT_FIRST_NAME?.trim() || 'Bryan';
   const contactLast = process.env.ASC_CONTACT_LAST_NAME?.trim() || 'Ortiz';
   const contactEmail = process.env.ASC_CONTACT_EMAIL?.trim() || 'info@neolatam.com';
-  const contactPhone = process.env.ASC_CONTACT_PHONE?.trim() || '';
+  const contactPhone = process.env.ASC_CONTACT_PHONE?.trim() || reviewPhone;
 
   const rdGet = await asc('GET', `/v1/appStoreVersions/${version.id}/appStoreReviewDetail`, undefined, { allowError: true });
   const existingRd = rdGet.ok ? rdGet.json?.data : null;
@@ -527,6 +508,45 @@ async function runPrepare() {
   } else {
     console.log('✓ appPriceSchedule already configured');
   }
+
+  // 7) Territory Availability v2 (all territories except CHN to avoid ICP filing requirement)
+  const availCheck = await asc('GET', `/v2/appAvailabilities/${appId}`, undefined, { allowError: true });
+  if (!availCheck.ok) {
+    const territories = [];
+    let nextUrl = '/v1/territories?limit=200';
+    while (nextUrl) {
+      const page = await asc('GET', nextUrl);
+      for (const t of page.json.data || []) territories.push(t.id);
+      nextUrl = page.json.links?.next || null;
+    }
+    const taRefs = territories.map((_, i) => ({ type: 'territoryAvailabilities', id: `\${ta-${i}}` }));
+    const taIncluded = territories.map((tid, i) => ({
+      type: 'territoryAvailabilities',
+      id: `\${ta-${i}}`,
+      attributes: {
+        available: tid !== 'CHN',
+        releaseDate: null,
+        preOrderEnabled: false,
+      },
+      relationships: {
+        territory: { data: { type: 'territories', id: tid } },
+      },
+    }));
+    await asc('POST', '/v2/appAvailabilities', {
+      data: {
+        type: 'appAvailabilities',
+        attributes: { availableInNewTerritories: true },
+        relationships: {
+          app: { data: { type: 'apps', id: appId } },
+          territoryAvailabilities: { data: taRefs },
+        },
+      },
+      included: taIncluded,
+    });
+    console.log(`✓ Configured appAvailabilities v2 (${territories.length - 1} territories enabled, CHN excluded)`);
+  } else {
+    console.log('✓ appAvailabilities v2 already configured');
+  }
 }
 
 async function runUploadScreenshots() {
@@ -566,12 +586,29 @@ async function runUploadScreenshots() {
     set = created.json.data;
     console.log(`✓ Created screenshot set ${set.id} (${displayType})`);
   } else {
-    // Delete existing screenshots in this set so order and set stay clean
+    // Check if existing screenshots already match by filename & md5 checksum (avoid redundant re-processing)
     const existingRes = await asc('GET', `/v1/appScreenshotSets/${set.id}/appScreenshots`);
-    for (const s of existingRes.json.data || []) {
+    const existing = existingRes.json.data || [];
+    const localHashes = files.map((f) => ({
+      file: f,
+      md5: crypto.createHash('md5').update(fs.readFileSync(path.join(absDir, f))).digest('hex'),
+    }));
+    const allMatch =
+      existing.length === localHashes.length &&
+      existing.every(
+        (s, idx) =>
+          s.attributes.fileName === localHashes[idx].file &&
+          s.attributes.sourceFileChecksum === localHashes[idx].md5 &&
+          s.attributes.assetDeliveryState?.state === 'COMPLETE',
+      );
+    if (allMatch) {
+      console.log(`✓ All ${existing.length} screenshots in ${displayType} already uploaded & COMPLETE (skipping re-upload)`);
+      return;
+    }
+    for (const s of existing) {
       await asc('DELETE', `/v1/appScreenshots/${s.id}`);
     }
-    console.log(`✓ Cleared ${(existingRes.json.data || []).length} old screenshots from ${displayType}`);
+    console.log(`✓ Cleared ${existing.length} old screenshots from ${displayType}`);
   }
 
   for (const file of files) {
@@ -618,6 +655,23 @@ async function runUploadScreenshots() {
       },
     });
     console.log(`✓ Uploaded screenshot ${file} (${bytes.length} bytes) -> ${shot.id}`);
+  }
+
+  // Wait up to 90s for Apple to finish processing uploaded screenshots so submit won't reject processing assets
+  for (let attempt = 1; attempt <= 18; attempt++) {
+    const check = await asc('GET', `/v1/appScreenshotSets/${set.id}/appScreenshots`);
+    const states = (check.json.data || []).map((s) => `${s.attributes.fileName}:${s.attributes.assetDeliveryState?.state}`);
+    const pending = (check.json.data || []).filter((s) => s.attributes.assetDeliveryState?.state !== 'COMPLETE');
+    if (pending.length === 0) {
+      console.log(`✓ All screenshots COMPLETE: ${states.join(', ')}`);
+      return;
+    }
+    const failed = pending.filter((s) => s.attributes.assetDeliveryState?.state === 'FAILED');
+    if (failed.length > 0) {
+      throw new Error(`Screenshot processing FAILED: ${JSON.stringify(failed.map((f) => f.attributes.assetDeliveryState))}`);
+    }
+    console.log(`Waiting for screenshot processing (${attempt}/18): ${states.join(', ')}`);
+    await new Promise((r) => setTimeout(r, 5000));
   }
 }
 
