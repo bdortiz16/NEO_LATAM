@@ -12,6 +12,7 @@ on:
           - audit
           - ci_audit
           - ci_enable_appstore
+          - wait_and_attach
           - prepare
           - upload_screenshots
           - submit

@@ -896,6 +896,54 @@ async function runCiEnableAppStore() {
   console.log(`✓ Triggered Xcode Cloud APP_STORE_ELIGIBLE build run #${buildRun.attributes.number} (${buildRun.id}) status=${buildRun.attributes.executionProgress}`);
 }
 
+async function runWaitAndAttach() {
+  const app = await getApp();
+  const prodRes = await asc('GET', `/v1/apps/${app.id}/ciProduct`);
+  const wfRes = await asc('GET', `/v1/ciProducts/${prodRes.json.data.id}/workflows`);
+  const targetWf = (wfRes.json.data || []).find((w) =>
+    (w.attributes.actions || []).some(
+      (a) => a.actionType === 'ARCHIVE' && a.buildDistributionAudience === 'APP_STORE_ELIGIBLE',
+    ),
+  );
+  if (!targetWf) throw new Error('No APP_STORE_ELIGIBLE Xcode Cloud workflow found.');
+
+  // Wait up to 20 minutes for latest run on App Store Release workflow to finish AND build to become VALID
+  for (let i = 1; i <= 48; i++) {
+    const runsRes = await asc('GET', `/v1/ciWorkflows/${targetWf.id}/buildRuns?sort=-number&limit=1`);
+    const latestRun = runsRes.json.data?.[0];
+    const progress = latestRun?.attributes?.executionProgress;
+    const status = latestRun?.attributes?.completionStatus;
+    const runNum = latestRun?.attributes?.number;
+
+    const buildsRes = await asc('GET', `/v1/builds?filter[app]=${app.id}&sort=-uploadedDate&limit=10`);
+    const eligible = (buildsRes.json.data || []).find(
+      (b) =>
+        b.attributes.buildAudienceType === 'APP_STORE_ELIGIBLE' &&
+        b.attributes.processingState === 'VALID' &&
+        !b.attributes.expired,
+    );
+
+    if (eligible) {
+      console.log(`✓ Found APP_STORE_ELIGIBLE VALID BUILD ${eligible.attributes.version} (${eligible.id})`);
+      const version = await getEditableVersion(app.id);
+      await asc('PATCH', `/v1/appStoreVersions/${version.id}/relationships/build`, {
+        data: { type: 'builds', id: eligible.id },
+      });
+      console.log(`✓ ATTACHED BUILD ${eligible.attributes.version} to Version ${version.attributes.versionString} (${version.id})!`);
+      await runCiAudit();
+      return;
+    }
+
+    if (progress === 'COMPLETE' && status && status !== 'SUCCEEDED') {
+      throw new Error(`Xcode Cloud build run #${runNum} ended with completionStatus=${status}`);
+    }
+
+    console.log(`[${i}/48] Xcode Cloud run #${runNum}: progress=${progress} status=${status || 'running'} · waiting for APP_STORE_ELIGIBLE VALID build...`);
+    await new Promise((r) => setTimeout(r, 25_000));
+  }
+  throw new Error('Timed out waiting for APP_STORE_ELIGIBLE VALID build.');
+}
+
 try {
   if (ACTION === 'audit') {
     await runAudit();
@@ -903,6 +951,8 @@ try {
     await runCiAudit();
   } else if (ACTION === 'ci_enable_appstore') {
     await runCiEnableAppStore();
+  } else if (ACTION === 'wait_and_attach') {
+    await runWaitAndAttach();
   } else if (ACTION === 'prepare') {
     await runPrepare();
   } else if (ACTION === 'upload_screenshots') {
