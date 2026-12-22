@@ -1,0 +1,48 @@
+name: iOS → App Store Release Manager
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Acción a ejecutar en App Store Connect"
+        required: true
+        default: "audit"
+        type: choice
+        options:
+          - audit
+          - prepare
+          - upload_screenshots
+          - submit
+          - all
+      build_number:
+        description: "Número de build (vacío = último build VALID)"
+        required: false
+        default: ""
+        type: string
+      release_type:
+        description: "Tipo de publicación tras aprobación de Apple"
+        required: false
+        default: "MANUAL"
+        type: choice
+        options:
+          - MANUAL
+          - AFTER_APPROVAL
+
+jobs:
+  asc:
+    runs-on: ubuntu-latest
+    env:
+      ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
+      APPLE_REVIEW_PHONE: ${{ secrets.APPLE_REVIEW_PHONE }}
+      APPLE_REVIEW_PASSWORD: ${{ secrets.APPLE_REVIEW_PASSWORD }}
+      APPLE_REVIEW_EMAIL: ${{ secrets.APPLE_REVIEW_EMAIL }}
+      ASC_ACTION: ${{ inputs.action }}
+      ASC_BUILD_NUMBER: ${{ inputs.build_number }}
+      ASC_RELEASE_TYPE: ${{ inputs.release_type }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: "22"
+      - name: Ejecutar App Store Connect API (${{ inputs.action }})
+        run: node .github/scripts/asc_release.mjs
