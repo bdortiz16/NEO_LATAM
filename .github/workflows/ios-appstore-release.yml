@@ -10,6 +10,8 @@ on:
         type: choice
         options:
           - audit
+          - ci_audit
+          - ci_enable_appstore
           - prepare
           - upload_screenshots
           - submit

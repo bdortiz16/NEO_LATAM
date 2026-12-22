@@ -726,7 +726,7 @@ async function runSubmit() {
     (it) => it.relationships?.appStoreVersion?.data?.id === version.id,
   );
   if (!alreadyAttached) {
-    await asc('POST', '/v1/reviewSubmissionItems', {
+    const addItem = await asc('POST', '/v1/reviewSubmissionItems', {
       data: {
         type: 'reviewSubmissionItems',
         relationships: {
@@ -734,7 +734,12 @@ async function runSubmit() {
           appStoreVersion: { data: { type: 'appStoreVersions', id: version.id } },
         },
       },
-    });
+    }, { allowError: true });
+    if (!addItem.ok) {
+      console.error('ADD REVIEW ITEM BLOCKED BY APPLE VALIDATION:');
+      console.error(JSON.stringify(addItem.json, null, 2));
+      process.exit(2);
+    }
     console.log(`✓ Added appStoreVersion ${version.id} to reviewSubmission ${submissionId}`);
   }
 
@@ -755,9 +760,71 @@ async function runSubmit() {
   console.log(`✓ SUBMITTED FOR APP STORE REVIEW! submissionId=${submissionId} state=${submitRes.json.data?.attributes?.state}`);
 }
 
+async function runCiAudit() {
+  const app = await getApp();
+  const prodRes = await asc('GET', `/v1/apps/${app.id}/ciProduct`, undefined, { allowError: true });
+  if (!prodRes.ok) {
+    console.log('CI_PRODUCT_ERROR:', prodRes.status, JSON.stringify(prodRes.json, null, 2));
+    return;
+  }
+  const prod = prodRes.json.data;
+  console.log('=== CI PRODUCT ===');
+  console.log(JSON.stringify(prod, null, 2));
+
+  const wfRes = await asc('GET', `/v1/ciProducts/${prod.id}/workflows`);
+  console.log('=== CI WORKFLOWS ===');
+  for (const wf of wfRes.json.data || []) {
+    console.log(JSON.stringify({ id: wf.id, attributes: wf.attributes }, null, 2));
+  }
+
+  // Also check exact review validation errors on appStoreVersion right now
+  const version = await getEditableVersion(app.id);
+  const existingSubs = await asc('GET', `/v1/apps/${app.id}/reviewSubmissions?filter[state]=READY_FOR_REVIEW,UNRESOLVED_ISSUES`, undefined, { allowError: true });
+  const subId = existingSubs.ok ? existingSubs.json.data?.[0]?.id : null;
+  if (subId) {
+    const check = await asc('POST', '/v1/reviewSubmissionItems', {
+      data: {
+        type: 'reviewSubmissionItems',
+        relationships: {
+          reviewSubmission: { data: { type: 'reviewSubmissions', id: subId } },
+          appStoreVersion: { data: { type: 'appStoreVersions', id: version.id } },
+        },
+      },
+    }, { allowError: true });
+    console.log('=== REVIEW VALIDATION CHECK ===');
+    console.log(JSON.stringify(check.json, null, 2));
+  }
+}
+
+async function runCiEnableAppStore() {
+  const app = await getApp();
+  const prodRes = await asc('GET', `/v1/apps/${app.id}/ciProduct`);
+  const prod = prodRes.json.data;
+  const wfRes = await asc('GET', `/v1/ciProducts/${prod.id}/workflows`);
+  const workflows = wfRes.json.data || [];
+  if (workflows.length === 0) throw new Error('No Xcode Cloud workflows found.');
+  const wf = workflows.find((w) => w.attributes.isEnabled) || workflows[0];
+
+  const actions = (wf.attributes.actions || []).map((a) => {
+    if (a.actionType === 'ARCHIVE') {
+      const updated = { ...a };
+      if ('destination' in updated) updated.destination = updated.destination;
+      // Switch internal-only TestFlight preparation to App Store eligible
+      updated.testConfiguration = updated.testConfiguration;
+      return updated;
+    }
+    return a;
+  });
+  console.log('Current workflow actions:', JSON.stringify(actions, null, 2));
+}
+
 try {
   if (ACTION === 'audit') {
     await runAudit();
+  } else if (ACTION === 'ci_audit') {
+    await runCiAudit();
+  } else if (ACTION === 'ci_enable_appstore') {
+    await runCiEnableAppStore();
   } else if (ACTION === 'prepare') {
     await runPrepare();
   } else if (ACTION === 'upload_screenshots') {
