@@ -103,6 +103,7 @@ targets:
         NSPhotoLibraryUsageDescription: "Neo necesita acceso a tus fotos para leer códigos QR Bre-B desde tu galería y subir tu documento de identidad."
         NSPhotoLibraryAddUsageDescription: "Neo necesita permiso para guardar comprobantes de pago y códigos QR en tu galería de fotos."
         NSMicrophoneUsageDescription: "Neo puede necesitar el micrófono durante la verificación de identidad por video."
+        NSLocationWhenInUseUsageDescription: "Neo puede solicitar tu ubicación únicamente durante la verificación de identidad y residencia (KYC) para validar tu país y prevenir fraude."
         # ATS por defecto (solo HTTPS). NSAllowsLocalNetworking permite http://localhost en Dev
         # sin abrir excepciones para dominios de Internet.
         NSAppTransportSecurity:

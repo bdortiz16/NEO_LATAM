@@ -12,8 +12,8 @@ on:
 
 jobs:
   build-and-test:
-    # Necesita Xcode 26 (SDK de iOS 26 para Liquid Glass).
-    runs-on: macos-26
+    # macos-15 incluye Xcode 26.3 (SDK iOS 26 / Liquid Glass) y arranca de inmediato sin cola de macos-26.
+    runs-on: macos-15
     defaults:
       run:
         working-directory: ios
