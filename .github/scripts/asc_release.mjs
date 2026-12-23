@@ -281,23 +281,24 @@ async function runAudit() {
 }
 
 const METADATA = {
+  appName: 'Neo Latam',
   copyright: '2026 XATECH SERVICES S.A.S.',
   subtitle: 'Pagos Bre-B, Tarjeta y PIX',
   privacyPolicyUrl: 'https://www.neolatam.com/privacidad/',
   supportUrl: 'https://www.neolatam.com',
   marketingUrl: 'https://www.neolatam.com',
-  promotionalText: 'Envía y recibe dinero al instante con Bre-B, usa tu tarjeta virtual y recibe pagos PIX desde Brasil en Neo.',
-  keywords: 'neo,bre-b,pagos,billetera,colombia,pix,brasil,transferencias,tarjeta,qr,ahorro,neolatam',
+  promotionalText: 'Envía y recibe dinero al instante con Bre-B, usa tu tarjeta virtual y recibe pagos PIX desde Brasil en Neo Latam.',
+  keywords: 'bre-b,pagos,billetera,colombia,pix,brasil,transferencias,tarjeta,qr,ahorro,neobanco,cuenta,cop,brl',
   description: [
-    'Neo es tu cuenta digital en Colombia para enviar y recibir dinero al instante con Bre-B, pagar con QR, gestionar tarjetas virtuales y recibir pagos PIX desde Brasil de forma simple y segura.',
+    'Neo Latam es tu cuenta digital en Colombia para enviar y recibir dinero al instante con Bre-B, pagar con QR, gestionar tarjetas virtuales y recibir pagos PIX desde Brasil de forma simple y segura.',
     '',
-    '¿Qué puedes hacer con Neo?',
+    '¿Qué puedes hacer con Neo Latam?',
     '• Pagos instantáneos Bre-B: crea tu llave Bre-B personalizada, comparte tu código QR y recibe o envía pesos colombianos (COP) en segundos.',
     '• Escaneo de códigos QR Bre-B: paga a comercios y personas escaneando cualquier QR interoperable o desde tu galería.',
-    '• Tarjeta virtual Neo: emite tarjetas virtuales fijas o temporales, recarga su bolsillo sin costo y controla bloqueos en tiempo real.',
+    '• Tarjeta virtual Neo Latam: emite tarjetas virtuales fijas o temporales, recarga su bolsillo sin costo y controla bloqueos en tiempo real.',
     '• Recibe pagos PIX desde Brasil: genera cobros PIX dinámicos en reales (BRL) con acreditación en tu cuenta en pesos colombianos (COP) y comprobante completo del pagador.',
     '• Bolsillos de Ahorro: programa metas de ahorro a plazo fijo con tasa garantizada desde la app.',
-    '• Neo Empresas y Recaudadores: administra llaves de cobro, comprobantes y recaudos internacionales desde un solo lugar.',
+    '• Neo Latam Empresas y Recaudadores: administra llaves de cobro, comprobantes y recaudos internacionales desde un solo lugar.',
     '• Seguridad bancaria: acceso protegido con Face ID, firma criptográfica en el Secure Enclave del iPhone, verificación de identidad (KYC) y notificaciones en tiempo real.',
     '',
     'Operado en Colombia por XATECH SERVICES S.A.S. (NIT 901.799.579).',
@@ -307,7 +308,7 @@ const METADATA = {
     'Sign in directly on the login screen with the Demo Account phone number and password provided above. This isolated Apple App Review account bypasses WhatsApp/SMS OTP and facial step-up on new devices, has pre-approved KYC, a $0 COP wallet balance, sample Bre-B and PIX Brazil transaction receipts, and a sample Bre-B key (@NEOREVIEW). Real payment provider calls are safely blocked in sandbox mode on this review account.',
     '',
     'Account Closure & Regulated Financial Retention (Guidelines 5.1.1(v) & 5.1.1(ix)):',
-    'Users can permanently close their account directly in-app via Perfil -> Eliminar cuenta (requires password confirmation, $0 balance, no active obligations, and no open compliance review). Upon closure, login credentials, active sessions, device keys, push tokens, Bre-B keys, $0 virtual cards, and API credentials are permanently revoked. Because XATECH SERVICES S.A.S. (Neo) operates as a regulated financial/payment platform in Colombia, KYC identity and financial transaction records are legally retained intact in restricted compliance custody for 10 years under Colombian Commercial Code Art. 60, Law 1581/2012 Art. 15, and SARLAFT/UIAF AML regulations, as disclosed in-app and at https://www.neolatam.com/privacidad/#conservacion.',
+    'Users can permanently close their account directly in-app via Perfil -> Eliminar cuenta (requires password confirmation, $0 balance, no active obligations, and no open compliance review). Upon closure, login credentials, active sessions, device keys, push tokens, Bre-B keys, $0 virtual cards, and API credentials are permanently revoked. Because XATECH SERVICES S.A.S. (Neo Latam) operates as a regulated financial/payment platform in Colombia, KYC identity and financial transaction records are legally retained intact in restricted compliance custody for 10 years under Colombian Commercial Code Art. 60, Law 1581/2012 Art. 15, and SARLAFT/UIAF AML regulations, as disclosed in-app and at https://www.neolatam.com/privacidad/#conservacion.',
     '',
     'Permissions:',
     '- Camera & Photo Library: scanning Bre-B QR codes, saving payment receipts, and uploading KYC identity documents.',
@@ -387,7 +388,7 @@ async function runPrepare() {
     console.log(`✓ Updated version localization (${primaryLoc.attributes.locale})`);
   }
 
-  // 4) App Info (Category + Subtitle + Privacy Policy URL + Age Rating)
+  // 4) App Info (Category + Name + Subtitle + Privacy Policy URL + Age Rating)
   const infoRes = await asc('GET', `/v1/apps/${appId}/appInfos?include=appInfoLocalizations,ageRatingDeclaration`);
   const info = (infoRes.json.data || []).find((i) => i.attributes.appStoreState === 'PREPARE_FOR_SUBMISSION') || infoRes.json.data?.[0];
   const infoInc = new Map((infoRes.json.included || []).map((x) => [`${x.type}:${x.id}`, x]));
@@ -412,12 +413,13 @@ async function runPrepare() {
           type: 'appInfoLocalizations',
           id: l.id,
           attributes: {
+            name: METADATA.appName,
             subtitle: METADATA.subtitle,
             privacyPolicyUrl: METADATA.privacyPolicyUrl,
           },
         },
       });
-      console.log(`✓ Updated appInfoLocalization (${l.attributes.locale}) subtitle + privacyPolicyUrl`);
+      console.log(`✓ Updated appInfoLocalization (${l.attributes.locale}) name="${METADATA.appName}" + subtitle + privacyPolicyUrl`);
     }
 
     // Age Rating Declaration (4+ clean financial app — full 2026 ASC API 4.6.1 schema)
